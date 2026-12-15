@@ -108,7 +108,7 @@ void load(const std::string &binary, const std::string &data, const std::string 
 }
 void android_load_mobile_plugins(const std::string &libraries, const std::string &files)
 {
-    for (const char *name : {"obs-advanced-masks", "obs-stroke-glow-shadow", "obs-composite-blur"}) {
+    for (const char *name : {"obs-advanced-masks", "obs-stroke-glow-shadow", "obs-composite-blur", "waveform", "html-source"}) {
         std::string binary = libraries + "/lib" + name + ".so";
         struct stat info{};
         if (stat(binary.c_str(), &info) == 0) load(binary, files + "/obs-modules/core/" + name, libraries);

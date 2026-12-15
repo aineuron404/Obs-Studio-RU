@@ -1,0 +1,100 @@
+--- a/frontend/obs-main.cpp
++++ b/frontend/obs-main.cpp
+@@ -50,6 +50,7 @@
+ #endif
+ #ifdef __ANDROID__
+ #include <android/log.h>
++#include <cstdlib>
+ #include <util/platform-android.h>
+ #endif
+ 
+@@ -1157,5 +1158,15 @@
+ 		QProcess::startDetached(executable, arguments);
+ 	}
+ 
++#ifdef __ANDROID__
++	// Qt's Android plugin calls exit() after main. Gecko is hosted by the
++	// Android process, and its static destructors cannot run on qtMainLoopThread.
++	// OBSApp, its outputs and the scene store have already shut down here.
++	if (getenv("OBS_ANDROID_GECKO_STARTED")) {
++		logFile.close();
++		__android_log_print(ANDROID_LOG_INFO, "ObsQtExit", "OBS shutdown complete, exiting Firefox host");
++		std::_Exit(ret);
++	}
++#endif
+ 	return ret;
+ }
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -3009,16 +3009,21 @@
+ 	vKey->setPlaceholderText(QStringLiteral("Clave de transmisión vertical"));
+ 
+ 	auto *resBrRow = new QHBoxLayout();
+-	auto *vRes = new QComboBox(ctrlInner);
+-	vRes->addItem(QStringLiteral("720 × 1280 (HD 9:16)"), 0);
+-	vRes->addItem(QStringLiteral("1080 × 1920 (Full HD 9:16)"), 1);
+-	vRes->setCurrentIndex(vc.value("res", 0) == 1 ? 1 : 0);
++	auto *vRes = new QButtonGroup(ctrlInner);
++	for (int id : {0, 1}) {
++		auto *choice = new QPushButton(id ? QStringLiteral("1080 × 1920") : QStringLiteral("720 × 1280"), ctrlInner);
++		choice->setCheckable(true);
++		choice->setMinimumHeight(36);
++		choice->setStyleSheet(modeBtnCss);
++		vRes->addButton(choice, id);
++		resBrRow->addWidget(choice, 1);
++	}
++	vRes->button(vc.value("res", 0) == 1 ? 1 : 0)->setChecked(true);
+ 	auto *vBitrate = new QSpinBox(ctrlInner);
+ 	vBitrate->setRange(1000, 10000);
+ 	vBitrate->setSingleStep(500);
+ 	vBitrate->setSuffix(QStringLiteral(" kbps"));
+ 	vBitrate->setValue(vc.value("bitrate", 3500));
+-	resBrRow->addWidget(vRes, 1);
+ 	resBrRow->addWidget(vBitrate);
+ 
+ 	vForm->addRow(QStringLiteral("Servidor RTMP:"), vServer);
+@@ -3145,6 +3150,17 @@
+ 			const int maxS = vStats.value("backtrack_secs", spBtSecs->value());
+ 			parts << QStringLiteral("Backtrack: %1s / %2s").arg(QString::number(buf, 'f', 0)).arg(maxS);
+ 		}
++		const int selected = (*cfg)["vertical"].value("res", 0) == 1 ? 1 : 0;
++		vRes->button(selected)->setChecked(true);
++		const int activeWidth = vStats.value("vertical_width", 0);
++		const int activeHeight = vStats.value("vertical_height", 0);
++		for (auto *button : vRes->buttons())
++			button->setEnabled(activeWidth == 0);
++		if (activeWidth > 0)
++			parts << QStringLiteral("Salida %1 × %2 activa. Para cambiarla, detén las salidas verticales.")
++				.arg(activeWidth).arg(activeHeight);
++		else
++			parts << (selected ? QStringLiteral("Salida 1080 × 1920") : QStringLiteral("Salida 720 × 1280"));
+ 		vStatus->setText(parts.join(QStringLiteral("  ·  ")));
+ 
+ 		const QString modeShort = curMode == 1 ? (customScene ? QString::fromStdString(g_verticalFollowScene)
+@@ -3185,7 +3201,7 @@
+ 	auto saveVertCfg = [=]() {
+ 		(*cfg)["vertical"]["server"] = vServer->text().trimmed().toStdString();
+ 		(*cfg)["vertical"]["key"] = vKey->text().trimmed().toStdString();
+-		(*cfg)["vertical"]["res"] = vRes->currentIndex();
++		(*cfg)["vertical"]["res"] = vRes->checkedId();
+ 		(*cfg)["vertical"]["bitrate"] = vBitrate->value();
+ 		(*cfg)["vertical"]["fit"] = std::max(1, modeGroup->checkedId());
+ 		(*cfg)["vertical"]["background"] = background->toStdString();
+@@ -3314,7 +3330,7 @@
+ 	});
+ 	QObject::connect(vServer, &QLineEdit::editingFinished, dlg, [=]() { saveVertCfg(); });
+ 	QObject::connect(vKey, &QLineEdit::editingFinished, dlg, [=]() { saveVertCfg(); });
+-	QObject::connect(vRes, qOverload<int>(&QComboBox::currentIndexChanged), dlg, [=](int) { saveVertCfg(); });
++	QObject::connect(vRes, &QButtonGroup::idClicked, dlg, [=](int) { saveVertCfg(); });
+ 	QObject::connect(vBitrate, qOverload<int>(&QSpinBox::valueChanged), dlg, [=](int) { saveVertCfg(); });
+ 	QObject::connect(guides, &QCheckBox::toggled, dlg, [=]() { refreshVertPreviewAndControls(); });
+ 
+@@ -3573,7 +3589,7 @@
+ 		const bool st = IsVerticalStreamingActive();
+ 		const bool rc = IsVerticalRecordingActive();
+ 		const bool bt = IsVerticalBacktrackActive();
+-		if (st || rc || bt || st != lastStream || rc != lastRec || bt != lastBt ||
++		if (st || rc || bt || !vRes->button(0)->isEnabled() || st != lastStream || rc != lastRec || bt != lastBt ||
+ 		    *lastObservedVersion != g_verticalConfigVersion) {
+ 			lastStream = st;
+ 			lastRec = rc;

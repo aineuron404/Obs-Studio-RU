@@ -95,10 +95,10 @@ struct MobileFrontend final : obs_frontend_callbacks {
     bool obs_frontend_recording_paused(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return false; }
     bool obs_frontend_recording_split_file(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return false; }
     bool obs_frontend_recording_add_chapter(const char *name) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return false; }
-    void obs_frontend_replay_buffer_start(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); }
-    void obs_frontend_replay_buffer_save(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); }
-    void obs_frontend_replay_buffer_stop(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); }
-    bool obs_frontend_replay_buffer_active(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return false; }
+    void obs_frontend_replay_buffer_start(void) override { action("start_replay"); }
+    void obs_frontend_replay_buffer_save(void) override { action("save_replay"); }
+    void obs_frontend_replay_buffer_stop(void) override { action("stop_replay"); }
+    bool obs_frontend_replay_buffer_active(void) override { return boolValue("replayActive"); }
     void *obs_frontend_add_tools_menu_qaction(const char *name) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
     void obs_frontend_add_tools_menu_item(const char *name, obs_frontend_cb callback, void *private_data) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); }
     bool obs_frontend_add_dock_by_id(const char *id, const char *title, void *widget) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return false; }
@@ -108,7 +108,7 @@ struct MobileFrontend final : obs_frontend_callbacks {
     void obs_frontend_remove_event_callback(obs_frontend_event_cb callback, void *private_data) override { remove(events, callback, private_data); }
     obs_output_t *obs_frontend_get_streaming_output(void) override { return obs_flutter_frontend_output(0); }
     obs_output_t *obs_frontend_get_recording_output(void) override { return obs_flutter_frontend_output(1); }
-    obs_output_t *obs_frontend_get_replay_buffer_output(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
+    obs_output_t *obs_frontend_get_replay_buffer_output(void) override { return obs_flutter_frontend_output(2); }
     config_t *obs_frontend_get_profile_config(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
     config_t *obs_frontend_get_app_config(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
     config_t *obs_frontend_get_user_config(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
@@ -150,9 +150,13 @@ struct MobileFrontend final : obs_frontend_callbacks {
     char *obs_frontend_get_current_record_output_path(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
     const char *obs_frontend_get_locale_string(const char *string) override { return string; }
     bool obs_frontend_is_theme_dark(void) override { return true; }
-    char *obs_frontend_get_last_recording(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
+    char *obs_frontend_get_last_recording(void) override {
+        char *v = stringValue("lastRecording"); if (v && !*v) { bfree(v); return nullptr; } return v;
+    }
     char *obs_frontend_get_last_screenshot(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
-    char *obs_frontend_get_last_replay(void) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
+    char *obs_frontend_get_last_replay(void) override {
+        char *v = stringValue("lastReplay"); if (v && !*v) { bfree(v); return nullptr; } return v;
+    }
     void obs_frontend_add_undo_redo_action(const char *name, const undo_redo_cb undo, const undo_redo_cb redo, const char *undo_data, const char *redo_data, bool repeatable) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); }
     obs_canvas_t *obs_frontend_add_canvas(const char *name, obs_video_info *ovi, int flags) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return nullptr; }
     bool obs_frontend_remove_canvas(obs_canvas_t *canvas) override { blog(LOG_DEBUG, "Mobile frontend: %s is unavailable", __func__); return false; }

@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -1031,13 +1032,46 @@ obs_android_vertical_set_params(int crop_x, int pos_y, int blur_amount)
     }
 }
 
+static std::string normalize_ms_server(const char *raw)
+{
+    if (!raw) return {};
+    std::string s(raw);
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    s = s.substr(start, end - start);
+    std::string lower = s;
+    for (char &c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "rtmps://a.rtmp.youtube.com/live2" ||
+        lower == "rtmps://a.rtmp.youtube.com/live2/" ||
+        lower == "rtmps://a.rtmp.youtube.com:443/live2" ||
+        lower == "rtmps://a.rtmp.youtube.com:443/live2/" ||
+        lower == "rtmps://a.rtmps.youtube.com/live2") {
+        return "rtmps://a.rtmps.youtube.com:443/live2";
+    }
+    const std::string ytBackupPrefix = "rtmps://b.rtmp.youtube.com/";
+    if (lower.rfind(ytBackupPrefix, 0) == 0) {
+        return "rtmps://b.rtmps.youtube.com:443/" + s.substr(ytBackupPrefix.size());
+    }
+    if (lower == "rtmps://live.twitch.tv/app" || lower == "rtmps://live.twitch.tv/app/") {
+        return "rtmps://live.twitch.tv:443/app";
+    }
+    if (lower == "rtmps://fa723fc1b171.global-contribute.live-video.net/app" ||
+        lower == "rtmps://fa723fc1b171.global-contribute.live-video.net/app/") {
+        return "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app";
+    }
+    return s;
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_start_target_ex(
     const char *id, const char *server, const char *key, int bitrate_kbps,
     bool use_vertical, int vert_w, int vert_h, const char *vert_scene, int fit_mode)
 {
     AndroidCallbackScope operation;
     if (!operation) return false;
-    if (!id || !*id || !server || !*server || !obs_initialized()) return false;
+    std::string norm_server = normalize_ms_server(server);
+    if (!id || !*id || norm_server.empty() || !obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
     auto &t = g_targets[id];
@@ -1054,7 +1088,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
     }
 
     obs_data_t *ss = obs_data_create();
-    obs_data_set_string(ss, "server", server);
+    obs_data_set_string(ss, "server", norm_server.c_str());
     obs_data_set_string(ss, "key", key ? key : "");
     std::string svc_name = std::string("multi_svc_") + id;
     t.service = obs_service_create("rtmp_custom", svc_name.c_str(), ss, nullptr);
@@ -1068,9 +1102,19 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
     std::string vname = std::string("multi_venc_") + id;
     std::string aname = std::string("multi_aenc_") + id;
     std::string oname = std::string("multi_out_") + id;
+    const bool isRist = (norm_server.rfind("rist://", 0) == 0);
     t.v_enc = create_video_encoder(vname.c_str(), video_feed, bitrate_kbps);
     t.a_enc = create_audio_encoder(aname.c_str());
-    t.output = obs_output_create("rtmp_output", oname.c_str(), nullptr, nullptr);
+    if (isRist) {
+        obs_data_t *rs = obs_data_create();
+        obs_data_set_string(rs, "url", norm_server.c_str());
+        if (key && *key) obs_data_set_string(rs, "secret", key);
+        obs_data_set_int(rs, "bitrate_kbps", bitrate_kbps);
+        t.output = obs_output_create("android_rist_output", oname.c_str(), rs, nullptr);
+        obs_data_release(rs);
+    } else {
+        t.output = obs_output_create("rtmp_output", oname.c_str(), nullptr, nullptr);
+    }
     if (!t.v_enc || !t.a_enc || !t.output) {
         release_multi_target(t);
         g_targets.erase(id);
@@ -1123,6 +1167,19 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_i
            (obs_output_active(it->second.output) || obs_output_reconnecting(it->second.output));
 }
 
+extern "C" int obs_android_multistream_active_count()
+{
+    std::lock_guard<std::mutex> lock(g_ms_mutex);
+    const auto is_active = [](obs_output_t *out) {
+        return out && (obs_output_active(out) || obs_output_reconnecting(out));
+    };
+    int count = is_active(g_vert.stream_out) ? 1 : 0;
+    for (const auto &entry : g_targets) {
+        if (is_active(entry.second.output)) ++count;
+    }
+    return count;
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_is_reconnecting(const char *id)
 {
     if (!id || !*id) return false;
@@ -1137,7 +1194,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
 {
     AndroidCallbackScope operation;
     if (!operation) return false;
-    if (!server || !*server || !obs_initialized()) return false;
+    std::string norm_server = normalize_ms_server(server);
+    if (norm_server.empty() || !obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
     if (g_vert.stream_out && obs_output_active(g_vert.stream_out)) return true;
@@ -1149,7 +1207,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
     if (g_vert.stream_service) { obs_service_release(g_vert.stream_service); g_vert.stream_service = nullptr; }
 
     obs_data_t *ss = obs_data_create();
-    obs_data_set_string(ss, "server", server);
+    obs_data_set_string(ss, "server", norm_server.c_str());
     obs_data_set_string(ss, "key", key ? key : "");
     g_vert.stream_service = obs_service_create("rtmp_custom", "vertical_rtmp_svc", ss, nullptr);
     obs_data_release(ss);
@@ -1363,6 +1421,12 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_is_b
     return g_vert.bt_out && obs_output_active(g_vert.bt_out);
 }
 
+extern "C" __attribute__((visibility("default"))) obs_output_t *obs_android_vertical_get_backtrack_output_ref()
+{
+    std::lock_guard<std::mutex> lock(g_ms_mutex);
+    return g_vert.bt_out ? obs_output_get_ref(g_vert.bt_out) : nullptr;
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_save_backtrack(const char *output_file_path)
 {
     AndroidCallbackScope operation;
@@ -1403,11 +1467,19 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_get_
 {
     if (!out_buf || out_cap == 0) return false;
     bool st_rec = false, st_act = false, rc_act = false, bt_act = false;
+    int active_width = 0, active_height = 0;
     int st_frames = 0, st_dropped = 0, rc_frames = 0, bt_secs = 30, multi_active = 0;
     uint64_t st_bytes = 0, rc_bytes = 0;
     std::shared_ptr<BacktrackState> bt;
     {
         std::lock_guard<std::mutex> lock(g_ms_mutex);
+        bool using_canvas = g_vert.stream_out || g_vert.rec_out || g_vert.bt_out;
+        for (const auto &entry : g_targets)
+            using_canvas |= entry.second.uses_vertical && entry.second.output;
+        if (using_canvas && g_vert.video) {
+            active_width = int(video_output_get_width(g_vert.video));
+            active_height = int(video_output_get_height(g_vert.video));
+        }
         st_rec = g_vert.stream_out && obs_output_reconnecting(g_vert.stream_out);
         st_act = g_vert.stream_out && (obs_output_active(g_vert.stream_out) || st_rec);
         st_frames = st_act ? obs_output_get_total_frames(g_vert.stream_out) : 0;
@@ -1450,11 +1522,11 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_get_
         "{\"streaming\":%s,\"stream_reconnecting\":%s,\"stream_frames\":%d,\"stream_dropped\":%d,\"stream_bytes\":%llu,"
         "\"recording\":%s,\"rec_frames\":%d,\"rec_bytes\":%llu,"
         "\"backtrack\":%s,\"backtrack_secs\":%d,\"backtrack_buffered\":%.1f,"
-        "\"multi_active\":%d,\"any_active\":%s}",
+        "\"vertical_width\":%d,\"vertical_height\":%d,\"multi_active\":%d,\"any_active\":%s}",
         st_act ? "true" : "false", st_rec ? "true" : "false", st_frames, st_dropped, (unsigned long long)st_bytes,
         rc_act ? "true" : "false", rc_frames, (unsigned long long)rc_bytes,
         bt_act ? "true" : "false", bt_secs, bt_buffered,
-        multi_active, (st_act || rc_act || bt_act || multi_active > 0) ? "true" : "false");
+        active_width, active_height, multi_active, (st_act || rc_act || bt_act || multi_active > 0) ? "true" : "false");
     return true;
 }
 

@@ -236,6 +236,16 @@ def main():
             decoded.append(data)
             if result.returncode or not data.get('pass'):
                 raise RuntimeError('Media decoding failed: ' + json.dumps(data))
+        expected_streams = {'perf_a', 'perf_b'}
+        if args.mode == 'vertical':
+            expected_streams.update(('perf_d', 'perf_e'))
+        received_streams = {
+            Path(item['file']).name.split('-', 1)[0]
+            for item in decoded[1:]
+        }
+        missing_streams = expected_streams - received_streams
+        if missing_streams:
+            raise RuntimeError('No decoded RTMP media for: ' + ', '.join(sorted(missing_streams)))
         (run / 'decoded.json').write_text(json.dumps(decoded, indent=2), encoding='utf-8')
         summary = {'pass': True, 'mode': args.mode, 'seconds': len(samples), 'network_interrupted': interrupted,
             'fps_min': min(s['fps'] for s in samples[2:]),

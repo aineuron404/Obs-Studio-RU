@@ -44,6 +44,16 @@ public final class CustomBrowserDockManager {
     private static final Handler sMain = new Handler(Looper.getMainLooper());
     private static final Map<Long, DockGeckoInstance> sDocks = new HashMap<>();
     private static GeckoRuntime sRuntime;
+    private static boolean shuttingDown;
+
+    static void shutdownForQtExit() {
+        if (shuttingDown || sRuntime == null) return;
+        shuttingDown = true;
+        // Qt calls libc exit after its event loop. Stop Gecko on Android's UI
+        // thread before native process finalizers run.
+        try { sRuntime.shutdown(); }
+        catch (RuntimeException error) { Log.w(TAG, "Firefox shutdown failed", error); }
+    }
     private static FrameLayout sOverlayHost;
     private static volatile boolean sQtSuspended = false;
     private static volatile boolean sActivityPaused = false;
@@ -57,6 +67,14 @@ public final class CustomBrowserDockManager {
         int zoomPercent = 100;
         int x, y, w, h;
         boolean qtVisible = false;
+        boolean keepLoaded;
+        final Runnable unload = this::unloadHidden;
+        void unloadHidden() {
+            if (destroyed || keepLoaded || session == null || Boolean.TRUE.equals(reportedActive)) return;
+            if (CaptureService.outputBusy()) { sMain.postDelayed(unload, 60000); return; }
+            releasePage(this);
+        }
+        @Nullable Boolean reportedActive;
         boolean canGoBack = false;
         boolean canGoForward = false;
         boolean destroyed = false;
@@ -66,7 +84,8 @@ public final class CustomBrowserDockManager {
         }
     }
 
-    private static GeckoRuntime ensureRuntime(Context ctx) {
+    static GeckoRuntime ensureRuntime(Context ctx) {
+        if (shuttingDown) return null;
         if (sRuntime != null) return sRuntime;
         try {
             GeckoRuntimeSettings settings = new GeckoRuntimeSettings.Builder()
@@ -75,6 +94,8 @@ public final class CustomBrowserDockManager {
                 .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
                 .build();
             sRuntime = GeckoRuntime.create(ctx.getApplicationContext(), settings);
+            try { android.system.Os.setenv("OBS_ANDROID_GECKO_STARTED", "1", true); }
+            catch (android.system.ErrnoException error) { Log.w(TAG, "Cannot mark Firefox host", error); }
             Log.i(TAG, "Mozilla GeckoView runtime initialized (Firefox engine)");
             return sRuntime;
         } catch (Throwable t) {
@@ -112,23 +133,44 @@ public final class CustomBrowserDockManager {
         return s;
     }
 
+    private static boolean streamingSite(String url) {
+        String host = Uri.parse(url).getHost();
+        if (host == null) return false;
+        host = host.toLowerCase(Locale.ROOT);
+        for (String site : new String[]{"youtube.com","youtu.be","facebook.com","fb.com","tiktok.com","streamlabs.com"})
+            if (host.equals(site) || host.endsWith("." + site)) return true;
+        return false;
+    }
+
     private static void applyEffectiveVisibility(DockGeckoInstance inst) {
-        if (inst == null || inst.geckoView == null || inst.destroyed) return;
+        if (inst == null || inst.destroyed) return;
         boolean show = inst.qtVisible && !sQtSuspended && !sActivityPaused && inst.w >= 32 && inst.h >= 32;
+        if (inst.geckoView == null) {
+            if (show || inst.keepLoaded) openDock(inst.id,inst.url,inst.desktopMode);
+            return;
+        }
+        if (show || inst.keepLoaded) sMain.removeCallbacks(inst.unload);
+        else if (!sMain.hasCallbacks(inst.unload)) sMain.postDelayed(inst.unload, 120000);
         if (show) {
-            if (inst.geckoView.getVisibility() != View.VISIBLE) {
-                inst.geckoView.setVisibility(View.VISIBLE);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) inst.geckoView.getLayoutParams();
+            if (lp.width != inst.w || lp.height != inst.h || lp.leftMargin != inst.x || lp.topMargin != inst.y) {
+                lp.width = inst.w;
+                lp.height = inst.h;
+                lp.leftMargin = inst.x;
+                lp.topMargin = inst.y;
+                inst.geckoView.setLayoutParams(lp);
             }
-            if (inst.session != null && inst.session.isOpen()) {
-                inst.session.setActive(true);
-            }
-        } else {
-            if (inst.geckoView.getVisibility() != View.GONE) {
-                inst.geckoView.setVisibility(View.GONE);
-            }
-            if (inst.session != null && inst.session.isOpen()) {
-                inst.session.setActive(false);
-            }
+        }
+        int visibility = show ? View.VISIBLE : View.GONE;
+        if (inst.geckoView.getVisibility() != visibility) {
+            inst.geckoView.setVisibility(visibility);
+        }
+        // GeckoView dispatches every call. Repeating false also flushes session state
+        // and queues another memory-pressure notification. Report only transitions.
+        if (inst.session != null && inst.session.isOpen()
+                && (inst.reportedActive == null || inst.reportedActive != show)) {
+            inst.session.setActive(show);
+            inst.reportedActive = show;
         }
     }
 
@@ -164,6 +206,7 @@ public final class CustomBrowserDockManager {
                                                           @NonNull LoadRequest request) {
                 String uri = request.uri;
                 if (uri == null) return GeckoResult.fromValue(AllowOrDeny.ALLOW);
+                if (inst != null && streamingSite(uri)) inst.keepLoaded = true;
                 String low = uri.toLowerCase(Locale.US);
                 if (low.startsWith("http://") || low.startsWith("https://") || low.startsWith("about:") || low.startsWith("data:") || low.startsWith("blob:")) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW);
@@ -240,6 +283,8 @@ public final class CustomBrowserDockManager {
                 if (inst != null && !inst.destroyed && sRuntime != null) {
                     try {
                         s.open(sRuntime);
+                        inst.reportedActive = null;
+                        applyEffectiveVisibility(inst);
                         if (inst.url != null && !inst.url.isEmpty()) s.loadUri(inst.url);
                     } catch (Throwable t) {
                         Log.w(TAG, "Recovery failed: " + t.getMessage());
@@ -253,6 +298,8 @@ public final class CustomBrowserDockManager {
                 if (inst != null && !inst.destroyed && sRuntime != null) {
                     try {
                         s.open(sRuntime);
+                        inst.reportedActive = null;
+                        applyEffectiveVisibility(inst);
                         if (inst.url != null && !inst.url.isEmpty()) s.loadUri(inst.url);
                     } catch (Throwable ignored) {}
                 }
@@ -277,14 +324,12 @@ public final class CustomBrowserDockManager {
     }
 
     public static void createOrUpdate(long id, String url, boolean desktopMode) {
-        sMain.post(() -> {
+        sMain.post(() -> openDock(id,url,desktopMode));
+    }
+
+    private static void openDock(long id, String url, boolean desktopMode) {
             Activity activity = ObsHost.getActiveActivity();
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-            GeckoRuntime runtime = ensureRuntime(activity);
-            if (runtime == null) return;
-            FrameLayout host = ensureOverlayHost(activity);
-            if (host == null) return;
-
             String normalized = normalizeUrl(url);
             DockGeckoInstance inst = sDocks.get(id);
             boolean created = false;
@@ -293,7 +338,15 @@ public final class CustomBrowserDockManager {
                 sDocks.put(id, inst);
                 created = true;
             }
+            if (!normalized.equals(inst.url)) inst.keepLoaded = streamingSite(normalized);
             if (inst.geckoView == null) {
+                inst.url = normalized;
+                inst.desktopMode = desktopMode;
+                if (!inst.keepLoaded && (!inst.qtVisible || sQtSuspended || sActivityPaused || inst.w < 32 || inst.h < 32)) return;
+                GeckoRuntime runtime = ensureRuntime(activity);
+                if (runtime == null) return;
+                FrameLayout host = ensureOverlayHost(activity);
+                if (host == null) return;
                 GeckoView gv = new GeckoView(activity);
                 gv.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
                 gv.coverUntilFirstPaint(BG_COLOR);
@@ -338,13 +391,12 @@ public final class CustomBrowserDockManager {
                 }
             }
             applyEffectiveVisibility(inst);
-        });
     }
 
     public static void setBounds(long id, int x, int y, int w, int h, boolean visible) {
         sMain.post(() -> {
             DockGeckoInstance inst = sDocks.get(id);
-            if (inst == null || inst.geckoView == null || inst.destroyed) return;
+            if (inst == null || inst.destroyed) return;
             int hostW = sOverlayHost != null ? sOverlayHost.getWidth() : 0;
             int hostH = sOverlayHost != null ? sOverlayHost.getHeight() : 0;
             int cx = Math.max(0, x);
@@ -354,19 +406,11 @@ public final class CustomBrowserDockManager {
             if (hostW > 0 && cx + cw > hostW) cw = Math.max(0, hostW - cx);
             if (hostH > 0 && cy + ch > hostH) ch = Math.max(0, hostH - cy);
 
-            boolean changed = (inst.x != cx || inst.y != cy || inst.w != cw || inst.h != ch);
             inst.x = cx;
             inst.y = cy;
             inst.w = cw;
             inst.h = ch;
             inst.qtVisible = visible;
-            if (changed && cw >= 32 && ch >= 32) {
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(cw, ch);
-                lp.gravity = Gravity.TOP | Gravity.START;
-                lp.leftMargin = cx;
-                lp.topMargin = cy;
-                inst.geckoView.setLayoutParams(lp);
-            }
             applyEffectiveVisibility(inst);
         });
     }
@@ -445,6 +489,13 @@ public final class CustomBrowserDockManager {
             DockGeckoInstance inst = sDocks.remove(id);
             if (inst == null) return;
             inst.destroyed = true;
+            releasePage(inst);
+        });
+    }
+
+    private static void releasePage(DockGeckoInstance inst) {
+            sMain.removeCallbacks(inst.unload);
+            inst.reportedActive = null;
             if (inst.geckoView != null) {
                 try { inst.geckoView.releaseSession(); } catch (Throwable ignored) {}
                 ViewGroup p = (ViewGroup) inst.geckoView.getParent();
@@ -455,7 +506,6 @@ public final class CustomBrowserDockManager {
                 try { inst.session.close(); } catch (Throwable ignored) {}
                 inst.session = null;
             }
-        });
     }
 
     public static void destroyAll() {

@@ -24,6 +24,7 @@ $editorModules = if ($Editor) { 'ON' } else { 'OFF' }
 $frontendOpt = if ($Frontend) { 'ON' } else { 'OFF' }
 $prefixPaths = if ($Frontend) { "$prefix;$qtAndroid" } else { $prefix }
 if ($Editor) {
+    & (Join-Path $PSScriptRoot 'prepare-visual-source-plugins.ps1')
     & (Join-Path $PSScriptRoot 'prepare-advanced-masks.ps1')
     & (Join-Path $PSScriptRoot 'prepare-stroke-glow-shadow.ps1')
     & (Join-Path $PSScriptRoot 'prepare-composite-blur.ps1')
@@ -46,6 +47,8 @@ $common = @('-S', $source, '-B', $build, '-G', 'Ninja',
     '-DOBS_VERSION_OVERRIDE=0.0.1-android-dev', '-DOBS_BUILD_NUMBER=1', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON')
 if ($Editor) {
     $common += "-DOBS_ADVANCED_MASKS_SOURCE_DIR=$ProjectRoot/out/advanced-masks-src"
+    $common += "-DOBS_WAVEFORM_SOURCE_DIR=$ProjectRoot/out/waveform-src"
+    $common += "-DOBS_HTML_SOURCE_DIR=$ProjectRoot/out/html-source-src"
     $common += "-DOBS_STROKE_GLOW_SHADOW_SOURCE_DIR=$ProjectRoot/out/stroke-glow-shadow-src"
     $common += "-DOBS_COMPOSITE_BLUR_SOURCE_DIR=$ProjectRoot/out/composite-blur-src"
 }
@@ -53,6 +56,17 @@ $common += @("-DOBS_ANDROID_PGO_CONFIG=$ProjectRoot/android/cmake/ObsPgo.cmake",
 if ($Frontend) {
     $common += "-DOBS_SOURCE_CLONE_SOURCE_DIR=$ProjectRoot/out/source-clone-src"
     $common += "-DOBS_DOWNSTREAM_KEYER_SOURCE_DIR=$ProjectRoot/out/downstream-keyer-src"
+    $swigExe = Join-Path $ProjectRoot 'tools/swig/swigwin-4.3.0/swig.exe'
+    $luajitSo = Join-Path $prefix 'lib/libluajit-5.1.so'
+    if (-not (Test-Path -LiteralPath $swigExe) -or -not (Test-Path -LiteralPath $luajitSo)) {
+        & (Join-Path $PSScriptRoot 'build-luajit.ps1') -SdkRoot $SdkRoot
+    }
+    $common = $common | Where-Object { $_ -ne '-DENABLE_SCRIPTING=OFF' }
+    $common += @('-DENABLE_SCRIPTING=ON', '-DENABLE_SCRIPTING_LUA=ON', '-DENABLE_SCRIPTING_PYTHON=OFF',
+        "-DSWIG_EXECUTABLE=$($swigExe.Replace('\', '/'))",
+        "-DSWIG_DIR=$((Join-Path $ProjectRoot 'tools/swig/swigwin-4.3.0/Lib').Replace('\', '/'))",
+        "-DLuajit_INCLUDE_DIR=$((Join-Path $prefix 'include/luajit-2.1').Replace('\', '/'))",
+        "-DLuajit_LIBRARY=$($luajitSo.Replace('\', '/'))")
 }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 @{ mode = 'INCOMPLETE' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $build 'pgo-build.json') -Encoding utf8
@@ -60,12 +74,13 @@ $result = Invoke-Recorded $cmake $common (Join-Path $logs 'libobs-configure.log'
 if ($result.exitCode) { throw "OBS configure failed: $($result.log)" }
 $targets = @('libobs', 'obs-android-core-test')
 if (-not $CoreOnly) { $targets += @('libobs-opengl', 'image-source', 'obs-transitions', 'obs-android-graphics-test') }
-if ($Streaming) { $targets += @('obs-outputs', 'obs-x264', 'obs-android-media-probe') }
+if ($Streaming) { $targets += @('obs-outputs', 'obs-x264', 'obs-webrtc', 'obs-android-media-probe') }
 if ($Editor) { $targets += @('obs-filters', 'obs-ffmpeg', 'vlc-video') }
 if ($Editor) { $targets += 'obs-advanced-masks' }
 if ($Editor) { $targets += 'obs-stroke-glow-shadow' }
 if ($Editor) { $targets += 'obs-composite-blur' }
-if ($Frontend) { $targets += @('obs-frontend-api', 'obs-studio', 'source-clone', 'downstream-keyer') }
+if ($Editor) { $targets += @('waveform', 'html-source') }
+if ($Frontend) { $targets += @('obs-frontend-api', 'obs-studio', 'source-clone', 'downstream-keyer', 'obs-scripting', 'obslua', 'frontend-tools') }
 $result = Invoke-Recorded $cmake (@('--build', $build, '--target') + $targets + @('--parallel', '6')) (Join-Path $logs 'libobs-build.log')
 if ($result.exitCode) { throw "OBS compile/link failed: $($result.log)" }
 @{ mode = $PgoMode; profile = $PgoProfile; profileSha256 = $(if ($PgoMode -eq 'USE') { (Get-FileHash -LiteralPath $PgoProfile -Algorithm SHA256).Hash } else { '' }) } |

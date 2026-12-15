@@ -10,6 +10,7 @@ import 'widgets/studio_sheets.dart';
 import 'widgets/text_prompt_dialog.dart';
 import 'widgets/live_graphics_panel.dart';
 import 'widgets/director_deck_sheet.dart';
+import 'widgets/pc_remote_studio_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -108,7 +109,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   int? _studioPreviewTextureId;
   bool _attachingStudioPreview = false;
   int? _selectedSourceId;
-  Map<String, ObsAudioLevel> _audioLevels = const {};
+  final _audioLevels = ValueNotifier<Map<String, ObsAudioLevel>>(const {});
+  final _statusBarState = ValueNotifier<ObsStudioState>(const ObsStudioState());
   Timer? _vuTimer;
   bool _vuBusy = false;
   bool _hasDesktopFallback = true;
@@ -124,8 +126,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   };
   final Map<String, double> _draggingVolumes = {};
   Timer? _pollTimer;
-  bool _pollBusy = false;
+  final _pollClock = Stopwatch()..start();
+  Future<void>? _pollInFlight;
+  int _lastPollMs = -3000;
+  int _lastFullPollMs = -3000;
+  bool _foreground = true;
   int _extraActiveStreams = 0;
+
+  // Live HD PC OBS preview frames (ValueNotifiers update ONLY preview widget at high FPS)
+  final ValueNotifier<Uint8List?> _pcProgramShot = ValueNotifier<Uint8List?>(null);
+  final ValueNotifier<Uint8List?> _pcPreviewShot = ValueNotifier<Uint8List?>(null);
+  bool _pcShotLoopActive = false;
 
   // Shared Custom Browser Docks (Mozilla GeckoView, synced with Qt user.ini)
   List<ObsBrowserDock> _browserDocks = [];
@@ -134,12 +145,15 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   bool _modalSuspended = false;
   final GlobalKey _browserSlotKey = GlobalKey();
   final Set<int> _startedDockIds = {};
+  final _lastDockBounds = <int, (int, int, int, int, bool)>{};
+  bool _dockSyncScheduled = false;
+  bool _dockSyncRunning = false;
+  bool _dockSyncRequested = false;
 
   // Safe Live Lock (Modo Directo Seguro para eventos largos)
   bool _safeLockActive = false;
   bool _safeLockPausePreview = true;
   bool _safeLockDimScreen = true;
-  int _lockedPollSkip = 0;
 
   @override
   void initState() {
@@ -153,15 +167,24 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   void _onTabChanged() {
     if (!mounted) return;
     if (_tabController.index != 4 && _dockExpanded) {
-      setState(() => _dockExpanded = false);
+      _setDockExpanded(false);
     }
     _syncVuMeterTimer();
     _scheduleBrowserDockSync();
   }
 
+  void _setDockExpanded(bool expanded) {
+    if (_dockExpanded == expanded) return;
+    setState(() => _dockExpanded = expanded);
+    _syncPreviewAttachments();
+    _scheduleBrowserDockSync();
+  }
+
   void _syncVuMeterTimer() {
-    final wantVu =
-        _tabController.index == 2 && _state.connected && !_safeLockActive;
+    final wantVu = _foreground &&
+        _tabController.index == 2 &&
+        _state.connected &&
+        !_safeLockActive;
     if (wantVu && _vuTimer == null) {
       _vuTimer = Timer.periodic(
         const Duration(milliseconds: 65),
@@ -224,12 +247,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _pollAudioLevels() async {
-    if (_vuBusy || !mounted || _tabController.index != 2) return;
+    if (_vuBusy || !mounted || !_foreground || _tabController.index != 2) {
+      return;
+    }
     _vuBusy = true;
     try {
       final levels = await _bridge.getAudioLevels();
-      if (mounted && levels.isNotEmpty) {
-        setState(() => _audioLevels = levels);
+      if (mounted && _foreground && _tabController.index == 2 && !_safeLockActive) {
+        _audioLevels.value = levels;
       }
     } finally {
       _vuBusy = false;
@@ -249,12 +274,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       });
     }
     await _refreshState();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 650), (_) {
-      if (_safeLockActive) {
-        _lockedPollSkip = (_lockedPollSkip + 1) % 2;
-        if (_lockedPollSkip != 0) return;
-      }
-      _refreshState();
+    if (!mounted) return;
+    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_pollInFlight != null) return;
+      final now = _pollClock.elapsedMilliseconds;
+      final reducedPolling = !_foreground || _safeLockActive;
+      if (reducedPolling && now - _lastPollMs < 2000) return;
+      final full = !reducedPolling && now - _lastFullPollMs >= 3000;
+      unawaited(_pollState(includeSceneDetails: full || !_state.connected));
     });
   }
 
@@ -273,19 +300,55 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   void _scheduleBrowserDockSync() {
+    if (_dockSyncRunning) {
+      _dockSyncRequested = true;
+      return;
+    }
+    if (_dockSyncScheduled) return;
+    _dockSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncBrowserDockBounds();
+      _dockSyncScheduled = false;
+      if (mounted) unawaited(_runBrowserDockSync());
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  Future<void> _runBrowserDockSync() async {
+    _dockSyncRunning = true;
+    try {
+      await _syncBrowserDockBounds();
+    } finally {
+      _dockSyncRunning = false;
+      if (_dockSyncRequested && mounted) {
+        _dockSyncRequested = false;
+        _scheduleBrowserDockSync();
+      }
+    }
+  }
+
+  Future<void> _sendBrowserDockBounds(
+    int id,
+    int x,
+    int y,
+    int width,
+    int height,
+    bool visible,
+  ) async {
+    final next = (x, y, width, height, visible);
+    if (_lastDockBounds[id] == next) return;
+    final sent = await _bridge.browserDockBounds(id, x, y, width, height, visible);
+    if (sent && _startedDockIds.contains(id)) _lastDockBounds[id] = next;
+  }
+
+  bool get _canShowBrowserDock =>
+      (_tabController.index == 4 || _dockExpanded) &&
+      !_modalSuspended &&
+      !_safeLockActive;
+
   Future<void> _syncBrowserDockBounds() async {
-    final bool onPanelTab =
-        (_tabController.index == 4 || _dockExpanded) &&
-        !_modalSuspended &&
-        !_safeLockActive;
-    if (!onPanelTab || _browserDocks.isEmpty) {
-      for (final id in _startedDockIds) {
-        await _bridge.browserDockBounds(id, 0, 0, 0, 0, false);
+    if (!_canShowBrowserDock || _browserDocks.isEmpty) {
+      for (final id in _startedDockIds.toList()) {
+        await _sendBrowserDockBounds(id, 0, 0, 0, 0, false);
       }
       return;
     }
@@ -298,12 +361,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       _startedDockIds.add(activeId);
       await _bridge.browserDockUpsert(activeId, active.url, active.desktop);
     }
-    for (final id in _startedDockIds) {
+    for (final id in _startedDockIds.toList()) {
       if (id != activeId) {
-        await _bridge.browserDockBounds(id, 0, 0, 0, 0, false);
+        await _sendBrowserDockBounds(id, 0, 0, 0, 0, false);
       }
     }
-    if (!mounted) return;
+    if (!mounted ||
+        !_canShowBrowserDock ||
+        _selectedDockIndex >= _browserDocks.length ||
+        _browserDocks[_selectedDockIndex].nativeId != activeId) {
+      return;
+    }
     final ctx = _browserSlotKey.currentContext;
     if (ctx == null || !ctx.mounted) return;
     final box = ctx.findRenderObject() as RenderBox?;
@@ -322,9 +390,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final y = (topLeft.dy * dpr).round();
     final w = (box.size.width * dpr).round();
     final h = (clampedHLogical * dpr).round();
-    if (w >= 32 && h >= 32) {
-      await _bridge.browserDockBounds(activeId, x, y, w, h, true);
-    }
+    await _sendBrowserDockBounds(activeId, x, y, w, h, w >= 32 && h >= 32);
   }
 
   @override
@@ -336,9 +402,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncVuMeterTimer();
     if (state == AppLifecycleState.resumed) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      _ensurePreviewAttached();
+      _syncPreviewAttachments();
       _refreshState();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
@@ -346,48 +414,72 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
   }
 
+  bool get _canAttachPreviews =>
+      _foreground &&
+      !_dockExpanded &&
+      _state.connected &&
+      !_state.pcRemoteMode &&
+      !(_safeLockActive && _safeLockPausePreview);
+
+  void _syncPreviewAttachments() {
+    if (!_canAttachPreviews) {
+      unawaited(_detachPreview());
+      return;
+    }
+    unawaited(_ensurePreviewAttached());
+    if (_state.studioMode) {
+      unawaited(_ensureStudioPreviewAttached());
+    } else {
+      unawaited(_detachStudioPreview());
+    }
+  }
+
   Future<void> _ensurePreviewAttached() async {
-    if (_previewTextureId != null ||
-        _attachingPreview ||
-        !_state.connected ||
-        (_safeLockActive && _safeLockPausePreview)) {
+    if (_previewTextureId != null || _attachingPreview || !_canAttachPreviews) {
       return;
     }
     _attachingPreview = true;
+    bool discarded = false;
     try {
       final id = await _bridge.attachPreview(width: 1280, height: 720);
-      if (mounted && id != null && id >= 0) {
-        if (_safeLockActive && _safeLockPausePreview) {
-          unawaited(_bridge.detachPreview());
-        } else {
-          setState(() => _previewTextureId = id);
-        }
+      if (id == null || id < 0) return;
+      if (!mounted || !_canAttachPreviews) {
+        discarded = true;
+        await _bridge.detachPreview();
+      } else {
+        setState(() => _previewTextureId = id);
       }
     } finally {
       _attachingPreview = false;
+      if (discarded && mounted && _canAttachPreviews) {
+        unawaited(_ensurePreviewAttached());
+      }
     }
   }
 
   Future<void> _ensureStudioPreviewAttached() async {
     if (_studioPreviewTextureId != null ||
         _attachingStudioPreview ||
-        !_state.connected ||
-        !_state.studioMode ||
-        (_safeLockActive && _safeLockPausePreview)) {
+        !_canAttachPreviews ||
+        !_state.studioMode) {
       return;
     }
     _attachingStudioPreview = true;
+    bool discarded = false;
     try {
       final id = await _bridge.attachStudioPreview(width: 960, height: 540);
-      if (mounted && id != null && id >= 0) {
-        if (_safeLockActive && _safeLockPausePreview) {
-          unawaited(_bridge.detachStudioPreview());
-        } else {
-          setState(() => _studioPreviewTextureId = id);
-        }
+      if (id == null || id < 0) return;
+      if (!mounted || !_canAttachPreviews || !_state.studioMode) {
+        discarded = true;
+        await _bridge.detachStudioPreview();
+      } else {
+        setState(() => _studioPreviewTextureId = id);
       }
     } finally {
       _attachingStudioPreview = false;
+      if (discarded && mounted && _canAttachPreviews && _state.studioMode) {
+        unawaited(_ensureStudioPreviewAttached());
+      }
     }
   }
 
@@ -398,59 +490,182 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _detachPreview() async {
-    if (_studioPreviewTextureId != null) {
-      setState(() => _studioPreviewTextureId = null);
-      await _bridge.detachStudioPreview();
-    }
-    if (_previewTextureId == null) return;
-    setState(() => _previewTextureId = null);
-    await _bridge.detachPreview();
+    final programAttached = _previewTextureId != null;
+    final studioAttached = _studioPreviewTextureId != null;
+    if (!programAttached && !studioAttached) return;
+    setState(() {
+      _previewTextureId = null;
+      _studioPreviewTextureId = null;
+    });
+    await Future.wait<void>([
+      if (programAttached) _bridge.detachPreview(),
+      if (studioAttached) _bridge.detachStudioPreview(),
+    ]);
   }
 
   Future<void> _refreshState() async {
-    if (_pollBusy || !mounted) return;
-    _pollBusy = true;
+    // An action arriving during a scheduled poll still needs a fresh snapshot.
+    while (mounted) {
+      final pending = _pollInFlight;
+      if (pending == null) {
+        await _pollState(includeSceneDetails: true);
+        return;
+      }
+      await pending;
+    }
+  }
+
+  Future<void> _pollState({required bool includeSceneDetails}) async {
+    _lastPollMs = _pollClock.elapsedMilliseconds;
+    final pending = _readState(includeSceneDetails: includeSceneDetails);
+    _pollInFlight = pending;
     try {
-      final next = await _bridge.getState();
-      final ms = next.connected
-          ? await _bridge.getMultistream()
-          : const ObsMultistreamState();
-      if (!mounted) return;
-      final bool keepSel =
-          _selectedSourceId != null &&
-          next.sources.any((s) => s.id == _selectedSourceId);
+      await pending;
+    } finally {
+      _pollInFlight = null;
+    }
+  }
+
+  Future<void> _readState({required bool includeSceneDetails}) async {
+    final next = await _bridge.getState(
+      includeSceneDetails: includeSceneDetails,
+      previous: _state,
+    );
+    // Older hosts do not provide the live target count in the state snapshot.
+    final extra = !next.connected || next.pcRemoteMode
+        ? 0
+        : next.extraActiveCount ??
+            (includeSceneDetails
+                ? (await _bridge.getMultistream()).extraActiveCount
+                : _extraActiveStreams);
+    if (!mounted) return;
+    if (includeSceneDetails && next.connected) {
+      _lastFullPollMs = _pollClock.elapsedMilliseconds;
+    }
+    final selected = _selectedSourceId;
+    final keepSelection = selected != null && next.sources.any((s) => s.id == selected);
+    final editorChanged = next.editorState != _state.editorState ||
+        extra != _extraActiveStreams ||
+        (selected != null && !keepSelection);
+    if (editorChanged) {
       setState(() {
         _state = next;
-        _cropPreviewTexture.value = next.studioMode
-            ? _studioPreviewTextureId
-            : _previewTextureId;
-        _extraActiveStreams = ms.extraActiveCount;
-        if (!keepSel) _selectedSourceId = null;
+        _extraActiveStreams = extra;
+        if (!keepSelection) _selectedSourceId = null;
       });
-      if (next.connected && next.theme.isNotEmpty) {
-        widget.onThemeChanged(next.theme);
-      }
-      if (next.connected && _previewTextureId == null) {
-        unawaited(_ensurePreviewAttached());
-      }
-      if (next.connected &&
-          next.studioMode &&
-          _studioPreviewTextureId == null) {
-        unawaited(_ensureStudioPreviewAttached());
-      } else if (!next.studioMode && _studioPreviewTextureId != null) {
-        unawaited(_detachStudioPreview());
-      }
-      _syncVuMeterTimer();
-    } finally {
-      _pollBusy = false;
+    } else {
+      _state = next;
     }
+    if (_statusBarKey(next) != _statusBarKey(_statusBarState.value)) {
+      _statusBarState.value = next;
+    }
+    _cropPreviewTexture.value = next.studioMode
+        ? _studioPreviewTextureId
+        : _previewTextureId;
+    if (!next.pcRemoteMode) {
+      _pcProgramShot.value = null;
+      _pcPreviewShot.value = null;
+    }
+    if (next.connected && !next.pcRemoteMode && next.theme.isNotEmpty) {
+      widget.onThemeChanged(next.theme);
+    }
+    _syncPreviewAttachments();
+    _syncPcShotLoop();
+    _syncVuMeterTimer();
+  }
+
+  int _streamHealth(ObsStudioState state) {
+    if (state.totalStreamFrames <= 0) return 0;
+    final loss = state.droppedFrames / state.totalStreamFrames;
+    if (loss >= 0.05) return 2;
+    return loss >= 0.01 ? 1 : 0;
+  }
+
+  Object _statusBarKey(ObsStudioState state) => (
+    state.connected,
+    state.pcRemoteMode,
+    state.pcRemoteHost,
+    state.streaming,
+    state.recording,
+    state.reconnecting,
+    state.streamSec,
+    state.recSec,
+    state.fps.toStringAsFixed(0),
+    state.streamBitrateKbps.toStringAsFixed(0),
+    state.tempC.toStringAsFixed(1),
+    state.ramMb,
+    state.battery,
+    state.charging,
+    _streamHealth(state),
+  );
+
+  void _syncPcShotLoop() {
+    final wantShots = _state.pcRemoteMode && !_safeLockActive;
+    if (wantShots && !_pcShotLoopActive) {
+      _pcShotLoopActive = true;
+      unawaited(_runPcShotLoop());
+    } else if (!wantShots) {
+      _pcShotLoopActive = false;
+    }
+  }
+
+  Future<void> _runPcShotLoop() async {
+    while (_pcShotLoopActive && mounted && _state.pcRemoteMode && !_safeLockActive) {
+      final sw = Stopwatch()..start();
+      final progScene = _state.activeScene;
+      final studio = _state.studioMode;
+      final prevScene = studio ? _state.previewScene : '';
+      try {
+        if (studio && progScene.isNotEmpty && prevScene.isNotEmpty && prevScene != progScene) {
+          final results = await Future.wait<Uint8List?>([
+            _bridge.pcRemoteGetScreenshotBytes(progScene, width: 960, height: 0, quality: 84),
+            _bridge.pcRemoteGetScreenshotBytes(prevScene, width: 960, height: 0, quality: 84),
+          ]);
+          if (mounted && _state.pcRemoteMode) {
+            if (results[0] != null && results[0]!.isNotEmpty) {
+              _pcProgramShot.value = results[0];
+            }
+            if (results[1] != null && results[1]!.isNotEmpty) {
+              _pcPreviewShot.value = results[1];
+            }
+          }
+        } else if (progScene.isNotEmpty) {
+          final bytes = await _bridge.pcRemoteGetScreenshotBytes(
+            progScene,
+            width: 1280,
+            height: 0,
+            quality: 88,
+          );
+          if (mounted && _state.pcRemoteMode && bytes != null && bytes.isNotEmpty) {
+            _pcProgramShot.value = bytes;
+            if (prevScene.isNotEmpty) _pcPreviewShot.value = bytes;
+          }
+        } else {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          continue;
+        }
+      } catch (_) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        continue;
+      }
+      final waitMs = (28 - sw.elapsedMilliseconds).clamp(0, 28);
+      if (waitMs > 0) {
+        await Future<void>.delayed(Duration(milliseconds: waitMs));
+      }
+    }
+    _pcShotLoopActive = false;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
+    _pcShotLoopActive = false;
+    _pcProgramShot.dispose();
+    _pcPreviewShot.dispose();
     _vuTimer?.cancel();
+    _audioLevels.dispose();
+    _statusBarState.dispose();
     _tabController.dispose();
     _cropPreviewTexture.dispose();
     unawaited(_bridge.setSafeLockMode(locked: false, dimScreen: false));
@@ -541,6 +756,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _handleLiveButtonTap() async {
+    if (_state.pcRemoteMode) {
+      final res = await _bridge.executeAction({'action': 'toggle_stream'});
+      await _refreshState();
+      if (!res.ok && res.error.isNotEmpty) {
+        _showSnack(res.error, isError: true);
+      }
+      return;
+    }
     await _withDockSuspended(() async {
       await showMultistreamGoLiveSheet(
         context: context,
@@ -572,61 +795,63 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Future<void> _promptCreateScene() async {
     await _withDockSuspended(() async {
-      final profile = await showDialog<String>(
-        context: context,
-        builder: (ctx) => SimpleDialog(
-          title: const Text('Preparar escena'),
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text(
-                '1. Prepara las fuentes. 2. Configura el destino en Emisión. 3. Comprueba el video y el audio antes de iniciar. La cámara usa 720p30; se conserva el lienzo actual.',
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, 'camera'),
-              child: const SizedBox(
-                height: 48,
-                child: Center(child: Text('Crear Cámara + Micrófono')),
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, 'screen_camera'),
-              child: const SizedBox(
-                height: 48,
-                child: Center(
-                  child: Text('Crear Pantalla + Cámara + Micrófono'),
+      if (!_state.pcRemoteMode) {
+        final profile = await showDialog<String>(
+          context: context,
+          builder: (ctx) => SimpleDialog(
+            title: const Text('Preparar escena'),
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  '1. Prepara las fuentes. 2. Configura el destino en Emisión. 3. Comprueba el video y el audio antes de iniciar. La cámara usa 720p30; se conserva el lienzo actual.',
                 ),
               ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, 'empty'),
-              child: const SizedBox(
-                height: 48,
-                child: Center(child: Text('Crear escena vacía')),
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, 'camera'),
+                child: const SizedBox(
+                  height: 48,
+                  child: Center(child: Text('Crear Cámara + Micrófono')),
+                ),
               ),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-          ],
-        ),
-      );
-      if (profile == null) return;
-      if (profile != 'empty') {
-        final result = await _bridge.sceneSourceAction({
-          'action': 'prepare_mobile_profile',
-          'profile': profile,
-        });
-        await _refreshState();
-        _showSnack(
-          result['ok'] == true
-              ? 'Escena preparada. Revisa los permisos y configura el destino en Emisión.'
-              : (result['error'] as String? ?? 'No se pudo preparar la escena'),
-          isError: result['ok'] != true,
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, 'screen_camera'),
+                child: const SizedBox(
+                  height: 48,
+                  child: Center(
+                    child: Text('Crear Pantalla + Cámara + Micrófono'),
+                  ),
+                ),
+              ),
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, 'empty'),
+                child: const SizedBox(
+                  height: 48,
+                  child: Center(child: Text('Crear escena vacía')),
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+            ],
+          ),
         );
-        return;
+        if (profile == null) return;
+        if (profile != 'empty') {
+          final result = await _bridge.sceneSourceAction({
+            'action': 'prepare_mobile_profile',
+            'profile': profile,
+          });
+          await _refreshState();
+          _showSnack(
+            result['ok'] == true
+                ? 'Escena preparada. Revisa los permisos y configura el destino en Emisión.'
+                : (result['error'] as String? ?? 'No se pudo preparar la escena'),
+            isError: result['ok'] != true,
+          );
+          return;
+        }
       }
       final name = await _showTextPromptDialog(
         title: 'Nueva escena',
@@ -758,6 +983,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             onSwitchDesktop: _confirmAndSwitchToDesktop,
             onSwitchCompose: _confirmAndSwitchToCompose,
             onOpenSafeLock: _enterSafeLock,
+            onOpenPcRemote: _openPcRemoteStudio,
           ),
         ),
       );
@@ -805,20 +1031,43 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           palette: _p,
           source: sel,
           scene: _state.studioMode ? _state.previewScene : _state.activeScene,
-          preview: ValueListenableBuilder<int?>(
-            valueListenable: _cropPreviewTexture,
-            builder: (_, id, _) => id == null
-                ? const Center(child: Text('Vista previa no disponible'))
-                : Center(
-                    child: AspectRatio(
-                      aspectRatio: _state.baseH > 0 ? _state.baseW / _state.baseH : 16 / 9,
-                      child: Texture(
-                        textureId: id,
-                        filterQuality: FilterQuality.medium,
-                      ),
-                    ),
-                  ),
-          ),
+          preview: _state.pcRemoteMode
+              ? ValueListenableBuilder<Uint8List?>(
+                  valueListenable: _state.studioMode
+                      ? _pcPreviewShot
+                      : _pcProgramShot,
+                  builder: (_, bytes, _) => (bytes == null || bytes.isEmpty)
+                      ? const Center(child: Text('Vista previa OBS PC...'))
+                      : Center(
+                          child: AspectRatio(
+                            aspectRatio: _state.baseH > 0
+                                ? _state.baseW / _state.baseH
+                                : 16 / 9,
+                            child: Image.memory(
+                              bytes,
+                              fit: BoxFit.contain,
+                              gaplessPlayback: true,
+                              filterQuality: FilterQuality.medium,
+                            ),
+                          ),
+                        ),
+                )
+              : ValueListenableBuilder<int?>(
+                  valueListenable: _cropPreviewTexture,
+                  builder: (_, id, _) => id == null
+                      ? const Center(child: Text('Vista previa no disponible'))
+                      : Center(
+                          child: AspectRatio(
+                            aspectRatio: _state.baseH > 0
+                                ? _state.baseW / _state.baseH
+                                : 16 / 9,
+                            child: Texture(
+                              textureId: id,
+                              filterQuality: FilterQuality.medium,
+                            ),
+                          ),
+                        ),
+                ),
           onUpdated: _refreshState,
         );
       }),
@@ -981,15 +1230,18 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           ),
           if (_safeLockActive)
             Positioned.fill(
-              child: _SafeLiveLockOverlay(
-                state: _state,
-                extraLiveCount: _extraActiveStreams,
-                pausePreview: _safeLockPausePreview,
-                dimScreen: _safeLockDimScreen,
-                onPausePreviewChanged: (v) =>
-                    _updateSafeLockOptions(pausePreview: v),
-                onDimScreenChanged: (v) => _updateSafeLockOptions(dimScreen: v),
-                onUnlock: _exitSafeLock,
+              child: ValueListenableBuilder<ObsStudioState>(
+                valueListenable: _statusBarState,
+                builder: (_, _, _) => _SafeLiveLockOverlay(
+                  state: _state,
+                  extraLiveCount: _extraActiveStreams,
+                  pausePreview: _safeLockPausePreview,
+                  dimScreen: _safeLockDimScreen,
+                  onPausePreviewChanged: (v) =>
+                      _updateSafeLockOptions(pausePreview: v),
+                  onDimScreenChanged: (v) => _updateSafeLockOptions(dimScreen: v),
+                  onUnlock: _exitSafeLock,
+                ),
               ),
             ),
         ],
@@ -1020,7 +1272,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     ),
   );
 
-  Widget _buildTopBar() {
+  Widget _buildTopBar() => ValueListenableBuilder<ObsStudioState>(
+    valueListenable: _statusBarState,
+    builder: (_, _, _) => _buildTopBarContent(),
+  );
+
+  Widget _buildTopBarContent() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
@@ -1092,18 +1349,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           margin: const EdgeInsets.only(right: 5),
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color:
-                                _state.totalStreamFrames > 0 &&
-                                    (_state.droppedFrames /
-                                            _state.totalStreamFrames) >=
-                                        0.05
-                                ? _p.liveRed
-                                : (_state.totalStreamFrames > 0 &&
-                                          (_state.droppedFrames /
-                                                  _state.totalStreamFrames) >=
-                                              0.01
-                                      ? _p.recAmber
-                                      : const Color(0xFF22C55E)),
+                            color: switch (_streamHealth(_state)) {
+                              2 => _p.liveRed,
+                              1 => _p.recAmber,
+                              _ => const Color(0xFF22C55E),
+                            },
                           ),
                         ),
                       ],
@@ -1195,6 +1445,18 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
+            tooltip: _state.pcRemoteMode
+                ? 'Conectado a OBS de PC (${_state.pcRemoteHost})'
+                : 'Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)',
+            onPressed: _openPcRemoteStudio,
+            icon: Icon(
+              Icons.desktop_windows_rounded,
+              size: 19,
+              color: _state.pcRemoteMode ? _p.activeGreen : _p.text,
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Control Remoto Web / WS v5 (QR)',
             onPressed: _bridge.openWebRemoteQr,
             icon: Icon(Icons.qr_code_2_rounded, size: 19, color: _p.text),
@@ -1208,6 +1470,29 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         ],
       ),
     );
+  }
+
+  Future<void> _openPcRemoteStudio() async {
+    await _withDockSuspended(() async {
+      final res = await showPcRemoteConnectDialog(
+        context: context,
+        bridge: _bridge,
+        palette: _p,
+        state: _state,
+      );
+      if (res == true) {
+        await _refreshState();
+        _syncPcShotLoop();
+        _showSnack('Conectado a OBS Studio de PC');
+      } else if (res == false) {
+        _pcShotLoopActive = false;
+        _pcProgramShot.value = null;
+        _pcPreviewShot.value = null;
+        await _refreshState();
+        unawaited(_ensurePreviewAttached());
+        _showSnack('Desconectado de OBS PC · Volviste al celular');
+      }
+    });
   }
 
   Future<void> _openDirectorDeck() async {
@@ -1267,6 +1552,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Widget _buildSingleCanvasBox({
     required int? textureId,
+    ValueNotifier<Uint8List?>? remoteNotifier,
     required String label,
     required Color badgeColor,
     required Color borderColor,
@@ -1276,6 +1562,57 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final double aspect = (_state.baseW > 0 && _state.baseH > 0)
         ? (_state.baseW / _state.baseH)
         : (16 / 9);
+    Widget buildPlaceholder() => Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(strokeWidth: 2.2),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _state.pcRemoteMode
+                ? 'Recibiendo vista previa HD de OBS PC...'
+                : (_state.connected
+                      ? 'Conectando vista previa GPU...'
+                      : 'Cargando motor libobs directo...'),
+            style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+          ),
+        ],
+      ),
+    );
+    Widget buildAspectLayer(Widget visual) => Center(
+      child: AspectRatio(
+        aspectRatio: aspect,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            visual,
+            if (editable)
+              CanvasTransformOverlay(
+                sources: _state.sources,
+                baseW: _state.baseW,
+                baseH: _state.baseH,
+                selectedId: _selectedSourceId,
+                onSelect: (id) => setState(() => _selectedSourceId = id),
+                onTransformDelta: (id, dx, dy, sf, save) async {
+                  await _bridge.sceneSourceAction({
+                    'action': 'transform_delta',
+                    'id': id,
+                    'dx': dx,
+                    'dy': dy,
+                    'scaleFactor': sf,
+                    'save': save,
+                  });
+                  if (save) await _refreshState();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
     return Container(
       decoration: BoxDecoration(
         color: _p.bgPreview,
@@ -1286,61 +1623,32 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (textureId != null)
-            Center(
-              child: AspectRatio(
-                aspectRatio: aspect,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Texture(
-                      textureId: textureId,
-                      filterQuality: FilterQuality.medium,
-                    ),
-                    if (editable)
-                      CanvasTransformOverlay(
-                        sources: _state.sources,
-                        baseW: _state.baseW,
-                        baseH: _state.baseH,
-                        selectedId: _selectedSourceId,
-                        onSelect: (id) =>
-                            setState(() => _selectedSourceId = id),
-                        onTransformDelta: (id, dx, dy, sf, save) async {
-                          await _bridge.sceneSourceAction({
-                            'action': 'transform_delta',
-                            'id': id,
-                            'dx': dx,
-                            'dy': dy,
-                            'scaleFactor': sf,
-                            'save': save,
-                          });
-                          if (save) await _refreshState();
-                        },
-                      ),
-                  ],
-                ),
+          if (_state.pcRemoteMode && remoteNotifier != null)
+            ValueListenableBuilder<Uint8List?>(
+              valueListenable: remoteNotifier,
+              builder: (_, bytes, _) {
+                if (bytes == null || bytes.isEmpty) {
+                  return buildPlaceholder();
+                }
+                return buildAspectLayer(
+                  Image.memory(
+                    bytes,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.medium,
+                  ),
+                );
+              },
+            )
+          else if (textureId != null)
+            buildAspectLayer(
+              Texture(
+                textureId: textureId,
+                filterQuality: FilterQuality.medium,
               ),
             )
           else
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _state.connected
-                        ? 'Conectando vista previa GPU...'
-                        : 'Cargando motor libobs directo...',
-                    style: TextStyle(color: _p.textMuted, fontSize: 11.5),
-                  ),
-                ],
-              ),
-            ),
+            buildPlaceholder(),
           Positioned(
             left: 6,
             top: 5,
@@ -1385,6 +1693,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           Expanded(
             child: _buildSingleCanvasBox(
               textureId: _studioPreviewTextureId ?? _previewTextureId,
+              remoteNotifier: _pcPreviewShot,
               label:
                   'PREVIA · ${_state.previewScene.isNotEmpty ? _state.previewScene : _state.activeScene}',
               badgeColor: _p.primaryLight,
@@ -1436,6 +1745,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           Expanded(
             child: _buildSingleCanvasBox(
               textureId: _previewTextureId,
+              remoteNotifier: _pcProgramShot,
               label:
                   'PROGRAMA · ${_state.activeScene.isNotEmpty ? _state.activeScene : "Live"}',
               badgeColor: _p.liveRed,
@@ -1450,6 +1760,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
     return _buildSingleCanvasBox(
       textureId: _previewTextureId,
+      remoteNotifier: _pcProgramShot,
       label: _state.activeScene.isNotEmpty ? _state.activeScene : 'Programa',
       badgeColor: _p.primaryLight,
       borderColor: _state.streaming ? _p.liveRed : _p.borderStrong,
@@ -2825,7 +3136,6 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       itemBuilder: (ctx, i) {
         final ch = _state.audio[i];
         final vol = _draggingVolumes[ch.name] ?? ch.volume;
-        final lvl = _audioLevels[ch.name] ?? const ObsAudioLevel();
         return Container(
           padding: const EdgeInsets.fromLTRB(10, 6, 8, 4),
           decoration: BoxDecoration(
@@ -2924,7 +3234,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 ],
               ),
               const SizedBox(height: 3),
-              ObsVuMeterBar(level: lvl, muted: ch.muted, height: 10),
+              RepaintBoundary(
+                child: ValueListenableBuilder<Map<String, ObsAudioLevel>>(
+                  valueListenable: _audioLevels,
+                  builder: (_, levels, _) => ObsVuMeterBar(
+                    level: levels[ch.name] ?? const ObsAudioLevel(),
+                    muted: ch.muted,
+                    height: 10,
+                  ),
+                ),
+              ),
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 3.5,
@@ -3145,10 +3464,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ),
                     minimumSize: const Size(0, 30),
                   ),
-                  onPressed: () {
-                    setState(() => _dockExpanded = false);
-                    _scheduleBrowserDockSync();
-                  },
+                  onPressed: () => _setDockExpanded(false),
                   icon: Icon(
                     Icons.close_fullscreen_rounded,
                     size: 14,
@@ -3279,10 +3595,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   tooltip: _dockExpanded ? 'Reducir' : 'Pantalla completa',
-                  onPressed: () {
-                    setState(() => _dockExpanded = !_dockExpanded);
-                    _scheduleBrowserDockSync();
-                  },
+                  onPressed: () => _setDockExpanded(!_dockExpanded),
                   icon: Icon(
                     _dockExpanded
                         ? Icons.close_fullscreen_rounded
@@ -3421,6 +3734,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                     setState(() {
                                       _browserDocks.removeAt(editIndex!);
                                       _startedDockIds.remove(delId);
+                                      _lastDockBounds.remove(delId);
                                       if (_selectedDockIndex >=
                                           _browserDocks.length) {
                                         _selectedDockIndex =
@@ -3578,6 +3892,7 @@ class ObsSettingsScreen extends StatefulWidget {
   final Future<void> Function() onSwitchDesktop;
   final Future<void> Function() onSwitchCompose;
   final Future<void> Function() onOpenSafeLock;
+  final Future<void> Function() onOpenPcRemote;
 
   const ObsSettingsScreen({
     super.key,
@@ -3592,6 +3907,7 @@ class ObsSettingsScreen extends StatefulWidget {
     required this.onSwitchDesktop,
     required this.onSwitchCompose,
     required this.onOpenSafeLock,
+    required this.onOpenPcRemote,
   });
 
   @override
@@ -3616,6 +3932,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
     _tabs = TabController(length: 4, vsync: this);
     _cfg = widget.initialSettings;
     _uiMode = widget.initialUiMode;
+    _cfg.server = normalizeStreamServer(_cfg.server, platformId: _cfg.platform);
     _serverCtrl = TextEditingController(text: _cfg.server);
     _keyCtrl = TextEditingController(text: _cfg.key);
     _recPathCtrl = TextEditingController(text: _cfg.recPath);
@@ -3632,7 +3949,11 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
 
   Future<void> _saveAll() async {
     setState(() => _saving = true);
-    _cfg.server = _serverCtrl.text.trim();
+    _cfg.server = normalizeStreamServer(
+      _serverCtrl.text,
+      platformId: _cfg.platform,
+    );
+    _serverCtrl.text = _cfg.server;
     _cfg.key = _keyCtrl.text.trim();
     _cfg.recPath = _recPathCtrl.text.trim();
     final ok = await widget.bridge.saveSettings(_cfg);
@@ -3685,9 +4006,14 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           children: [
             Image.asset('assets/obs_logo.png', width: 22, height: 22),
             const SizedBox(width: 8),
-            const Text(
-              'Ajustes de OBS Studio',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            Expanded(
+              child: Text(
+                widget.state.pcRemoteMode
+                    ? 'Ajustes OBS PC (${widget.state.pcRemoteHost})'
+                    : 'Ajustes de OBS Studio',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
             ),
           ],
         ),
@@ -3769,7 +4095,13 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
               onSelected: (_) {
                 setState(() {
                   _cfg.platform = p.id;
-                  _serverCtrl.text = p.defaultServer;
+                  _cfg.server = p.defaultServer;
+                  _serverCtrl.value = TextEditingValue(
+                    text: p.defaultServer,
+                    selection: TextSelection.collapsed(
+                      offset: p.defaultServer.length,
+                    ),
+                  );
                 });
               },
             );
@@ -3779,7 +4111,8 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         TextField(
           controller: _serverCtrl,
           decoration: InputDecoration(
-            labelText: 'Servidor (RTMP / RTMPS / SRT)',
+            labelText: 'Servidor (RTMP / RTMPS / SRT / RIST / WHIP)',
+            hintText: presetForId(_cfg.platform).serverHint,
             filled: true,
             fillColor: const Color(0xFF131B2B),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -3836,6 +4169,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             for (final opt in const [
               ('android_mediacodec_h264', 'H.264 (MediaCodec GPU)'),
               ('android_mediacodec_hevc', 'HEVC / H.265 (GPU)'),
+              ('android_mediacodec_av1', 'AV1 (MediaCodec GPU)'),
               ('android_cpu_h264', 'H.264 (CPU Android)'),
               ('obs_x264', 'x264 (CPU PC)'),
             ])
@@ -4124,6 +4458,30 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (widget.state.pcRemoteMode && _cfg.profiles.isNotEmpty) ...[
+          const Text(
+            'Perfil activo en OBS Studio de PC',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF38BDF8),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final prof in _cfg.profiles)
+                ChoiceChip(
+                  label: Text(prof),
+                  selected: _cfg.profile == prof,
+                  onSelected: (_) => setState(() => _cfg.profile = prof),
+                ),
+            ],
+          ),
+          const Divider(height: 28),
+        ],
         const Text(
           'Frecuencia de muestreo de audio',
           style: TextStyle(
@@ -4297,6 +4655,19 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
+          onPressed: () async {
+            Navigator.pop(context);
+            await widget.onOpenPcRemote();
+          },
+          icon: const Icon(Icons.desktop_windows_rounded),
+          label: Text(
+            widget.state.pcRemoteMode
+                ? 'Conexión OBS Studio de PC (${widget.state.pcRemoteHost})'
+                : 'Conectar a OBS Studio de PC (Wi-Fi)',
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
           onPressed: widget.bridge.openWebRemoteQr,
           icon: const Icon(Icons.qr_code_2_rounded),
           label: const Text('Control Remoto Web (QR Wi-Fi)'),
@@ -4312,6 +4683,12 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           onPressed: widget.bridge.openFloatingChat,
           icon: const Icon(Icons.chat_bubble_outline_rounded),
           label: const Text('Chat Flotante (Modo Gaming)'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => widget.bridge.openPictureInPicture(mode: 0),
+          icon: const Icon(Icons.picture_in_picture_rounded),
+          label: const Text('Vista Flotante PiP (Programa / Cámara)'),
         ),
         const SizedBox(height: 12),
         FilledButton.tonalIcon(

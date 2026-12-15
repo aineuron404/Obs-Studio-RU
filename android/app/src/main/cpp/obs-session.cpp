@@ -16,6 +16,8 @@
 #include "android-vtuber.h"
 #include "android-graphics.h"
 #include "android-srt.h"
+#include "android-rist.h"
+#include "android-ptp.h"
 #include "android-move-transition.h"
 #include "android-frame-style-filter.h"
 #include "android-bg-removal-filter.h"
@@ -66,6 +68,9 @@ static jmethodID g_ptz_get_state_method = nullptr;
 static jmethodID g_ptz_execute_method = nullptr;
 static jmethodID g_show_qr_method = nullptr;
 static jmethodID g_share_text_method = nullptr;
+static jmethodID g_pc_remote_connected_method = nullptr;
+static jmethodID g_pc_remote_call_method = nullptr;
+static jmethodID g_pc_remote_shot_bytes_method = nullptr;
 
 static std::mutex g_ext_display_mutex;
 static obs_display_t *g_ext_display = nullptr;
@@ -74,6 +79,8 @@ static obs_display_t *g_flutter_display = nullptr;
 static ANativeWindow *g_flutter_window = nullptr;
 static obs_display_t *g_pip_display = nullptr;
 static ANativeWindow *g_pip_window = nullptr;
+static jmethodID g_open_pip_method = nullptr;
+static std::atomic<int> g_pip_mode{0};
 static void detach_pip_preview_locked();
 static std::atomic<bool> g_shutdown_prepared{false};
 static std::atomic<int> g_thermal_tier{0};
@@ -163,6 +170,8 @@ extern "C" __attribute__((visibility("default"))) void obs_android_prepare_shutd
     android_multistream_shutdown();
     android_iso_replay_shutdown();
     android_srt_shutdown();
+    android_rist_shutdown();
+    android_ptp_shutdown();
     JavaVM *jvm = nullptr;
     jclass cls = nullptr;
     {
@@ -550,6 +559,11 @@ Java_org_obsandroid_port_NativeBridge_registerActivityHost(JNIEnv *env, jclass, 
         env->ExceptionClear();
         g_open_floating_chat_method = nullptr;
     }
+    g_open_pip_method = env->GetStaticMethodID(g_activity_class, "openPictureInPicture", "(I)V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_open_pip_method = nullptr;
+    }
     g_list_srt_urls_method = env->GetStaticMethodID(g_activity_class, "listLocalNetworkAddresses", "(II)Ljava/lang/String;");
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
@@ -590,6 +604,121 @@ Java_org_obsandroid_port_NativeBridge_registerActivityHost(JNIEnv *env, jclass, 
     if (env->ExceptionCheck()) { env->ExceptionClear(); g_show_qr_method = nullptr; }
     g_share_text_method = env->GetStaticMethodID(g_activity_class, "shareText", "(Ljava/lang/String;Ljava/lang/String;)V");
     if (env->ExceptionCheck()) { env->ExceptionClear(); g_share_text_method = nullptr; }
+    g_pc_remote_connected_method = env->GetStaticMethodID(g_activity_class, "pcRemoteIsConnected", "()Z");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); g_pc_remote_connected_method = nullptr; }
+    g_pc_remote_call_method = env->GetStaticMethodID(
+        g_activity_class, "pcRemoteCall",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); g_pc_remote_call_method = nullptr; }
+    g_pc_remote_shot_bytes_method = env->GetStaticMethodID(
+        g_activity_class, "pcRemoteGetScreenshotBytes",
+        "(Ljava/lang/String;III)[B");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); g_pc_remote_shot_bytes_method = nullptr; }
+}
+
+extern "C" __attribute__((visibility("default"))) bool obs_android_pc_remote_is_connected()
+{
+    JavaVM *jvm = nullptr; jclass cls = nullptr; jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_text_host_mutex);
+        jvm = g_activity_jvm; cls = g_activity_class; mid = g_pc_remote_connected_method;
+    }
+    if (!jvm || !cls || !mid) return false;
+    JNIEnv *env = nullptr; bool detach = false;
+    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) { if (jvm->AttachCurrentThread(&env, nullptr) != 0) return false; detach = true; }
+    else if (st != JNI_OK) return false;
+    jboolean res = env->CallStaticBooleanMethod(cls, mid);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); res = JNI_FALSE; }
+    if (detach) jvm->DetachCurrentThread();
+    return res != JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"))) char *obs_android_pc_remote_call(
+    const char *op, const char *a1, const char *a2, const char *a3)
+{
+    JavaVM *jvm = nullptr; jclass cls = nullptr; jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_text_host_mutex);
+        jvm = g_activity_jvm; cls = g_activity_class; mid = g_pc_remote_call_method;
+    }
+    if (!jvm || !cls || !mid) return strdup("{\"ok\":false,\"error\":\"Puente PC remoto no listo\"}");
+    JNIEnv *env = nullptr; bool detach = false;
+    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != 0)
+            return strdup("{\"ok\":false,\"error\":\"JNI detach error\"}");
+        detach = true;
+    } else if (st != JNI_OK) {
+        return strdup("{\"ok\":false,\"error\":\"JNI env error\"}");
+    }
+    jstring jOp = env->NewStringUTF(op ? op : "");
+    jstring jA1 = env->NewStringUTF(a1 ? a1 : "");
+    jstring jA2 = env->NewStringUTF(a2 ? a2 : "");
+    jstring jA3 = env->NewStringUTF(a3 ? a3 : "");
+    jstring jRes = static_cast<jstring>(env->CallStaticObjectMethod(cls, mid, jOp, jA1, jA2, jA3));
+    char *out = nullptr;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if (jRes) {
+        const char *utf = env->GetStringUTFChars(jRes, nullptr);
+        if (utf) {
+            out = strdup(utf);
+            env->ReleaseStringUTFChars(jRes, utf);
+        }
+        env->DeleteLocalRef(jRes);
+    }
+    if (jOp) env->DeleteLocalRef(jOp);
+    if (jA1) env->DeleteLocalRef(jA1);
+    if (jA2) env->DeleteLocalRef(jA2);
+    if (jA3) env->DeleteLocalRef(jA3);
+    if (detach) jvm->DetachCurrentThread();
+    return out ? out : strdup("{}");
+}
+
+extern "C" __attribute__((visibility("default"))) void obs_android_pc_remote_free(char *ptr)
+{
+    if (ptr) free(ptr);
+}
+
+extern "C" __attribute__((visibility("default"))) uint8_t *obs_android_pc_remote_get_screenshot_bytes(
+    const char *source, int width, int height, int quality, int *out_len)
+{
+    if (out_len) *out_len = 0;
+    JavaVM *jvm = nullptr; jclass cls = nullptr; jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_text_host_mutex);
+        jvm = g_activity_jvm; cls = g_activity_class; mid = g_pc_remote_shot_bytes_method;
+    }
+    if (!jvm || !cls || !mid || !source || !*source) return nullptr;
+    JNIEnv *env = nullptr; bool detach = false;
+    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != 0) return nullptr;
+        detach = true;
+    } else if (st != JNI_OK) {
+        return nullptr;
+    }
+    jstring jSrc = env->NewStringUTF(source);
+    auto jArr = static_cast<jbyteArray>(
+        env->CallStaticObjectMethod(cls, mid, jSrc, jint(width), jint(height), jint(quality)));
+    uint8_t *buf = nullptr;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if (jArr) {
+        jsize len = env->GetArrayLength(jArr);
+        if (len > 0) {
+            buf = static_cast<uint8_t *>(malloc(static_cast<size_t>(len)));
+            if (buf) {
+                env->GetByteArrayRegion(jArr, 0, len, reinterpret_cast<jbyte *>(buf));
+                if (out_len) *out_len = int(len);
+            }
+        }
+        env->DeleteLocalRef(jArr);
+    }
+    if (jSrc) env->DeleteLocalRef(jSrc);
+    if (detach) jvm->DetachCurrentThread();
+    return buf;
 }
 
 extern "C" __attribute__((visibility("default"))) void obs_android_set_broadcast_keepalive(bool active)
@@ -1333,6 +1462,8 @@ bool obs_module_load(void)
     android_iso_replay_register();
     android_vertical_register();
     android_srt_register();
+    android_rist_register();
+    android_ptp_register();
     android_move_transition_register();
     android_frame_style_filter_register();
     android_bg_removal_filter_register();
@@ -1352,6 +1483,8 @@ void obs_module_unload(void)
     android_multistream_shutdown();
     android_iso_replay_shutdown();
     android_srt_shutdown();
+    android_rist_shutdown();
+    android_ptp_shutdown();
     android_ndi_shutdown();
     android_vtuber_shutdown();
     android_browser_shutdown();
@@ -1388,12 +1521,72 @@ static int open_recording_fd(const char *path) {
     return fd;
 }
 
+static void draw_pip_preview(void *opaque, uint32_t cx, uint32_t cy) {
+    if (g_pip_mode.load(std::memory_order_acquire) == 1 && cx && cy) {
+        struct FindCam { obs_source_t *found{nullptr}; } fc{};
+        obs_enum_sources([](void *param, obs_source_t *src) -> bool {
+            auto *f = static_cast<FindCam *>(param);
+            if (!src || f->found) return false;
+            const char *id = obs_source_get_id(src);
+            if (id && (std::strcmp(id, "android_camera") == 0 || std::strcmp(id, "android_uvc_camera") == 0 ||
+                       std::strcmp(id, "android_ptp_camera") == 0) && obs_source_get_width(src) > 0) {
+                f->found = obs_source_get_ref(src);
+                return false;
+            }
+            return true;
+        }, &fc);
+        if (fc.found) {
+            uint32_t sw = obs_source_get_width(fc.found);
+            uint32_t sh = obs_source_get_height(fc.found);
+            if (sw > 0 && sh > 0) {
+                const float srcAspect = float(sw) / float(sh);
+                const float dstAspect = float(cx) / float(cy);
+                int vx = 0, vy = 0, vw = int(cx), vh = int(cy);
+                if (srcAspect > dstAspect) {
+                    vh = int(float(cx) / srcAspect);
+                    vy = (int(cy) - vh) / 2;
+                } else {
+                    vw = int(float(cy) * srcAspect);
+                    vx = (int(cx) - vw) / 2;
+                }
+                gs_viewport_push();
+                gs_projection_push();
+                gs_set_viewport(vx, vy, std::max(1, vw), std::max(1, vh));
+                gs_ortho(0.0f, float(sw), 0.0f, float(sh), -100.0f, 100.0f);
+                obs_source_video_render(fc.found);
+                gs_projection_pop();
+                gs_viewport_pop();
+                obs_source_release(fc.found);
+                return;
+            }
+            obs_source_release(fc.found);
+        }
+    }
+    draw_external_program(opaque, cx, cy);
+}
+
 static void detach_pip_preview_locked() {
     if (g_pip_display) {
-        obs_display_remove_draw_callback(g_pip_display, draw_external_program, nullptr);
+        obs_display_remove_draw_callback(g_pip_display, draw_pip_preview, nullptr);
         obs_display_destroy(g_pip_display); g_pip_display = nullptr;
     }
     if (g_pip_window) { ANativeWindow_release(g_pip_window); g_pip_window = nullptr; }
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_setPipPreviewMode(JNIEnv *, jclass, jint mode) {
+    g_pip_mode.store(mode == 1 ? 1 : 0, std::memory_order_release);
+}
+extern "C" __attribute__((visibility("default"))) void obs_android_open_pip(int mode) {
+    JavaVM *jvm = nullptr; jclass cls = nullptr; jmethodID mid = nullptr;
+    { std::lock_guard<std::mutex> lock(g_text_host_mutex); jvm = g_activity_jvm; cls = g_activity_class; mid = g_open_pip_method; }
+    if (!jvm || !cls || !mid) return;
+    JNIEnv *env = nullptr; bool detach = false;
+    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) { if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return; detach = true; }
+    else if (st != JNI_OK) return;
+    env->CallStaticVoidMethod(cls, mid, jint(mode));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (detach) jvm->DetachCurrentThread();
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_attachPipPreview(JNIEnv *env, jclass, jobject surface, jint width, jint height) {
@@ -1406,7 +1599,7 @@ Java_org_obsandroid_port_NativeBridge_attachPipPreview(JNIEnv *env, jclass, jobj
     info.format = GS_BGRA; info.zsformat = GS_ZS_NONE;
     g_pip_display = obs_display_create(&info, 0x000000);
     if (!g_pip_display) { ANativeWindow_release(window); return JNI_FALSE; }
-    g_pip_window = window; obs_display_add_draw_callback(g_pip_display, draw_external_program, nullptr); return JNI_TRUE;
+    g_pip_window = window; obs_display_add_draw_callback(g_pip_display, draw_pip_preview, nullptr); return JNI_TRUE;
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_detachPipPreview(JNIEnv *, jclass) {

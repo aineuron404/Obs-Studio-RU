@@ -30,7 +30,14 @@ def validate(run):
         recovery_seconds = recovered - cut
         assert all(samples[-1][target]['active'] for target in ('__perf_a', '__perf_b'))
     recording = next(run.glob('recording-*.mp4'))
-    files = [recording] + sorted((run / 'received').glob('*.flv'))
+    received_files = sorted((run / 'received').glob('*.flv'))
+    expected_streams = {'perf_a', 'perf_b'}
+    if any('__perf_d' in sample or '__perf_e' in sample for sample in samples):
+        expected_streams.update(('perf_d', 'perf_e'))
+    received_streams = {media.name.split('-', 1)[0] for media in received_files}
+    missing_streams = expected_streams - received_streams
+    assert not missing_streams, 'Missing RTMP media for: ' + ', '.join(sorted(missing_streams))
+    files = [recording] + received_files
     assert len(files) >= 3, 'Missing received media'
     results = []
     for media in files:
@@ -71,6 +78,8 @@ def validate(run):
         results.append(result)
         (run / 'decoded-host.json').write_text(json.dumps(results, indent=2), encoding='utf-8')
         print('HOST_MEDIA_PASS ' + json.dumps(result), flush=True)
+    slow_segments = [r['file'] for r in results[1:] if r['observed_fps'] < 29.7]
+    assert not slow_segments, 'RTMP segments below 99% of 30 FPS: ' + ', '.join(slow_segments)
     def counter_increase(channel, field):
         total = 0
         previous = 0

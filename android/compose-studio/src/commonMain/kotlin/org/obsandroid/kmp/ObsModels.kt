@@ -2,6 +2,7 @@
 package org.obsandroid.kmp
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
 
 @Immutable
 data class ObsSourceItem(
@@ -136,11 +137,17 @@ data class ObsDirectSettings(
     val outH: Int = 720,
     val fps: Int = 30,
     val graphicsRenderer: String = "",
+    val profile: String = "",
+    val profiles: List<String> = emptyList(),
 )
 
 @Immutable
 data class ObsStudioState(
     val connected: Boolean = false,
+    val pcRemoteMode: Boolean = false,
+    val pcRemoteHost: String = "",
+    val pcRemotePort: Int = 4455,
+    val pcObsVersion: String = "",
     val streaming: Boolean = false,
     val recording: Boolean = false,
     val studioMode: Boolean = false,
@@ -327,6 +334,86 @@ data class PickedBugMedia(
     val isVideo: Boolean,
 )
 
+// ==================== OBS Studio PC Remote Control (obs-websocket v5) ====================
+
+@Immutable
+data class PcRemoteConfig(
+    val host: String = "",
+    val port: Int = 4455,
+    val password: String = "",
+    val recent: List<String> = emptyList(),
+)
+
+@Immutable
+data class PcRemoteSource(
+    val id: Int,
+    val name: String,
+    val kind: String = "",
+    val visible: Boolean = true,
+    val locked: Boolean = false,
+    val index: Int = 0,
+)
+
+@Immutable
+data class PcRemoteAudio(
+    val name: String,
+    val kind: String = "",
+    val muted: Boolean = false,
+    val volume: Float = 1f,
+)
+
+@Immutable
+data class PcRemoteFilterKind(
+    val id: String,
+    val label: String,
+    val category: String = "video",
+    val common: Boolean = false,
+)
+
+@Immutable
+data class PcRemoteFilter(
+    val name: String,
+    val kind: String,
+    val label: String = "",
+    val category: String = "video",
+    val common: Boolean = false,
+    val enabled: Boolean = true,
+    val index: Int = 0,
+)
+
+@Immutable
+data class PcRemoteFilterDetail(
+    val source: String,
+    val name: String,
+    val kind: String,
+    val label: String,
+    val enabled: Boolean,
+    val settings: Map<String, Any?> = emptyMap(),
+)
+
+@Immutable
+data class PcRemoteState(
+    val ok: Boolean = false,
+    val connected: Boolean = false,
+    val host: String = "",
+    val port: Int = 4455,
+    val obsVersion: String = "",
+    val obsWebSocketVersion: String = "",
+    val error: String = "",
+    val studioMode: Boolean = false,
+    val activeScene: String = "",
+    val previewScene: String = "",
+    val inspectedScene: String = "",
+    val streaming: Boolean = false,
+    val recording: Boolean = false,
+    val fps: Double = 0.0,
+    val cpuUsage: Double = 0.0,
+    val scenes: List<String> = emptyList(),
+    val sources: List<PcRemoteSource> = emptyList(),
+    val audio: List<PcRemoteAudio> = emptyList(),
+    val filterKinds: List<PcRemoteFilterKind> = emptyList(),
+)
+
 /**
  * Pure Kotlin Multiplatform bridge contract between Compose Studio UI (commonMain)
  * and the native OBS C++ engine on Android (or future Desktop/iOS targets).
@@ -386,6 +473,7 @@ interface ObsStudioBridge {
     fun setVtuberFraming(framing: String) {}
     fun openFloatingChat()
     fun toggleFloatingSceneOverlay()
+    fun openPictureInPicture(mode: Int = 0) {}
     fun openWebRemoteQr()
     fun openGraphicsDriverSettings(): Boolean = false
     fun isEcoMode(): Boolean = false
@@ -395,4 +483,18 @@ interface ObsStudioBridge {
     fun getDefaultUiMode(): String = "compose"
     fun setDefaultUiMode(mode: String) {}
     fun switchUiMode(mode: String)
+
+    // OBS Studio PC Remote Control (obs-websocket v5 client)
+    suspend fun pcRemoteGetSavedConfig(): PcRemoteConfig = PcRemoteConfig()
+    suspend fun pcRemoteConnect(host: String, port: Int, password: String): PcRemoteState =
+        PcRemoteState(error = "No disponible en esta plataforma")
+    suspend fun pcRemoteDisconnect() {}
+    suspend fun pcRemoteGetState(scene: String = ""): PcRemoteState = PcRemoteState()
+    suspend fun pcRemoteGetScreenshot(sourceName: String, width: Int = 1280, height: Int = 0, quality: Int = 88): String? = null
+    suspend fun pcRemoteGetScreenshotImage(sourceName: String, width: Int = 1280, height: Int = 0, quality: Int = 88): ImageBitmap? = null
+    suspend fun pcRemoteAction(action: String, params: Map<String, Any?> = emptyMap()): ObsActionResult = ObsActionResult(false)
+    suspend fun pcRemoteGetFilters(sourceName: String): Pair<List<PcRemoteFilter>, List<PcRemoteFilterKind>> =
+        Pair(emptyList(), emptyList())
+    suspend fun pcRemoteGetFilterDetail(sourceName: String, filterName: String, kind: String = ""): PcRemoteFilterDetail? = null
+    suspend fun pcRemoteFilterAction(action: String, params: Map<String, Any?> = emptyMap()): ObsActionResult = ObsActionResult(false)
 }

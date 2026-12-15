@@ -14,6 +14,7 @@ import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -56,6 +57,20 @@ public final class ObsHost {
     private static final Object UI_SWITCH_LOCK = new Object();
     private static boolean sUiSwitchReserved;
     private static int sRecordingExports;
+    private static final long DEVICE_HEALTH_SAMPLE_MS = 3000;
+    private static volatile DeviceHealthSample sDeviceHealth;
+
+    private static final class DeviceHealthSample {
+        final long sampledAt;
+        final String screenCapture;
+        final String json;
+
+        DeviceHealthSample(long sampledAt, String screenCapture, String json) {
+            this.sampledAt = sampledAt;
+            this.screenCapture = screenCapture;
+            this.json = json;
+        }
+    }
 
     static boolean reserveUiSwitch() {
         synchronized (UI_SWITCH_LOCK) {
@@ -114,6 +129,20 @@ public final class ObsHost {
 
     public static void requestScreenCaptureFromSource(boolean audio, int maxDimension) {
         ScreenCaptureController.requestFromSource(getActiveActivity(), audio, maxDimension);
+    }
+
+    public static void openPictureInPicture(int mode) {
+        Activity act = getActiveActivity();
+        Context ctx = act != null ? act : getAppContext();
+        if (ctx == null) return;
+        try {
+            Intent intent = new Intent(ctx, PictureInPictureActivity.class)
+                .putExtra(PictureInPictureActivity.EXTRA_MODE, mode)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Throwable t) {
+            Log.w(TAG, "openPictureInPicture failed: " + t.getMessage());
+        }
     }
 
     public static void openGraphicsDriverSettings() {
@@ -179,10 +208,42 @@ public final class ObsHost {
         }
     }
 
-    static void prepareObsAssets(Context ctx) {
+    private static void deleteRecursiveQuiet(File target) {
+        if (target == null || !target.exists()) return;
+        try {
+            if (target.isDirectory() && !java.nio.file.Files.isSymbolicLink(target.toPath())) {
+                File[] children = target.listFiles();
+                if (children != null) {
+                    for (File c : children) deleteRecursiveQuiet(c);
+                }
+            }
+            target.delete();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void atomicSwapDir(File staged, File target) throws Exception {
+        File backup = null;
+        if (target.exists()) {
+            backup = new File(target.getParentFile(), "." + target.getName() + "-old-" + java.util.UUID.randomUUID());
+            android.system.Os.rename(target.getAbsolutePath(), backup.getAbsolutePath());
+        }
+        try {
+            android.system.Os.rename(staged.getAbsolutePath(), target.getAbsolutePath());
+        } catch (Exception e) {
+            if (backup != null && !target.exists()) {
+                try { android.system.Os.rename(backup.getAbsolutePath(), target.getAbsolutePath()); } catch (Throwable ignored) {}
+            }
+            throw e;
+        }
+        deleteRecursiveQuiet(backup);
+    }
+
+    static synchronized void prepareObsAssets(Context ctx) {
         File files = ctx.getFilesDir();
         File data = new File(files, "obs-data");
+        File modules = new File(files, "obs-modules");
         File stamp = new File(files, ".obs-qt-assets-v4");
+        File stageRoot = null;
         try {
             String installedRevision = Long.toString(ctx.getPackageManager()
                 .getPackageInfo(ctx.getPackageName(), 0).lastUpdateTime);
@@ -190,16 +251,35 @@ public final class ObsHost {
                 ? new String(java.nio.file.Files.readAllBytes(stamp.toPath()),
                     java.nio.charset.StandardCharsets.US_ASCII) : "";
             if (!installedRevision.equals(extractedRevision)
-                    || !new File(data, "obs-studio/striped_line.effect").exists()) {
-                copyAssetsRecursive(ctx, "libobs", data);
-                copyAssetsRecursive(ctx, "obs-modules", new File(files, "obs-modules"));
-                copyAssetsRecursive(ctx, "obs-studio", new File(data, "obs-studio"));
-                try (FileOutputStream output = new FileOutputStream(stamp)) {
+                    || !new File(data, "obs-studio/striped_line.effect").exists()
+                    || !modules.isDirectory()) {
+                stageRoot = new File(files, ".obs-assets-stage-" + java.util.UUID.randomUUID());
+                File stagedData = new File(stageRoot, "obs-data");
+                File stagedModules = new File(stageRoot, "obs-modules");
+                if (!stagedData.mkdirs() || !stagedModules.mkdirs()) {
+                    throw new IllegalStateException("Cannot create asset staging directories");
+                }
+                copyAssetsRecursive(ctx, "libobs", stagedData);
+                copyAssetsRecursive(ctx, "obs-modules", stagedModules);
+                copyAssetsRecursive(ctx, "obs-studio", new File(stagedData, "obs-studio"));
+                atomicSwapDir(stagedData, data);
+                atomicSwapDir(stagedModules, modules);
+                android.util.AtomicFile atomicStamp = new android.util.AtomicFile(stamp);
+                FileOutputStream output = null;
+                try {
+                    output = atomicStamp.startWrite();
                     output.write(installedRevision.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    atomicStamp.finishWrite(output);
+                    output = null;
+                } catch (Exception e) {
+                    if (output != null) atomicStamp.failWrite(output);
+                    throw e;
                 }
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to extract OBS assets", e);
+        } finally {
+            deleteRecursiveQuiet(stageRoot);
         }
     }
 
@@ -273,14 +353,13 @@ public final class ObsHost {
                         ctx.startService(micIntent);
                     }
                 } else if (kind == 2 || kind == 3) {
-                    boolean wantAudio = (kind == 3) || (exposure != 0);
                     if (kind == 2 && deviceId != null && !deviceId.isEmpty()) {
                         try {
                             int parsed = Integer.parseInt(deviceId);
                             if (parsed >= 720 && parsed <= 2560) sPendingScreenMaxDim = parsed;
                         } catch (NumberFormatException ignored) {}
                     }
-                    ScreenCaptureController.configure(ctx, kind, enabled, wantAudio, sPendingScreenMaxDim);
+                    ScreenCaptureController.configure(ctx, kind, enabled, exposure, sPendingScreenMaxDim);
                 } else if (kind == 4) {
                     if (!enabled && !CaptureService.isCapturing()) return;
                     ctx.startService(new Intent(ctx, CaptureService.class)
@@ -339,14 +418,6 @@ public final class ObsHost {
             sDirectoryResult = null;
             if (callback != null) callback.accept(path);
         }
-        if ((requestCode == 202 || requestCode == 203) && resultCode == Activity.RESULT_OK && data != null) {
-            CaptureService.startAction(act, new Intent(act, CaptureService.class)
-                .setAction(CaptureService.SCREEN)
-                .putExtra("resultCode", resultCode)
-                .putExtra("consent", data)
-                .putExtra("audio", requestCode == 203)
-                .putExtra("maxDim", sPendingScreenMaxDim), true);
-        }
     }
 
     public static String enumerateDevices(int kind) {
@@ -379,6 +450,21 @@ public final class ObsHost {
 
     public static String getDeviceHealthJson() {
         Context ctx = getAppContext();
+        long now = SystemClock.elapsedRealtime();
+        String screenCapture = ScreenCaptureController.status();
+        DeviceHealthSample last = sDeviceHealth;
+        if (last != null && now - last.sampledAt < DEVICE_HEALTH_SAMPLE_MS) {
+            if (screenCapture.equals(last.screenCapture)) return last.json;
+            try {
+                return new org.json.JSONObject(last.json).put("screen_capture", screenCapture).toString();
+            } catch (org.json.JSONException ignored) { }
+        }
+        String json = sampleDeviceHealth(ctx, screenCapture);
+        if (ctx != null) sDeviceHealth = new DeviceHealthSample(now, screenCapture, json);
+        return json;
+    }
+
+    private static String sampleDeviceHealth(Context ctx, String screenCapture) {
         int thermal = 0, battery = -1;
         float tempC = 0f;
         boolean charging = false;
@@ -426,7 +512,7 @@ public final class ObsHost {
             float headroom = ThermalController.thermalHeadroom();
             if (Float.isFinite(headroom)) result.put("thermal_headroom", headroom);
             result.put("thermal", thermal);
-            result.put("screen_capture", ScreenCaptureController.status());
+            result.put("screen_capture", screenCapture);
             result.put("app_version", BuildConfig.VERSION_NAME);
             result.put("adaptive_performance", new org.json.JSONObject(NativeBridge.getPerformanceHintsStats()));
             org.json.JSONObject transfers = new org.json.JSONObject(NativeBridge.getGpuTransferStats());
@@ -920,6 +1006,18 @@ public final class ObsHost {
         } else if (activity instanceof QtObsActivity) {
             QtObsActivity.pickLive2dCubismCore();
         }
+    }
+
+    public static boolean pcRemoteIsConnected() {
+        return ObsPcRemoteClient.get().isConnected();
+    }
+
+    public static String pcRemoteCall(String op, String a1, String a2, String a3) {
+        return ObsPcRemoteClient.get().dispatchOp(getAppContext(), op, a1, a2, a3, null);
+    }
+
+    public static byte[] pcRemoteGetScreenshotBytes(String source, int width, int height, int quality) {
+        return ObsPcRemoteClient.get().getScreenshotBytes(source, width, height, quality);
     }
 
     private ObsHost() {}

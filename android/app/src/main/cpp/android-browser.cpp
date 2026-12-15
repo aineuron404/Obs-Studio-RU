@@ -45,14 +45,17 @@ struct BrowserHwState : AndroidAhbSink {
     }
 };
 
-void blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, int64_t inst_id)
+bool blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, int64_t inst_id, bool preserve_alpha)
 {
-    if (!ahb || w <= 0 || h <= 0) return;
-    if (hw.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear) && !hw.logged_active) {
+    if (!ahb || w <= 0 || h <= 0) return false;
+    const auto mode = preserve_alpha ? AndroidOesBlitMode::PreserveAlphaLinear : AndroidOesBlitMode::OpaqueLinear;
+    const bool copied = hw.blit(ahb, uint32_t(w), uint32_t(h), mode);
+    if (copied && !hw.logged_active) {
         hw.logged_active = true;
-        blog(LOG_INFO, "[android-browser] Zero-copy HardwareBuffer frame active id=%lld (%dx%d)",
-             static_cast<long long>(inst_id), w, h);
+        blog(LOG_INFO, "[android-browser] Zero-copy HardwareBuffer frame active id=%lld (%dx%d alpha=%d)",
+             static_cast<long long>(inst_id), w, h, preserve_alpha ? 1 : 0);
     }
+    return copied;
 }
 
 std::mutex g_browser_mutex;
@@ -84,8 +87,10 @@ struct BrowserSourceInstance {
     obs_source_t *source{};
     bool is_local_file{false};
     bool is_native_chat{false};
+    std::atomic<bool> is_inline_html{false};
     int chat_style{0};
     int chat_font_px{18};
+    int chat_render_scale{2};
     int chat_bg_opacity{70};
     std::string chat_accent{"38BDF8"};
     std::string raw_chat_url;
@@ -156,6 +161,7 @@ std::string build_effective_url(const BrowserSourceInstance *inst)
         return std::string("file://") + inst->local_file;
     }
     if (inst->url.empty()) return "about:blank";
+    if (inst->url.rfind("obs-html:", 0) == 0) return inst->url;
     if (inst->url.find("://") == std::string::npos && inst->url.rfind("about:", 0) != 0) {
         return std::string("https://") + inst->url;
     }
@@ -278,7 +284,7 @@ void push_native_chat_to_java(const BrowserSourceInstance *inst)
     env->CallStaticVoidMethod(
         cls, mid, jlong(inst->id), jUrl,
         jint(inst->chat_style), jint(inst->chat_font_px), jint(inst->chat_bg_opacity),
-        jAcc, jint(inst->width.load()), jint(inst->height.load()), jboolean(inst->showing.load()));
+        jAcc, jint(inst->width.load()), jint(inst->height.load()), jint(inst->chat_render_scale), jboolean(inst->showing.load()));
     if (env->ExceptionCheck()) env->ExceptionClear();
     if (jUrl) env->DeleteLocalRef(jUrl);
     if (jAcc) env->DeleteLocalRef(jAcc);
@@ -383,6 +389,7 @@ void apply_settings(BrowserSourceInstance *inst, obs_data_t *settings)
     const char *c = obs_data_get_string(settings, "css");
     inst->local_file = lf ? lf : "";
     inst->url = u ? u : "";
+    inst->is_inline_html.store(inst->url.rfind("obs-html:", 0) == 0);
     inst->css = c ? c : "";
     inst->width = static_cast<int>(obs_data_get_int(settings, "width"));
     inst->height = static_cast<int>(obs_data_get_int(settings, "height"));
@@ -690,6 +697,29 @@ std::string normalize_chat_url(std::string url)
 void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
 {
     std::string rawUrl = trim_copy(obs_data_get_string(settings, "url"));
+    if (!rawUrl.empty() && !obs_data_has_user_value(settings, "multichat_url_1"))
+        obs_data_set_string(settings, "multichat_url_1", rawUrl.c_str());
+    const bool multichat = obs_data_get_bool(settings, "multichat_enabled");
+    if (multichat) {
+        obs_data_t *config = obs_data_create();
+        obs_data_set_bool(config, "show_platform", obs_data_get_bool(settings, "multichat_show_platform"));
+        obs_data_set_bool(config, "show_channel", obs_data_get_bool(settings, "multichat_show_channel"));
+        obs_data_array_t *channels = obs_data_array_create();
+        const int count = std::clamp(int(obs_data_get_int(settings, "multichat_count")), 1, 6);
+        for (int index = 1; index <= count; ++index) {
+            const std::string suffix = std::to_string(index);
+            obs_data_t *channel = obs_data_create();
+            obs_data_set_string(channel, "key", suffix.c_str());
+            obs_data_set_string(channel, "url", obs_data_get_string(settings, ("multichat_url_" + suffix).c_str()));
+            obs_data_set_bool(channel, "enabled", obs_data_get_bool(settings, ("multichat_channel_" + suffix).c_str()));
+            obs_data_array_push_back(channels, channel);
+            obs_data_release(channel);
+        }
+        obs_data_set_array(config, "channels", channels);
+        obs_data_array_release(channels);
+        rawUrl = std::string("obs-multichat:") + obs_data_get_json(config);
+        obs_data_release(config);
+    }
     int style = static_cast<int>(obs_data_get_int(settings, "chat_style"));
     int fontPx = static_cast<int>(obs_data_get_int(settings, "font_size"));
     int bgOp = static_cast<int>(obs_data_get_int(settings, "bg_opacity"));
@@ -714,6 +744,7 @@ void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
 
     inst->chat_style = style;
     inst->chat_font_px = fontPx;
+    inst->chat_render_scale = std::clamp(int(obs_data_get_int(settings, "chat_render_scale")), 1, 3);
     inst->chat_bg_opacity = bgOp;
     inst->chat_accent = accent;
     inst->raw_chat_url = rawUrl;
@@ -723,7 +754,7 @@ void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
         std::lock_guard<std::mutex> lock(g_browser_mutex);
         hasNativeHost = (g_chat_host_class != nullptr && g_mid_chat_create_update != nullptr);
     }
-    const bool wantNative = useNative && hasNativeHost;
+    const bool wantNative = (multichat || useNative) && hasNativeHost;
     inst->is_native_chat = wantNative;
 
     if (!wantNative) {
@@ -759,10 +790,20 @@ void push_chat_instance(BrowserSourceInstance *inst, bool was_native)
 
 void chat_get_defaults(obs_data_t *settings)
 {
+    obs_data_set_default_bool(settings, "multichat_enabled", false);
+    obs_data_set_default_int(settings, "multichat_count", 3);
+    obs_data_set_default_bool(settings, "multichat_show_platform", true);
+    obs_data_set_default_bool(settings, "multichat_show_channel", true);
+    for (int index = 1; index <= 6; ++index) {
+        const auto suffix = std::to_string(index);
+        obs_data_set_default_bool(settings, ("multichat_channel_" + suffix).c_str(), true);
+        obs_data_set_default_string(settings, ("multichat_url_" + suffix).c_str(), "");
+    }
     obs_data_set_default_string(settings, "url", "");
     obs_data_set_default_bool(settings, "use_native_engine", true);
     obs_data_set_default_int(settings, "chat_style", 0);
     obs_data_set_default_int(settings, "font_size", 18);
+    obs_data_set_default_int(settings, "chat_render_scale", 2);
     obs_data_set_default_int(settings, "bg_opacity", 70);
     obs_data_set_default_bool(settings, "apply_css", true);
     obs_data_set_default_bool(settings, "hide_chrome", true);
@@ -771,9 +812,35 @@ void chat_get_defaults(obs_data_t *settings)
     obs_data_set_default_int(settings, "height", 720);
 }
 
+bool on_multichat_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+    const bool enabled = obs_data_get_bool(settings, "multichat_enabled");
+    const int count = std::clamp(int(obs_data_get_int(settings, "multichat_count")), 1, 6);
+    obs_property_set_visible(obs_properties_get(props, "url"), !enabled);
+    obs_property_set_visible(obs_properties_get(props, "use_native_engine"), !enabled);
+    obs_property_set_visible(obs_properties_get(props, "multichat_count"), enabled);
+    obs_property_set_visible(obs_properties_get(props, "multichat_show_platform"), enabled);
+    obs_property_set_visible(obs_properties_get(props, "multichat_show_channel"), enabled);
+    for (int index = 1; index <= 6; ++index)
+        obs_property_set_visible(obs_properties_get(props, ("multichat_channel_" + std::to_string(index)).c_str()), enabled && index <= count);
+    return true;
+}
+
 obs_properties_t *chat_get_properties(void *)
 {
     obs_properties_t *p = obs_properties_create();
+    auto *multi = obs_properties_add_bool(p, "multichat_enabled", "Multichat · combinar varios canales");
+    obs_property_set_modified_callback(multi, on_multichat_modified);
+    auto *count = obs_properties_add_int(p, "multichat_count", "Cantidad de canales", 1, 6, 1);
+    obs_property_set_modified_callback(count, on_multichat_modified);
+    obs_properties_add_bool(p, "multichat_show_platform", "Mostrar icono de la plataforma");
+    obs_properties_add_bool(p, "multichat_show_channel", "Mostrar nombre del canal");
+    for (int index = 1; index <= 6; ++index) {
+        auto suffix = std::to_string(index);
+        obs_properties_t *channel = obs_properties_create();
+        obs_properties_add_text(channel, ("multichat_url_" + suffix).c_str(), "URL de YouTube, Twitch o Kick", OBS_TEXT_DEFAULT);
+        obs_properties_add_group(p, ("multichat_channel_" + suffix).c_str(), ("Canal " + suffix).c_str(), OBS_GROUP_CHECKABLE, channel);
+    }
     obs_properties_add_text(p, "url", "URL del chat (Twitch, YouTube, Kick — vacío = vista previa)", OBS_TEXT_DEFAULT);
     obs_properties_add_bool(p, "use_native_engine", "Motor nativo (10 diseños idénticos, WebSocket/extractor)");
     obs_property_t *st = obs_properties_add_list(p, "chat_style", "Diseño del chat",
@@ -790,6 +857,12 @@ obs_properties_t *chat_get_properties(void *)
     obs_property_list_add_int(st, "Burbujas Chat (Estilo App)", 9);
 
     obs_properties_add_int_slider(p, "font_size", "Tamaño del texto (px)", 12, 72, 1);
+    auto *quality = obs_properties_add_list(p, "chat_render_scale", "Resolución del chat (motor nativo)",
+                                          OBS_COMBO_TYPE_RADIO, OBS_COMBO_FORMAT_INT);
+    obs_property_set_long_description(quality, "Aumenta la nitidez. Para cambiar el tama\xc3\xb1o en la escena, ajusta Ancho y Alto.");
+    obs_property_list_add_int(quality, "Normal (1×)", 1);
+    obs_property_list_add_int(quality, "Alta (2×)", 2);
+    obs_property_list_add_int(quality, "Ultra (3×)", 3);
     obs_properties_add_int_slider(p, "bg_opacity", "Opacidad del fondo (%)", 0, 100, 5);
 
     obs_property_t *ac = obs_properties_add_list(p, "accent_color", "Color de acento",
@@ -837,6 +910,58 @@ Java_org_obsandroid_port_NativeBridge_getBrowserCaptureScale(JNIEnv *, jclass, j
     if (found == g_instances.end()) return 1.0f;
     return found->second->adaptive_capture.load() ? found->second->capture_scale.load() : -1.0f;
 }
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_setBrowserContentSize(JNIEnv *, jclass, jlong id, jint width, jint height)
+{
+    AndroidCallbackScope callback;
+    if (!callback || width < 64 || height < 64 || width > 3840 || height > 2160) return;
+    std::lock_guard<std::mutex> lock(g_browser_mutex);
+    auto found = g_instances.find(id);
+    if (found == g_instances.end() || !found->second->is_inline_html.load()) return;
+    found->second->width.store(width);
+    found->second->height.store(height);
+}
+
+#ifdef OBS_ANDROID_EGM_TEST
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_obsandroid_port_MultichatRegressionActivity_configureSource(JNIEnv *env, jclass, jstring name, jstring youtube, jstring kick)
+{
+    if (!name || !youtube || !kick || !obs_initialized()) return 0;
+    bool outputs = false;
+    obs_enum_outputs([](void *state, obs_output_t *output) {
+        *static_cast<bool *>(state) |= obs_output_active(output);
+        return true;
+    }, &outputs);
+    if (outputs) return 0;
+    const char *sourceName = env->GetStringUTFChars(name, nullptr);
+    obs_source_t *source = sourceName ? obs_get_source_by_name(sourceName) : nullptr;
+    if (sourceName) env->ReleaseStringUTFChars(name, sourceName);
+    if (!source) return 0;
+    jlong id = 0;
+    if (std::strcmp(obs_source_get_id(source), "android_chat_source") == 0) {
+        const char *first = env->GetStringUTFChars(youtube, nullptr);
+        const char *second = env->GetStringUTFChars(kick, nullptr);
+        if (first && second) {
+            obs_data_t *settings = obs_data_create();
+            obs_data_set_bool(settings, "multichat_enabled", true);
+            obs_data_set_int(settings, "multichat_count", 2);
+            obs_data_set_bool(settings, "multichat_channel_1", true);
+            obs_data_set_bool(settings, "multichat_channel_2", true);
+            obs_data_set_string(settings, "multichat_url_1", first);
+            obs_data_set_string(settings, "multichat_url_2", second);
+            obs_source_update(source, settings);
+            obs_data_release(settings);
+            std::lock_guard<std::mutex> lock(g_browser_mutex);
+            for (const auto &entry : g_instances) if (entry.second->source == source) { id = entry.first; break; }
+        }
+        if (first) env->ReleaseStringUTFChars(youtube, first);
+        if (second) env->ReleaseStringUTFChars(kick, second);
+    }
+    obs_source_release(source);
+    return id;
+}
+#endif
 
 void android_browser_register()
 {
@@ -898,7 +1023,7 @@ void android_browser_register()
                 }
             }
             if (ahb) {
-                blit_browser_ahb(inst->hw, ahb, w, h, inst->id);
+                blit_browser_ahb(inst->hw, ahb, w, h, inst->id, inst->transparent);
                 AHardwareBuffer_release(ahb);
             }
             if (inst->hw.obs_tex && inst->hw.tex_w > 0 && inst->hw.tex_h > 0) {
@@ -1007,7 +1132,7 @@ Java_org_obsandroid_port_NativeBridge_registerChatHost(JNIEnv *env, jclass, jcla
         }
         return m;
     };
-    g_mid_chat_create_update = get_mid("createOrUpdate", "(JLjava/lang/String;IIILjava/lang/String;IIZ)V");
+    g_mid_chat_create_update = get_mid("createOrUpdate", "(JLjava/lang/String;IIILjava/lang/String;IIIZ)V");
     g_mid_chat_set_visible = get_mid("setVisible", "(JZ)V");
     g_mid_chat_reload = get_mid("reload", "(J)V");
     g_mid_chat_interact = get_mid("interact", "(J)V");
@@ -1065,7 +1190,7 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserFrame(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_org_obsandroid_port_NativeBridge_pushBrowserBitmap(JNIEnv *env, jclass, jlong id, jobject bitmap)
+Java_org_obsandroid_port_NativeBridge_pushBrowserBitmap(JNIEnv *env, jclass, jlong id, jobject bitmap, jboolean paired, jboolean transparent)
 {
     AndroidCallbackScope callback;
     if (!callback) return false;
@@ -1077,7 +1202,7 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserBitmap(JNIEnv *env, jclass, jlo
     }
     if (!inst) return false;
     inst->hw.active.store(false, std::memory_order_release);
-    return inst->frame.submitBitmap(env, bitmap);
+    return inst->frame.submitBitmap(env, bitmap, paired, transparent);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -1100,7 +1225,13 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
         obs_leave_graphics();
         return -2;
     }
-    blit_browser_ahb(inst->hw, ahb, int(width), int(height), inst->id);
+    if (!blit_browser_ahb(inst->hw, ahb, int(width), int(height), inst->id, inst->transparent)) {
+        inst->hw.active.store(false, std::memory_order_release);
+        // Do not release the Java-owned buffer while a failed blit may still be queued.
+        android_gpu_release_fence(false);
+        obs_leave_graphics();
+        return -2;
+    }
     int release_fd = android_gpu_release_fence(allowAsync == JNI_TRUE);
     obs_leave_graphics();
     inst->hw.reported_w.store(uint32_t(width), std::memory_order_relaxed);

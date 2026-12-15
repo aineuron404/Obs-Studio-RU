@@ -2,7 +2,7 @@
   "files": [
     {
       "path": "CMakeLists.txt",
-      "sha256Lf": "9d0cee6350ce6f5219d5a0b8d8e0271d8f06bb3827aeca8b45264a33339e9e77"
+      "sha256Lf": "348b3fcdcbccae3b65b36f864cc00a7aff0426e51a7ae7ac172376e5fa3699ff"
     },
     {
       "path": "cmake/android/compilerconfig.cmake",
@@ -86,7 +86,7 @@
     },
     {
       "path": "frontend/obs-main.cpp",
-      "sha256Lf": "6f6bb9a904be91934f09c3f6e4c167385532630c4e4583f2a2ba56dab8063f01"
+      "sha256Lf": "8729e0ca0eb313e91b91d3a5f70994ebff7065b389876d80094b10191440ce1d"
     },
     {
       "path": "frontend/plugin-manager/InstalledPluginRow.cpp",
@@ -142,7 +142,7 @@
     },
     {
       "path": "frontend/utility/android-tools.cpp",
-      "sha256Lf": "a66f2cc369a3dac08cc50083d87255b7aff083c1857f00be80566770444a6374"
+      "sha256Lf": "9279f804b8448a1bebf9c7f3a91d02decdfe645dec38601a2dc42289e4a7b385"
     },
     {
       "path": "frontend/utility/android-touch-crop.hpp",
@@ -402,7 +402,7 @@
     },
     {
       "path": "libobs/obs-scene.c",
-      "sha256Lf": "405efd86bb915acf620bec412c2a9bb94631e80cfba6f0e67948d73169b82dc9"
+      "sha256Lf": "80c970e43c575a38073a48d6b1f66beefa1159879e455378a6b8cf9f6dbb088f"
     },
     {
       "path": "libobs/obs-video-gpu-encode.c",
@@ -434,7 +434,7 @@
     },
     {
       "path": "libobs/util/platform-android.h",
-      "sha256Lf": "fb5828411481fae84cf3dd9affcc66f1f18edba6a63c1ee7f4fcacbb255db574"
+      "sha256Lf": "88a08dfe27f8a8e638845724b6cf0f16fe98ab6075605bbcce336b5bbf200667"
     },
     {
       "path": "libobs/util/platform-nix.c",

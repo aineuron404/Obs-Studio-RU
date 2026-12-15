@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,8 @@
 #include "android-vtuber.h"
 #include "android-graphics.h"
 #include "android-srt.h"
+#include "android-rist.h"
+#include "android-ptp.h"
 #include "android-move-transition.h"
 #include "android-frame-style-filter.h"
 #include "android-bg-removal-filter.h"
@@ -139,6 +142,7 @@ obs_output_t *g_rec_out = nullptr;
 obs_encoder_t *g_rec_venc = nullptr;
 std::array<obs_encoder_t *, 6> g_rec_aenc{};
 std::string g_rec_current_file;
+std::string g_last_replay_file;
 std::string g_rec_error;
 // Stop callbacks never take g_fe_mutex; the control thread can wait for muxer completion.
 std::atomic<bool> g_rec_stopped{true};
@@ -460,6 +464,37 @@ void ensure_dir_recursive(const std::string &path)
     if (!cur.empty()) mkdir(cur.c_str(), 0755);
 }
 
+std::string normalize_stream_server(const std::string &raw)
+{
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    std::string s = raw.substr(start, end - start);
+    if (s.empty()) return s;
+    std::string lower = s;
+    for (char &c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "rtmps://a.rtmp.youtube.com/live2" ||
+        lower == "rtmps://a.rtmp.youtube.com/live2/" ||
+        lower == "rtmps://a.rtmp.youtube.com:443/live2" ||
+        lower == "rtmps://a.rtmp.youtube.com:443/live2/" ||
+        lower == "rtmps://a.rtmps.youtube.com/live2") {
+        return "rtmps://a.rtmps.youtube.com:443/live2";
+    }
+    const std::string ytBackupPrefix = "rtmps://b.rtmp.youtube.com/";
+    if (lower.rfind(ytBackupPrefix, 0) == 0) {
+        return "rtmps://b.rtmps.youtube.com:443/" + s.substr(ytBackupPrefix.size());
+    }
+    if (lower == "rtmps://live.twitch.tv/app" || lower == "rtmps://live.twitch.tv/app/") {
+        return "rtmps://live.twitch.tv:443/app";
+    }
+    if (lower == "rtmps://fa723fc1b171.global-contribute.live-video.net/app" ||
+        lower == "rtmps://fa723fc1b171.global-contribute.live-video.net/app/") {
+        return "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app";
+    }
+    return s;
+}
+
 std::string infer_platform_from_server(const std::string &server, const std::string &savedService)
 {
     auto contains_ci = [](const std::string &hay, const char *needle) {
@@ -469,6 +504,9 @@ std::string infer_platform_from_server(const std::string &server, const std::str
         return h.find(n) != std::string::npos;
     };
     if (contains_ci(server, "srt://")) return "srt";
+    if (contains_ci(server, "rist://")) return "rist";
+    if (contains_ci(server, "whip://") || contains_ci(server, "https://") || contains_ci(server, "http://") ||
+        contains_ci(savedService, "whip")) return "whip";
     if (contains_ci(server, "youtube.com") || contains_ci(savedService, "youtube")) return "youtube";
     if (contains_ci(server, "twitch.tv") || contains_ci(savedService, "twitch")) return "twitch";
     if (contains_ci(server, "facebook.com") || contains_ci(savedService, "facebook")) return "facebook";
@@ -592,10 +630,13 @@ void load_profile_and_service_config()
         if (s) {
             const char *srv = obs_data_get_string(s, "server");
             const char *key = obs_data_get_string(s, "key");
+            if (!key || !*key) key = obs_data_get_string(s, "bearer_token");
             const char *svcName = obs_data_get_string(s, "service");
-            if (srv) g_cfg.server = srv;
+            const char *svcType = obs_data_get_string(svcJson, "type");
+            if (srv) g_cfg.server = normalize_stream_server(srv);
             if (key) g_cfg.key = key;
-            g_cfg.platform = infer_platform_from_server(g_cfg.server, svcName ? svcName : "");
+            g_cfg.platform = infer_platform_from_server(
+                g_cfg.server, (svcName && *svcName) ? svcName : (svcType ? svcType : ""));
             obs_data_release(s);
         }
         obs_data_release(svcJson);
@@ -698,15 +739,28 @@ void save_profile_and_service_config()
     }
     obs_data_t *s = obs_data_get_obj(svcJson, "settings");
     if (!s) s = obs_data_create();
+    const bool isWhipServer = (g_cfg.server.rfind("whip://", 0) == 0 ||
+                               g_cfg.server.rfind("https://", 0) == 0 ||
+                               g_cfg.server.rfind("http://", 0) == 0 ||
+                               g_cfg.platform == "whip");
+    const std::string desiredType = isWhipServer ? "whip_custom" : "rtmp_custom";
+    const char *existingType = obs_data_get_string(svcJson, "type");
+    const char *existingKey = isWhipServer ? obs_data_get_string(s, "bearer_token") : obs_data_get_string(s, "key");
     const bool changed = newService || g_cfg.server != obs_data_get_string(s, "server")
-        || g_cfg.key != obs_data_get_string(s, "key");
+        || g_cfg.key != (existingKey ? existingKey : "")
+        || (!existingType || desiredType != existingType);
     if (!changed) {
         obs_data_release(s);
         obs_data_release(svcJson);
         return;
     }
+    obs_data_set_string(svcJson, "type", desiredType.c_str());
     obs_data_set_string(s, "server", g_cfg.server.c_str());
-    obs_data_set_string(s, "key", g_cfg.key.c_str());
+    if (isWhipServer) {
+        obs_data_set_string(s, "bearer_token", g_cfg.key.c_str());
+    } else {
+        obs_data_set_string(s, "key", g_cfg.key.c_str());
+    }
     if (newService) {
         obs_data_set_bool(s, "use_auth", false);
         obs_data_set_bool(s, "bwtest", false);
@@ -921,6 +975,8 @@ void register_android_builtin_sources()
     android_iso_replay_register();
     android_vertical_register();
     android_srt_register();
+    android_rist_register();
+    android_ptp_register();
     android_move_transition_register();
     android_frame_style_filter_register();
     android_bg_removal_filter_register();
@@ -1544,7 +1600,8 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     clear_stream_error();
     g_stream_stopping.store(false);
 
-    if (!overrideServer.empty()) g_cfg.server = overrideServer;
+    if (!overrideServer.empty()) g_cfg.server = normalize_stream_server(overrideServer);
+    else g_cfg.server = normalize_stream_server(g_cfg.server);
     if (!overrideKey.empty() || !overrideServer.empty()) g_cfg.key = overrideKey;
     if (!overridePlatform.empty()) g_cfg.platform = overridePlatform;
     save_profile_and_service_config();
@@ -1555,15 +1612,24 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     }
 
     const bool isSrt = (g_cfg.server.rfind("srt://", 0) == 0);
+    const bool isRist = (g_cfg.server.rfind("rist://", 0) == 0);
+    const bool isWhip = (g_cfg.server.rfind("whip://", 0) == 0 ||
+                         g_cfg.server.rfind("https://", 0) == 0 ||
+                         g_cfg.server.rfind("http://", 0) == 0 ||
+                         g_cfg.platform == "whip");
     const bool isRtmp = (g_cfg.server.rfind("rtmp://", 0) == 0 || g_cfg.server.rfind("rtmps://", 0) == 0);
-    if (!isSrt && !isRtmp) {
-        set_stream_error("El servidor debe iniciar con rtmp://, rtmps:// o srt://");
+    if (!isSrt && !isRist && !isWhip && !isRtmp) {
+        set_stream_error("El servidor debe iniciar con rtmp://, rtmps://, srt://, rist:// o https:// (WHIP)");
         return false;
     }
 
     obs_data_t *vSet = obs_data_create();
     obs_data_set_int(vSet, "bitrate", std::clamp(g_cfg.vBitrate, 500, 25000));
     obs_data_set_int(vSet, "keyint_sec", 2);
+    if (isWhip) {
+        obs_data_set_int(vSet, "bf", 0);
+        obs_data_set_bool(vSet, "repeat_headers", true);
+    }
     const char *encId = "android_mediacodec_h264";
     if (g_cfg.encoder == "android_mediacodec_hevc") encId = "android_mediacodec_hevc";
     else if (g_cfg.encoder == "android_mediacodec_av1") encId = "android_mediacodec_av1";
@@ -1585,15 +1651,20 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
 
     obs_data_t *aSet = obs_data_create();
     obs_data_set_int(aSet, "bitrate", std::clamp(g_cfg.aBitrate, 96, 320));
-    g_stream_aenc = obs_audio_encoder_create("android_mediacodec_aac", "Direct AAC", aSet, 0, nullptr);
-    if (!g_stream_aenc) {
-        obs_data_set_int(aSet, "bitrate", 128);
-        g_stream_aenc = obs_audio_encoder_create("android_mediacodec_aac", "Direct AAC Fallback", aSet, 0, nullptr);
+    if (isWhip) {
+        g_stream_aenc = obs_audio_encoder_create("ffmpeg_opus", "Direct Opus", aSet, 0, nullptr);
+    } else {
+        g_stream_aenc = obs_audio_encoder_create("android_mediacodec_aac", "Direct AAC", aSet, 0, nullptr);
+        if (!g_stream_aenc) {
+            obs_data_set_int(aSet, "bitrate", 128);
+            g_stream_aenc = obs_audio_encoder_create("android_mediacodec_aac", "Direct AAC Fallback", aSet, 0, nullptr);
+        }
     }
     obs_data_release(aSet);
 
     if (!g_stream_venc || !g_stream_aenc) {
-        set_stream_error("No se pudo crear el codificador hardware de video/audio.");
+        set_stream_error(isWhip ? "No se pudo crear el codificador de video o audio Opus para WHIP."
+                                : "No se pudo crear el codificador hardware de video/audio.");
         fe_stop_stream_locked();
         return false;
     }
@@ -1605,9 +1676,19 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     obs_data_t *svcSet = savedService ? obs_data_get_obj(savedService, "settings") : nullptr;
     if (!svcSet) svcSet = obs_data_create();
     obs_data_release(savedService);
-    obs_data_set_string(svcSet, "server", g_cfg.server.c_str());
-    obs_data_set_string(svcSet, "key", g_cfg.key.c_str());
-    g_stream_svc = obs_service_create("rtmp_custom", "Direct Stream Service", svcSet, nullptr);
+    if (isWhip) {
+        std::string whipUrl = g_cfg.server;
+        if (whipUrl.rfind("whip://", 0) == 0) {
+            whipUrl = "https://" + whipUrl.substr(7);
+        }
+        obs_data_set_string(svcSet, "server", whipUrl.c_str());
+        obs_data_set_string(svcSet, "bearer_token", g_cfg.key.c_str());
+        g_stream_svc = obs_service_create("whip_custom", "Direct WHIP Service", svcSet, nullptr);
+    } else {
+        obs_data_set_string(svcSet, "server", g_cfg.server.c_str());
+        obs_data_set_string(svcSet, "key", g_cfg.key.c_str());
+        g_stream_svc = obs_service_create("rtmp_custom", "Direct Stream Service", svcSet, nullptr);
+    }
     obs_data_release(svcSet);
 
     if (isSrt) {
@@ -1619,11 +1700,23 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
         obs_data_set_int(outSet, "bitrate_kbps", std::clamp(g_cfg.vBitrate, 500, 25000));
         g_stream_out = obs_output_create("android_srt_output", "Direct SRT Output", outSet, nullptr);
         obs_data_release(outSet);
+    } else if (isRist) {
+        obs_data_t *outSet = obs_data_create();
+        obs_data_set_string(outSet, "url", g_cfg.server.c_str());
+        if (!g_cfg.key.empty()) {
+            obs_data_set_string(outSet, "secret", g_cfg.key.c_str());
+        }
+        obs_data_set_int(outSet, "bitrate_kbps", std::clamp(g_cfg.vBitrate, 500, 25000));
+        g_stream_out = obs_output_create("android_rist_output", "Direct RIST Output", outSet, nullptr);
+        obs_data_release(outSet);
+    } else if (isWhip) {
+        g_stream_out = obs_output_create("whip_output", "Direct WHIP Output", nullptr, nullptr);
     } else {
         g_stream_out = obs_output_create("rtmp_output", "Direct RTMP Output", nullptr, nullptr);
     }
 
-    if (!g_stream_out || (!isSrt && !g_stream_svc)) {
+    const bool usesService = !isSrt;
+    if (!g_stream_out || (usesService && !g_stream_svc)) {
         set_stream_error("No se pudo crear la salida de transmisión.");
         fe_stop_stream_locked();
         return false;
@@ -1632,7 +1725,7 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     signal_handler_connect(obs_output_get_signal_handler(g_stream_out), "stop", fe_stream_stop_cb, nullptr);
     obs_output_set_video_encoder(g_stream_out, g_stream_venc);
     obs_output_set_audio_encoder(g_stream_out, g_stream_aenc, 0);
-    if (!isSrt) {
+    if (usesService) {
         obs_output_set_service(g_stream_out, g_stream_svc);
     }
     if (g_cfg.reconnect) {
@@ -1803,7 +1896,7 @@ std::string build_direct_settings_json_locked()
     return out;
 }
 
-std::string build_direct_state_json_locked()
+std::string build_direct_state_json_locked(bool include_scene_details = true)
 {
     if (g_fe_reconfiguring) return "{\"ready\":false,\"reconfiguring\":true}";
     if (!obs_initialized() || !g_fe_active) return "";
@@ -1876,6 +1969,7 @@ std::string build_direct_state_json_locked()
     obs_data_set_bool(j, "reconnecting", g_stream_out && obs_output_reconnecting(g_stream_out));
     obs_data_set_bool(j, "recording", isRecording);
     obs_data_set_bool(j, "replayActive", obs_android_vertical_is_backtrack_active());
+    obs_data_set_int(j, "extraActiveCount", obs_android_multistream_active_count());
     obs_data_set_bool(j, "studioMode", g_fe_studio_mode);
     obs_data_set_double(j, "fps", obs_get_active_fps());
     obs_data_set_double(j, "cpu", 0.0);
@@ -1920,6 +2014,12 @@ std::string build_direct_state_json_locked()
             obs_data_set_obj(j, "health", hObj);
             obs_data_release(hObj);
         }
+    }
+
+    if (!include_scene_details) {
+        std::string result = obs_data_get_json(j);
+        obs_data_release(j);
+        return result;
     }
 
     // Scenes list (both string array "scenes" for Web Remote / Floating Overlay & "sceneObjs")
@@ -2252,9 +2352,11 @@ std::string execute_direct_action_locked(const std::string &raw)
             }
             if (obs_data_has_user_value(req, "monitoring")) {
                 int m = int(std::clamp<int64_t>(obs_data_get_int(req, "monitoring"), 0, 2));
-                if (m != 0) {
-                    errMsg = "La monitorización de audio no está disponible en Android.";
-                } else obs_source_set_monitoring_type(s, OBS_MONITORING_TYPE_NONE);
+                if (m != 0 && !obs_audio_monitoring_available()) {
+                    errMsg = "La monitorización de audio no está disponible en este dispositivo.";
+                } else {
+                    obs_source_set_monitoring_type(s, static_cast<enum obs_monitoring_type>(m));
+                }
             }
             if (obs_data_has_user_value(req, "audioMixers")) {
                 const uint32_t mixers = uint32_t(std::clamp<int64_t>(obs_data_get_int(req, "audioMixers"), 0, 0x3F));
@@ -2264,16 +2366,39 @@ std::string execute_direct_action_locked(const std::string &raw)
             g_fe_scenes_dirty = true;
             ok = errMsg.empty();
         }
-    } else if (act == "toggle_replay") {
+    } else if (act == "start_replay") {
         if (obs_android_vertical_is_backtrack_active()) {
-            obs_android_vertical_stop_backtrack();
             ok = true;
         } else {
             int secs = obs_data_has_user_value(req, "seconds")
                 ? int(std::clamp<int64_t>(obs_data_get_int(req, "seconds"), 10, 120)) : 30;
+            android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING);
             ok = obs_android_vertical_start_backtrack(
                 int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000), "", 1, secs);
-            if (!ok) errMsg = "No se pudo iniciar el búfer de repetición.";
+            if (ok) android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED);
+            else { android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED); errMsg = "No se pudo iniciar el búfer de repetición."; }
+        }
+    } else if (act == "stop_replay") {
+        if (obs_android_vertical_is_backtrack_active()) {
+            android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPING);
+            obs_android_vertical_stop_backtrack();
+            android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
+        }
+        ok = true;
+    } else if (act == "toggle_replay") {
+        if (obs_android_vertical_is_backtrack_active()) {
+            android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPING);
+            obs_android_vertical_stop_backtrack();
+            android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
+            ok = true;
+        } else {
+            int secs = obs_data_has_user_value(req, "seconds")
+                ? int(std::clamp<int64_t>(obs_data_get_int(req, "seconds"), 10, 120)) : 30;
+            android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING);
+            ok = obs_android_vertical_start_backtrack(
+                int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000), "", 1, secs);
+            if (ok) android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED);
+            else { android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED); errMsg = "No se pudo iniciar el búfer de repetición."; }
         }
     } else if (act == "save_replay") {
         if (!obs_android_vertical_is_backtrack_active()) {
@@ -2293,7 +2418,9 @@ std::string execute_direct_action_locked(const std::string &raw)
             std::string outPath = dir + "/Replay_" + stamp + ".mp4";
             ok = obs_android_vertical_save_backtrack(outPath.c_str());
             if (ok) {
+                g_last_replay_file = outPath;
                 obs_android_on_recording_finished(outPath.c_str());
+                android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED);
             } else {
                 errMsg = "Aún no hay suficientes fotogramas en el búfer.";
             }
@@ -2512,6 +2639,7 @@ Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *env, jclass,
         load_single_plugin("libobs-ffmpeg.so", "obs-ffmpeg");
         load_single_plugin("libobs-outputs.so", "obs-outputs");
         load_single_plugin("libobs-x264.so", "obs-x264");
+        load_single_plugin("libobs-webrtc.so", "obs-webrtc");
         load_single_plugin("libvlc-video.so", "vlc-video");
         load_single_plugin("libsource-clone.so", "source-clone");
         load_single_plugin("libomtplugin.so", nullptr);
@@ -2582,6 +2710,13 @@ Java_org_obsandroid_port_NativeBridge_flutterGetState(JNIEnv *env, jclass)
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_flutterGetStateCompact(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    return env->NewStringUTF(build_direct_state_json_locked(false).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterGetSettings(JNIEnv *env, jclass)
 {
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
@@ -2600,7 +2735,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
 
     bool videoChanged = false;
     if (obs_data_has_user_value(req, "platform")) g_cfg.platform = obs_data_get_string(req, "platform");
-    if (obs_data_has_user_value(req, "server")) g_cfg.server = obs_data_get_string(req, "server");
+    if (obs_data_has_user_value(req, "server")) g_cfg.server = normalize_stream_server(obs_data_get_string(req, "server"));
     if (obs_data_has_user_value(req, "key")) g_cfg.key = obs_data_get_string(req, "key");
     if (obs_data_has_user_value(req, "reconnect")) g_cfg.reconnect = obs_data_get_bool(req, "reconnect");
     if (obs_data_has_user_value(req, "vBitrate")) g_cfg.vBitrate = int(std::clamp<int64_t>(obs_data_get_int(req, "vBitrate"), 500, 25000));
@@ -3158,6 +3293,9 @@ std::string obs_flutter_frontend_state() {
     obs_data_set_bool(state, "studioMode", g_fe_studio_mode);
     obs_data_set_bool(state, "streaming", g_stream_out && obs_output_active(g_stream_out));
     obs_data_set_bool(state, "recording", g_rec_out && obs_output_active(g_rec_out));
+    obs_data_set_bool(state, "replayActive", obs_android_vertical_is_backtrack_active());
+    obs_data_set_string(state, "lastRecording", g_rec_current_file.c_str());
+    obs_data_set_string(state, "lastReplay", g_last_replay_file.c_str());
     std::string json = obs_data_get_json(state); obs_data_release(state); return json;
 }
 void obs_flutter_frontend_action(const std::string &action) {
@@ -3165,6 +3303,7 @@ void obs_flutter_frontend_action(const std::string &action) {
     execute_direct_action_locked(action);
 }
 obs_output_t *obs_flutter_frontend_output(int kind) {
+    if (kind == 2) return obs_android_vertical_get_backtrack_output_ref();
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
     obs_output_t *output = kind == 0 ? g_stream_out : kind == 1 ? g_rec_out : nullptr;
     return obs_output_get_ref(output);

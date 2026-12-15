@@ -15,6 +15,10 @@ public final class ScreenCaptureController {
     private static volatile boolean requesting;
     private static boolean manualRequest;
     private static volatile boolean audio;
+    static final int REQUEST_CODE = 0x4f42;
+    // Flags from notify_screen_configuration in android-sources.cpp.
+    private static final int AUDIO = 1, VISIBLE = 2, KEEP = 4, PRESENT = 8;
+    private static boolean videoVisible, keepSession, hasSource;
     private static boolean videoRequested;
     private static boolean playbackRequested;
     private static boolean videoWithAudio;
@@ -25,19 +29,42 @@ public final class ScreenCaptureController {
 
     private ScreenCaptureController() {}
 
-    public static synchronized void configure(Context context, int kind, boolean enabled, boolean wantAudio, int maxDim) {
-        if (kind == 2) { videoRequested = enabled; videoWithAudio = wantAudio; }
-        else { playbackRequested = enabled; }
+    public static synchronized void configure(Context context, int kind, boolean enabled, int flags, int maxDim) {
+        if (kind == 2) {
+            boolean wasEnabled = videoRequested;
+            videoRequested = enabled;
+            videoWithAudio = (flags & AUDIO) != 0;
+            videoVisible = (flags & VISIBLE) != 0;
+            keepSession = (flags & KEEP) != 0;
+            hasSource = (flags & PRESENT) != 0;
+            if (wasEnabled || !hasSource) manualRequest = false;
+        } else playbackRequested = enabled;
         requested = videoRequested || playbackRequested || manualRequest;
-        audio = playbackRequested || (videoRequested && videoWithAudio);
+        audio = playbackRequested || (videoVisible && videoWithAudio);
         if (maxDim >= 720 && maxDim <= 2560) maxDimension = maxDim;
         if (CaptureService.screenActive) {
-            CaptureService.startAction(context, new Intent(context, CaptureService.class)
-                .setAction(requested ? CaptureService.SCREEN_AUDIO : CaptureService.STOP_SCREEN)
-                .putExtra("audio", audio).putExtra("maxDim", maxDimension), requested);
-        } else if (!requesting && !"denied".equals(lastState)) {
+            // Multiple scenes may hide and show sources in successive callbacks.
+            // Coalesce them so a transition cannot revoke the current projection.
+            MAIN.removeCallbacks(applyDemand);
+            MAIN.postDelayed(applyDemand, videoVisible || playbackRequested ? 0 : 350);
+        } else if (!requesting && !"starting".equals(lastState) && !"denied".equals(lastState)) {
             lastState = requested ? "needs_permission" : "stopped";
         }
+    }
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Runnable applyDemand = ScreenCaptureController::applyDemand;
+    private static synchronized void applyDemand() {
+        boolean video = videoVisible && (videoRequested || manualRequest);
+        boolean retain = hasSource && keepSession && (videoRequested || manualRequest);
+        CaptureService.updateProjection(video, playbackRequested || (video && videoWithAudio),
+                maxDimension, retain);
+    }
+
+    static synchronized void started() {
+        lastState = "active";
+        MAIN.removeCallbacks(applyDemand);
+        if (hasSource || playbackRequested || !manualRequest) MAIN.post(applyDemand);
     }
 
     public static String status() {
@@ -66,7 +93,7 @@ public final class ScreenCaptureController {
             if ("starting".equals(lastState)) return;
             synchronized (ScreenCaptureController.class) {
                 // Preserve an explicit request if capture callbacks change while the consent UI is open.
-                manualRequest = !videoRequested && !playbackRequested;
+                manualRequest = !videoRequested && (captureMaxDim > 0 || !playbackRequested);
                 requested = true;
                 requesting = true;
                 sourceAudio = captureAudio;
@@ -74,7 +101,10 @@ public final class ScreenCaptureController {
             }
             lastState = "requesting";
             try {
-                activity.startActivity(new Intent(activity, ScreenCapturePermissionActivity.class));
+                android.media.projection.MediaProjectionManager manager =
+                    activity.getSystemService(android.media.projection.MediaProjectionManager.class);
+                if (manager == null) throw new IllegalStateException("MediaProjection unavailable");
+                activity.startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CODE);
             } catch (Exception error) {
                 synchronized (ScreenCaptureController.class) {
                     requesting = false;
@@ -88,7 +118,10 @@ public final class ScreenCaptureController {
         });
     }
 
-    static void captureStopped(boolean failed) {
+    static synchronized void captureStopped(boolean failed) {
+        MAIN.removeCallbacks(applyDemand);
+        manualRequest = false;
+        requested = videoRequested || playbackRequested;
         lastState = failed ? "error" : "needs_permission";
     }
 
@@ -101,7 +134,7 @@ public final class ScreenCaptureController {
             captureMaxDimension = sourceMaxDimension == 0 ? maxDimension : sourceMaxDimension;
             sourceMaxDimension = 0;
             requesting = false;
-            if (!granted) manualRequest = false;
+            if (!granted) { manualRequest = false; requested = videoRequested || playbackRequested; }
         }
         if (!granted) {
             lastState = "denied";

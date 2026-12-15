@@ -12,6 +12,7 @@
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
 #include <graphics/graphics.h>
+#include <util/platform.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -116,6 +117,7 @@ struct SourceInstance {
     bool enabled{true};
     bool visible{false};
     bool capture_audio{true};
+    bool keep_projection{true};
     bool auto_fit{true};
     int fit_mode{0}; // 0=inner (no crop), 1=outer (fill)
     int last_fit_w{0};
@@ -409,6 +411,7 @@ void source_defaults(void *type_data, obs_data_t *settings)
     obs_data_set_default_bool(settings, "cam_torch", false);
     obs_data_set_default_int(settings, "screen_max_res", 1920);
     obs_data_set_default_bool(settings, "capture_audio", true);
+    if (kind == 2) obs_data_set_default_bool(settings, "keep_projection", true);
     obs_data_set_default_bool(settings, "auto_fit", kind == 2);
     obs_data_set_default_int(settings, "fit_mode", 0);
 }
@@ -450,6 +453,10 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     }
     obs_properties_add_bool(props, "enabled", "Captura activa");
     if (kind == 2) {
+        obs_property_t *keep = obs_properties_add_bool(props, "keep_projection",
+            "Mantener autorización de captura durante la sesión");
+        obs_property_set_long_description(keep,
+            "Al ocultar la fuente se pausa el vídeo. Android mantiene el indicador hasta que detengas la captura.");
         obs_properties_add_bool(props, "capture_audio", "Capturar audio de la pantalla (control independiente en Mezclador)");
         obs_property_t *sr = obs_properties_add_list(props, "screen_max_res", "Resolucion maxima de pantalla",
                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
@@ -579,8 +586,33 @@ bool collect_visible_video_capture_locked(int kind, std::string &device_id, floa
     return false;
 }
 
+// All screen sources share a single Android projection. The last integer in
+// the capture callback carries screen flags instead of camera exposure.
+void notify_screen_configuration()
+{
+    constexpr int audio = 1, visible = 2, keep = 4, present = 8;
+    int flags = 0, max_dim = 0;
+    bool enabled = false;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        for (auto *inst : captures[2].active_instances)
+            if (inst && inst->enabled) enabled = true;
+        for (auto *inst : captures[2].active_instances) {
+            if (!inst || (enabled && !inst->enabled)) continue;
+            flags |= present;
+            if (inst->keep_projection) flags |= keep;
+            if (!inst->visible) continue;
+            flags |= visible;
+            if (inst->capture_audio) flags |= audio;
+            max_dim = std::max(max_dim, inst->device_id == "1280" ? 1280 : 1920);
+        }
+    }
+    notify_java_capture(2, enabled, std::to_string(max_dim), 1.f, flags);
+}
+
 void refresh_visible_video_capture(int kind)
 {
+    if (kind == 2) { notify_screen_configuration(); return; }
     std::string device_id = "default";
     float zoom = 1.0f;
     int exposure = 0;
@@ -600,7 +632,7 @@ void refresh_visible_video_capture(int kind)
 void source_show(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
-    if (!inst || (inst->kind != 0 && inst->kind != 4)) return;
+    if (!inst || (inst->kind != 0 && inst->kind != 2 && inst->kind != 4)) return;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         if (inst->visible) return;
@@ -612,7 +644,7 @@ void source_show(void *data)
 void source_hide(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
-    if (!inst || (inst->kind != 0 && inst->kind != 4)) return;
+    if (!inst || (inst->kind != 0 && inst->kind != 2 && inst->kind != 4)) return;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         if (!inst->visible) return;
@@ -634,6 +666,7 @@ void source_update(void *data, obs_data_t *settings)
         std::lock_guard<std::mutex> guard(source_mutex);
         inst->enabled = obs_data_get_bool(settings, "enabled");
         inst->capture_audio = obs_data_get_bool(settings, "capture_audio");
+        inst->keep_projection = obs_data_get_bool(settings, "keep_projection");
         inst->auto_fit = obs_data_get_bool(settings, "auto_fit");
         inst->fit_mode = int(obs_data_get_int(settings, "fit_mode"));
         inst->last_fit_w = 0;
@@ -672,7 +705,8 @@ void source_update(void *data, obs_data_t *settings)
         zoom = inst->zoom;
         exposure = inst->exposure;
     }
-    notify_java_capture(kind, enabled, device_id, zoom, exposure);
+    if (kind == 2) notify_screen_configuration();
+    else notify_java_capture(kind, enabled, device_id, zoom, exposure);
 }
 
 void *source_create(obs_data_t *settings, obs_source_t *source)
@@ -687,6 +721,7 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
     inst->kind = kind;
     inst->enabled = obs_data_get_bool(settings, "enabled");
     inst->capture_audio = obs_data_get_bool(settings, "capture_audio");
+    inst->keep_projection = obs_data_get_bool(settings, "keep_projection");
     inst->auto_fit = obs_data_get_bool(settings, "auto_fit");
     inst->fit_mode = int(obs_data_get_int(settings, "fit_mode"));
     if (kind == 0) {
@@ -720,7 +755,8 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
             notify_en = !notify_dev.empty();
         }
     }
-    if (notify_on_create && notify_en) {
+    if (kind == 2) notify_screen_configuration();
+    else if (notify_on_create && notify_en) {
         notify_java_capture(kind, notify_en, notify_dev, inst->zoom, inst->exposure);
     }
     return inst;
@@ -746,9 +782,9 @@ void source_destroy(void *data)
     }
     if (kind == 1) {
         notify_java_capture(1, !remaining_mic_specs.empty(), remaining_mic_specs, 1.0f, 0);
-    } else if (kind == 0 || kind == 4) {
+    } else if (kind == 0 || kind == 2 || kind == 4) {
         refresh_visible_video_capture(kind);
-        if (!any_left && kind == 0) {
+        if (!any_left && (kind == 0 || kind == 2)) {
             captures[kind].gpu.clear_pending();
             if (obs_initialized()) {
                 obs_enter_graphics();
@@ -758,14 +794,6 @@ void source_destroy(void *data)
         }
     } else if (!any_left) {
         notify_java_capture(kind, false, "default", 1.0f, 0);
-        if (kind == 0 || kind == 2) {
-            captures[kind].gpu.clear_pending();
-            if (obs_initialized()) {
-                obs_enter_graphics();
-                captures[kind].gpu.destroy_gl_resources();
-                obs_leave_graphics();
-            }
-        }
     }
     delete inst;
 }
@@ -803,15 +831,17 @@ uint32_t gpu_source_get_height(void *data)
     return (quarter_turn ? gpu->reported_w : gpu->reported_h).load(std::memory_order_relaxed);
 }
 
-void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, int h, int kind)
+bool blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, int h, int kind)
 {
-    if (!ahb || w <= 0 || h <= 0) return;
+    if (!ahb || w <= 0 || h <= 0) return false;
     const bool transient_img = (kind == 2); // Fresh EGLImage per screen frame avoids stale Adreno UBWC metadata & pinned BufferQueue slots
-    if (gpu.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear, transient_img) && !gpu.logged_active) {
+    const bool copied = gpu.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear, transient_img);
+    if (copied && !gpu.logged_active) {
         gpu.logged_active = true;
         blog(LOG_INFO, "[android-gpu-capture] Zero-copy %s GPU frame rendered (%dx%d)",
              kind == 0 ? "camera" : "screen", w, h);
     }
+    return copied;
 }
 
 void gpu_source_video_render(void *data, gs_effect_t *effect)
@@ -938,7 +968,17 @@ int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vid
         // The Java Image still owns the BufferQueue slot for this call. Copy before returning.
         obs_enter_graphics();
         auto &gpu = *target_gpu;
-        blit_ahb_to_gpu_texture(gpu, ahb, width, height, kind);
+        if (!blit_ahb_to_gpu_texture(gpu, ahb, width, height, kind)) {
+            // The failed blit may have queued GPU work that still references the
+            // BufferQueue slot. Finish synchronously before Java can close it.
+            android_gpu_release_fence(false);
+            obs_leave_graphics();
+            for (auto &item : to_autofit) {
+                apply_auto_fit_to_source(item.first, item.second);
+                obs_source_release(item.first);
+            }
+            return -2;
+        }
         release_fd = android_gpu_release_fence(allow_async);
         if (kind == 0) { gpu.camera_rotation.store(rotation, std::memory_order_relaxed); gpu.camera_mirror.store(mirror, std::memory_order_relaxed); }
         gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
@@ -992,6 +1032,146 @@ void fit(Capture &capture, int kind, int width, int height, int rotation, bool m
 }
 }
 
+namespace {
+struct PcRemoteVideoInst {
+    obs_source_t *source{};
+    std::string pc_scene;
+};
+struct PcRemoteProxyInst {
+    obs_source_t *source{};
+    std::atomic<uint32_t> width{0};
+    std::atomic<uint32_t> height{0};
+};
+
+std::mutex g_pc_remote_vid_mutex;
+std::vector<PcRemoteVideoInst *> g_pc_remote_videos;
+
+const char *pc_vid_name(void *) { return "Vista Previa OBS PC"; }
+void *pc_vid_create(obs_data_t *settings, obs_source_t *source) {
+    auto *inst = new PcRemoteVideoInst{};
+    inst->source = source;
+    const char *sc = settings ? obs_data_get_string(settings, "pc_scene") : nullptr;
+    if (sc && *sc) inst->pc_scene = sc;
+    std::lock_guard<std::mutex> lk(g_pc_remote_vid_mutex);
+    g_pc_remote_videos.push_back(inst);
+    return inst;
+}
+void pc_vid_update(void *data, obs_data_t *settings) {
+    auto *inst = static_cast<PcRemoteVideoInst *>(data);
+    if (!inst) return;
+    std::lock_guard<std::mutex> lk(g_pc_remote_vid_mutex);
+    const char *sc = settings ? obs_data_get_string(settings, "pc_scene") : nullptr;
+    inst->pc_scene = (sc && *sc) ? sc : "";
+}
+void pc_vid_destroy(void *data) {
+    auto *inst = static_cast<PcRemoteVideoInst *>(data);
+    if (!inst) return;
+    {
+        std::lock_guard<std::mutex> lk(g_pc_remote_vid_mutex);
+        g_pc_remote_videos.erase(
+            std::remove(g_pc_remote_videos.begin(), g_pc_remote_videos.end(), inst),
+            g_pc_remote_videos.end());
+    }
+    delete inst;
+}
+
+const char *pc_item_name(void *) { return "Fuente OBS PC"; }
+const char *pc_audio_name(void *) { return "Audio OBS PC"; }
+void pc_proxy_update(void *data, obs_data_t *settings) {
+    auto *inst = static_cast<PcRemoteProxyInst *>(data);
+    if (!inst || !settings) return;
+    int64_t w = obs_data_get_int(settings, "pc_src_w");
+    int64_t h = obs_data_get_int(settings, "pc_src_h");
+    inst->width.store(w > 0 ? uint32_t(std::clamp<int64_t>(w, 1, 7680)) : 0u, std::memory_order_release);
+    inst->height.store(h > 0 ? uint32_t(std::clamp<int64_t>(h, 1, 7680)) : 0u, std::memory_order_release);
+}
+void *pc_proxy_create(obs_data_t *settings, obs_source_t *source) {
+    auto *inst = new PcRemoteProxyInst{};
+    inst->source = source;
+    pc_proxy_update(inst, settings);
+    return inst;
+}
+void pc_proxy_destroy(void *data) { delete static_cast<PcRemoteProxyInst *>(data); }
+uint32_t pc_proxy_width(void *data) {
+    auto *inst = static_cast<PcRemoteProxyInst *>(data);
+    return inst ? inst->width.load(std::memory_order_acquire) : 0u;
+}
+uint32_t pc_proxy_height(void *data) {
+    auto *inst = static_cast<PcRemoteProxyInst *>(data);
+    return inst ? inst->height.load(std::memory_order_acquire) : 0u;
+}
+void pc_proxy_render(void *, gs_effect_t *) {}
+
+void register_pc_remote_proxy_sources() {
+    obs_source_info vid{};
+    vid.id = "android_pc_remote_video";
+    vid.type = OBS_SOURCE_TYPE_INPUT;
+    vid.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_CAP_OBSOLETE;
+    vid.get_name = pc_vid_name;
+    vid.create = pc_vid_create;
+    vid.update = pc_vid_update;
+    vid.destroy = pc_vid_destroy;
+    vid.icon_type = OBS_ICON_TYPE_DESKTOP_CAPTURE;
+    obs_register_source(&vid);
+
+    obs_source_info item{};
+    item.id = "android_pc_remote_item";
+    item.type = OBS_SOURCE_TYPE_INPUT;
+    item.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_CAP_OBSOLETE;
+    item.get_name = pc_item_name;
+    item.create = pc_proxy_create;
+    item.update = pc_proxy_update;
+    item.destroy = pc_proxy_destroy;
+    item.get_width = pc_proxy_width;
+    item.get_height = pc_proxy_height;
+    item.video_render = pc_proxy_render;
+    item.icon_type = OBS_ICON_TYPE_CUSTOM;
+    obs_register_source(&item);
+
+    obs_source_info aud{};
+    aud.id = "android_pc_remote_audio";
+    aud.type = OBS_SOURCE_TYPE_INPUT;
+    aud.output_flags = OBS_SOURCE_AUDIO | OBS_SOURCE_CAP_OBSOLETE;
+    aud.get_name = pc_audio_name;
+    aud.create = pc_proxy_create;
+    aud.destroy = pc_proxy_destroy;
+    aud.icon_type = OBS_ICON_TYPE_AUDIO_INPUT;
+    obs_register_source(&aud);
+}
+} // namespace
+
+extern "C" __attribute__((visibility("default"))) void obs_android_pc_remote_push_scene_rgba(
+    const char *scene_name, const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    if (!rgba || w == 0 || h == 0 || !obs_initialized()) return;
+    std::string target = scene_name ? scene_name : "";
+    std::vector<obs_source_t *> refs;
+    {
+        std::lock_guard<std::mutex> lk(g_pc_remote_vid_mutex);
+        for (PcRemoteVideoInst *inst : g_pc_remote_videos) {
+            if (!inst || !inst->source) continue;
+            if (target.empty() || inst->pc_scene.empty() || inst->pc_scene == target) {
+                obs_source_t *ref = obs_source_get_ref(inst->source);
+                if (ref) refs.push_back(ref);
+            }
+        }
+    }
+    if (refs.empty()) return;
+    obs_source_frame frame{};
+    frame.format = VIDEO_FORMAT_RGBA;
+    frame.width = w;
+    frame.height = h;
+    frame.data[0] = const_cast<uint8_t *>(rgba);
+    frame.linesize[0] = w * 4;
+    video_format_get_parameters(VIDEO_CS_709, VIDEO_RANGE_FULL,
+                                frame.color_matrix, frame.color_range_min, frame.color_range_max);
+    frame.timestamp = os_gettime_ns();
+    for (obs_source_t *src : refs) {
+        obs_source_output_video(src, &frame);
+        obs_source_release(src);
+    }
+}
+
 void android_captures_register()
 {
     std::lock_guard<std::mutex> guard(source_mutex);
@@ -1028,6 +1208,8 @@ void android_captures_register()
         obs_register_source(&info);
         captures[i].frames = 0; captures[i].timestamp = 0; captures[i].peak = 0;
     }
+    // Lightweight OBS PC Remote mirror proxy sources (hidden from normal Add Source picker via OBS_SOURCE_CAP_OBSOLETE)
+    register_pc_remote_proxy_sources();
     sources_registered = true;
 }
 
@@ -1155,6 +1337,41 @@ void android_uvc_deliver_yuy2(const uint8_t *data, uint32_t width, uint32_t heig
     frame.height = height;
     frame.timestamp = timestamp_ns;
     frame.format = VIDEO_FORMAT_YUY2;
+    frame.full_range = false;
+    video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_PARTIAL,
+                                frame.color_matrix, frame.color_range_min, frame.color_range_max);
+    for (obs_source_t *src : targets) {
+        obs_source_output_video(src, &frame);
+        obs_source_release(src);
+    }
+}
+
+void android_uvc_deliver_uyvy(const uint8_t *data, uint32_t width, uint32_t height, uint64_t timestamp_ns)
+{
+    if (!data || !width || !height) return;
+    std::vector<obs_source_t *> targets;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        auto &capture = captures[4];
+        if (capture.active_sources.empty()) return;
+        targets.reserve(capture.active_sources.size());
+        for (obs_source_t *src : capture.active_sources) {
+            if (src) {
+                obs_source_t *ref = obs_source_get_ref(src);
+                if (ref) targets.push_back(ref);
+            }
+        }
+        capture.width = int(width); capture.height = int(height);
+        capture.frames++; capture.timestamp = timestamp_ns;
+    }
+    if (targets.empty()) return;
+    obs_source_frame frame{};
+    frame.data[0] = const_cast<uint8_t *>(data);
+    frame.linesize[0] = width * 2;
+    frame.width = width;
+    frame.height = height;
+    frame.timestamp = timestamp_ns;
+    frame.format = VIDEO_FORMAT_UYVY;
     frame.full_range = false;
     video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_PARTIAL,
                                 frame.color_matrix, frame.color_range_min, frame.color_range_max);

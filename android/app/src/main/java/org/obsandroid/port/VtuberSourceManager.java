@@ -19,13 +19,6 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.webkit.ConsoleMessage;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -85,8 +78,8 @@ public final class VtuberSourceManager {
         long lastTickMs = 0;
         float blinkTimer = 2.5f, blinkDur = 0f;
 
-        // WebView WebGL2 state (for VRM 3D & Live2D)
-        WebView webView;
+        // FirefoxPage WebGL2 state (for VRM 3D & Live2D)
+        FirefoxPage webView;
         boolean pageReady = false;
         boolean visible = true;
         String pendingConfigJson = "{}";
@@ -309,7 +302,7 @@ public final class VtuberSourceManager {
         };
         f.setClickable(false);
         f.setFocusable(false);
-        // Full alpha (1.0) at index 0 behind Qt's opaque SurfaceView so Chromium renders WebGL2 at full speed
+        // Full alpha (1.0) at index 0 behind Qt's opaque SurfaceView so Firefox renders WebGL2 at full speed
         ((ViewGroup) decor).addView(f, 0, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         sHost = f;

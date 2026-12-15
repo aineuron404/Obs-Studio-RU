@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-frame-style-filter.h"
 #include <obs-module.h>
+#include <util/platform-android.h>
 #include <graphics/vec2.h>
 #include <graphics/vec4.h>
 #include <algorithm>
@@ -15,6 +16,8 @@ uniform texture2d image;
 
 uniform float2 src_size;
 uniform float2 out_size;
+uniform float2 frame_center;
+uniform float2 frame_size;
 uniform int shape_mode;       // 0=RoundedRect, 1=Circle, 2=Ellipse, 3=Capsule
 uniform float corner_radius;  // px
 uniform float border_width;   // px
@@ -85,12 +88,15 @@ float4 PSBlur1D(VertData v_in) : TARGET
 
 float4 PSFrameStyle(VertData v_in) : TARGET
 {
-	float2 half_src = src_size * 0.5;
-	float2 p = v_in.uv * out_size - out_size * 0.5;
-	float2 src_uv = (p + half_src) / max(src_size, float2(1.0, 1.0));
+	float2 out_p = v_in.uv * out_size;
+	float2 src_origin = (out_size - src_size) * 0.5;
+	float2 src_uv = (out_p - src_origin) / max(src_size, float2(1.0, 1.0));
+
+	float2 half_frame = frame_size * 0.5;
+	float2 p = out_p - frame_center;
 
 	float aa = max(0.75, feather_px);
-	float dist = sdShape(p, half_src, shape_mode, corner_radius);
+	float dist = sdShape(p, half_frame, shape_mode, corner_radius);
 
 	// Outer shape mask
 	float outer_cov = 1.0 - smoothstep(-aa, aa, dist);
@@ -103,7 +109,7 @@ float4 PSFrameStyle(VertData v_in) : TARGET
 	// Compute border color (solid or 2-color gradient)
 	float3 b_rgb = border_color.rgb;
 	if (border_gradient > 0.5) {
-		float2 norm_p = p / max(half_src, float2(1.0, 1.0));
+		float2 norm_p = p / max(half_frame, float2(1.0, 1.0));
 		float g_t = saturate(dot(norm_p, grad_dir) * 0.5 + 0.5);
 		b_rgb = lerp(border_color.rgb, border_color2.rgb, g_t);
 	}
@@ -120,7 +126,7 @@ float4 PSFrameStyle(VertData v_in) : TARGET
 	// Analytic soft drop shadow
 	float4 out_pm = float4(fg_pm_rgb, fg_a);
 	if (shadow_enabled > 0.5 && shadow_opacity > 0.001) {
-		float s_dist = sdShape(p - shadow_offset, half_src, shape_mode, corner_radius);
+		float s_dist = sdShape(p - shadow_offset, half_frame, shape_mode, corner_radius);
 		float s_blur = max(shadow_blur, 1.0);
 		float s_cov = 1.0 - smoothstep(-s_blur * 0.25, s_blur, s_dist);
 		s_cov = s_cov * s_cov;
@@ -170,6 +176,8 @@ struct FrameStyleFilter {
 	gs_eparam_t *p_image{nullptr};
 	gs_eparam_t *p_src_size{nullptr};
 	gs_eparam_t *p_out_size{nullptr};
+	gs_eparam_t *p_frame_center{nullptr};
+	gs_eparam_t *p_frame_size{nullptr};
 	gs_eparam_t *p_shape_mode{nullptr};
 	gs_eparam_t *p_corner_radius{nullptr};
 	gs_eparam_t *p_border_width{nullptr};
@@ -339,6 +347,8 @@ void *frame_create(obs_data_t *settings, obs_source_t *context)
 		f->p_image = gs_effect_get_param_by_name(f->effect, "image");
 		f->p_src_size = gs_effect_get_param_by_name(f->effect, "src_size");
 		f->p_out_size = gs_effect_get_param_by_name(f->effect, "out_size");
+		f->p_frame_center = gs_effect_get_param_by_name(f->effect, "frame_center");
+		f->p_frame_size = gs_effect_get_param_by_name(f->effect, "frame_size");
 		f->p_shape_mode = gs_effect_get_param_by_name(f->effect, "shape_mode");
 		f->p_corner_radius = gs_effect_get_param_by_name(f->effect, "corner_radius");
 		f->p_border_width = gs_effect_get_param_by_name(f->effect, "border_width");
@@ -401,7 +411,42 @@ void set_frame_uniforms(FrameStyleFilter *f, uint32_t sw, uint32_t sh, uint32_t 
 {
 	vec2 src_sz{float(sw), float(sh)};
 	vec2 out_sz{float(ow), float(oh)};
-	float min_dim = float(std::min(sw, sh));
+
+	// Conform the SDF frame/border/corners/shadow to the active scene-item crop
+	// (e.g. when a 16:9 webcam is cropped to a 1:1 square via Recortar or bounds crop).
+	const float pad = float(effective_padding(f));
+	float frame_l = pad;
+	float frame_r = pad + float(sw);
+	float frame_t = pad;
+	float frame_b = pad + float(sh);
+
+	int cl = 0, cr = 0, ct = 0, cb = 0;
+	obs_source_t *parent = obs_filter_get_parent(f->context);
+	if (parent && obs_android_get_active_render_crop(parent, &cl, &cr, &ct, &cb)) {
+		// OBS permits crops that leave only one pixel. Keep clamp ranges valid
+		// for those crops and never enlarge the contour beyond the visible quad.
+		const float vis_l = std::clamp(float(cl), 0.0f, float(ow) - 1.0f);
+		const float vis_r = std::clamp(float(ow) - float(cr), vis_l + 1.0f, float(ow));
+		const float vis_t = std::clamp(float(ct), 0.0f, float(oh) - 1.0f);
+		const float vis_b = std::clamp(float(oh) - float(cb), vis_t + 1.0f, float(oh));
+		const float vis_w = vis_r - vis_l;
+		const float vis_h = vis_b - vis_t;
+		// Keep symmetric margin so a square cropped area produces an exact 1:1 square contour
+		// with full room for rounded corners, border, and soft drop shadow inside the clipped quad.
+		const float inset_x = std::min(pad, vis_w * 0.25f);
+		const float inset_y = std::min(pad, vis_h * 0.25f);
+		frame_l = vis_l + inset_x;
+		frame_r = vis_r - inset_x;
+		frame_t = vis_t + inset_y;
+		frame_b = vis_b - inset_y;
+	}
+
+	const float frame_w = std::max(0.5f, frame_r - frame_l);
+	const float frame_h = std::max(0.5f, frame_b - frame_t);
+	vec2 frame_ctr{(frame_l + frame_r) * 0.5f, (frame_t + frame_b) * 0.5f};
+	vec2 frame_sz{frame_w, frame_h};
+
+	float min_dim = std::min(frame_w, frame_h);
 	float corner_px = (f->corner_pct / 100.0f) * min_dim;
 	constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 	float rad = f->border_angle_deg * kDegToRad;
@@ -410,6 +455,8 @@ void set_frame_uniforms(FrameStyleFilter *f, uint32_t sw, uint32_t sh, uint32_t 
 
 	gs_effect_set_vec2(f->p_src_size, &src_sz);
 	gs_effect_set_vec2(f->p_out_size, &out_sz);
+	gs_effect_set_vec2(f->p_frame_center, &frame_ctr);
+	gs_effect_set_vec2(f->p_frame_size, &frame_sz);
 	gs_effect_set_int(f->p_shape_mode, f->shape_mode);
 	gs_effect_set_float(f->p_corner_radius, corner_px);
 	gs_effect_set_float(f->p_border_width, f->border_width);

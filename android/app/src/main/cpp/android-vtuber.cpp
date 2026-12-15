@@ -44,16 +44,18 @@ struct VtuberHwState : AndroidAhbSink {
     }
 };
 
-void blit_vtuber_ahb(VtuberHwState &hw, AHardwareBuffer *ahb, int w, int h, bool sbs_alpha, int64_t inst_id)
+bool blit_vtuber_ahb(VtuberHwState &hw, AHardwareBuffer *ahb, int w, int h, bool sbs_alpha, int64_t inst_id)
 {
-    if (!ahb || w <= 0 || h <= 0) return;
+    if (!ahb || w <= 0 || h <= 0) return false;
     const auto mode = sbs_alpha ? AndroidOesBlitMode::SideBySideAlphaPack
                                 : AndroidOesBlitMode::PreserveAlphaLinear;
-    if (hw.blit(ahb, uint32_t(w), uint32_t(h), mode) && !hw.logged_active) {
+    const bool copied = hw.blit(ahb, uint32_t(w), uint32_t(h), mode);
+    if (copied && !hw.logged_active) {
         hw.logged_active = true;
         blog(LOG_INFO, "[android-vtuber] Zero-copy HardwareBuffer alpha-pack active id=%lld (%dx%d sbs=%d)",
              static_cast<long long>(inst_id), w, h, sbs_alpha ? 1 : 0);
     }
+    return copied;
 }
 
 std::mutex g_vt_mutex;
@@ -789,7 +791,13 @@ Java_org_obsandroid_port_NativeBridge_pushVtuberHardwareBuffer(
         obs_leave_graphics();
         return -2;
     }
-    blit_vtuber_ahb(inst->hw, ahb, int(width), int(height), sideBySideAlpha == JNI_TRUE, inst->id);
+    if (!blit_vtuber_ahb(inst->hw, ahb, int(width), int(height), sideBySideAlpha == JNI_TRUE, inst->id)) {
+        inst->hw.active.store(false, std::memory_order_release);
+        // The Java lease will close this buffer after -2, so drain any failed GPU work first.
+        android_gpu_release_fence(false);
+        obs_leave_graphics();
+        return -2;
+    }
     int release_fd = android_gpu_release_fence(allowAsync == JNI_TRUE);
     obs_leave_graphics();
     inst->hw.reported_w.store(uint32_t(width), std::memory_order_relaxed);

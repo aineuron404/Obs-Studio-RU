@@ -16,7 +16,6 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -48,17 +47,29 @@ import org.json.JSONObject;
 
 public final class LiveGraphicsManager {
     private static final String TAG = "ObsLiveGfx";
-    private static final HandlerThread sRenderThread = new HandlerThread("OBS-LiveGraphics");
-    private static final Handler sRender;
-
-    static {
-        sRenderThread.start();
-        sRender = new Handler(sRenderThread.getLooper());
-    }
+    private static final IdleWorkers sRender = new IdleWorkers("OBS-LiveGraphics");
     private static final Map<Long, GfxSourceInstance> sInstances = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Object sStateLock = new Object();
     private static volatile Context sAppCtx;
     private static volatile boolean sStateLoaded = false;
+    private static volatile boolean studioIdle;
+    static void setStudioIdle(boolean idle) {
+        if (studioIdle == idle) return;
+        studioIdle = idle;
+        if (sInstances.isEmpty()) return;
+        sRender.post(() -> {
+            for (GfxSourceInstance inst : sInstances.values()) {
+                sRender.removeCallbacks(inst.tick);
+                if (!idle && inst.showing) sRender.post(inst.tick);
+                else if (idle) {
+                    if (inst.bitmap != null) inst.bitmap.recycle();
+                    inst.bitmap = null;
+                    inst.canvas = null;
+                    inst.rgba = null;
+                }
+            }
+        });
+    }
     private static volatile int sThermalTier = 0;
 
     static void setThermalTier(int tier) {
@@ -259,7 +270,7 @@ public final class LiveGraphicsManager {
         final Runnable tick = new Runnable() {
             @Override
             public void run() {
-                if (destroyed || !showing) return;
+                if (destroyed || studioIdle || !showing) return;
                 long startedNs = System.nanoTime();
                 long next = renderFrame(GfxSourceInstance.this);
                 long finishedNs = System.nanoTime();

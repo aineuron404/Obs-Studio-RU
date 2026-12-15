@@ -51,9 +51,14 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     private static volatile boolean sForeground = false;
 
-    private final ExecutorService mEngineExec = Executors.newSingleThreadExecutor();
-    private final ExecutorService mMeterExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService mEngineExec =
+        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterCore"));
+    private final ExecutorService mMeterExec =
+        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterVU"));
     private final ExecutorService mImportExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService mPcRemoteExec = Executors.newFixedThreadPool(2);
+    private final ExecutorService mPcShotExec = Executors.newFixedThreadPool(2);
+    private volatile java.util.Set<String> mLocalFilterIds;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private TextureRegistry.SurfaceTextureEntry mPreviewEntry;
     private Surface mPreviewSurface;
@@ -129,6 +134,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 NativeBridge.registerChatHost(NativeChatManager.class);
                 NativeBridge.registerBrowserDockHost(CustomBrowserDockManager.class);
                 NativeBridge.registerNdiHost(ObsHost.class);
+                NativeBridge.registerPtpHost(UsbPtpController.class);
                 NativeBridge.registerVtuberHost(ObsHost.class);
                 NativeBridge.registerGraphicsHost(LiveGraphicsManager.class);
                 NativeBridge.registerBgSegmenterHost(BgSegmenterManager.class);
@@ -162,12 +168,21 @@ public final class FlutterStudioActivity extends FlutterActivity {
             return;
         }
         switch (call.method) {
-            case "getState":
+            case "getState": {
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String json = ObsPcRemoteClient.get().getUnifiedStudioStateJson(ensureLocalFilterIds());
+                        mMainHandler.post(() -> result.success(json != null ? json : ""));
+                    });
+                    break;
+                }
+                final boolean includeSceneDetails = !Boolean.FALSE.equals(call.argument("includeSceneDetails"));
                 mEngineExec.execute(() -> {
                     String json = "";
                     if (mEngineReady) {
                         try {
-                            json = NativeBridge.flutterGetState();
+                            json = includeSceneDetails ? NativeBridge.flutterGetState()
+                                : NativeBridge.flutterGetStateCompact();
                         } catch (Throwable t) {
                             Log.w(TAG, "flutterGetState failed: " + t.getMessage());
                         }
@@ -176,9 +191,17 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     mMainHandler.post(() -> result.success(out));
                 });
                 break;
+            }
 
             case "executeAction": {
                 final String actionJson = call.argument("json");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String resp = ObsPcRemoteClient.get().executeActionJson(actionJson);
+                        mMainHandler.post(() -> result.success(resp != null ? resp : "{\"ok\":false}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String resp = "{\"ok\":false}";
                     if (mEngineReady && actionJson != null) {
@@ -246,6 +269,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "getSettings":
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String json = ObsPcRemoteClient.get().getSettingsJson();
+                        mMainHandler.post(() -> result.success(json != null ? json : "{}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String json = "{}";
                     try {
@@ -265,6 +295,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "saveSettings": {
                 final String settingsJson = call.argument("json");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String resp = ObsPcRemoteClient.get().saveSettingsJson(settingsJson);
+                        mMainHandler.post(() -> result.success(resp != null ? resp : "{\"ok\":false}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String resp = "{\"ok\":false}";
                     if (settingsJson != null) {
@@ -358,6 +395,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
 
             case "getAudioLevels":
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mMeterExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().getAudioLevelsJson();
+                        mMainHandler.post(() -> result.success(out != null ? out : "{}"));
+                    });
+                    break;
+                }
                 mMeterExec.execute(() -> {
                     String out = "{}";
                     if (mEngineReady) {
@@ -372,6 +416,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
 
             case "getCollections":
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().getCollectionsJson();
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"current\":\"\",\"collections\":[]}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"current\":\"\",\"collections\":[]}";
                     try {
@@ -520,6 +571,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 FloatingChatOverlay.openConfig(FlutterStudioActivity.this);
                 result.success(null);
                 break;
+            case "openPictureInPicture": {
+                Number modeArg = call.argument("mode");
+                ObsHost.openPictureInPicture(modeArg != null ? modeArg.intValue() : 0);
+                result.success(null);
+                break;
+            }
 
             case "requestScreenCapture":
                 ScreenCaptureController.request(this);
@@ -693,6 +750,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "getCatalog":
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().getCatalogJson(ensureLocalFilterIds());
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"sources\":[],\"filters\":[]}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"sources\":[],\"filters\":[]}";
                     try {
@@ -706,6 +770,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "sceneSourceAction": {
                 final String body = call.argument("json");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().sceneSourceActionJson(body);
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"ok\":false}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"ok\":false}";
                     if (body != null) {
@@ -725,6 +796,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
             case "getProperties": {
                 final String src = call.argument("source");
                 final String flt = call.argument("filter");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().getPropertiesJson(src != null ? src : "", flt != null ? flt : "");
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"properties\":[]}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"properties\":[]}";
                     try {
@@ -741,6 +819,14 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 final String src = call.argument("source");
                 final String flt = call.argument("filter");
                 final String vals = call.argument("values");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().updatePropertiesJson(
+                            src != null ? src : "", flt != null ? flt : "", vals != null ? vals : "{}");
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"ok\":false}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"ok\":false}";
                     try {
@@ -758,6 +844,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 final String src = call.argument("source");
                 final String flt = call.argument("filter");
                 final String prop = call.argument("property");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().getPropertiesJson(src != null ? src : "", flt != null ? flt : "");
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"properties\":[]}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"ok\":false}";
                     try {
@@ -773,6 +866,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "getFilters": {
                 final String src = call.argument("source");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().getFiltersArrayJson(src != null ? src : "");
+                        mMainHandler.post(() -> result.success(out != null ? out : "[]"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "[]";
                     try {
@@ -787,6 +887,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "filterAction": {
                 final String body = call.argument("json");
+                if (ObsPcRemoteClient.get().isConnected()) {
+                    mPcRemoteExec.execute(() -> {
+                        String out = ObsPcRemoteClient.get().filterActionJson(body);
+                        mMainHandler.post(() -> result.success(out != null ? out : "{\"ok\":false}"));
+                    });
+                    break;
+                }
                 mEngineExec.execute(() -> {
                     String out = "{\"ok\":false}";
                     if (body != null) {
@@ -797,6 +904,117 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     }
                     final String fOut = out;
                     mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "pcRemoteGetSavedConfig": {
+                result.success(ObsPcRemoteClient.loadSavedConfigJson(this));
+                break;
+            }
+
+            case "pcRemoteConnect": {
+                final String host = call.argument("host");
+                final Integer portObj = call.argument("port");
+                final int port = portObj != null ? portObj : 4455;
+                final String password = call.argument("password");
+                mPcRemoteExec.execute(() -> {
+                    String out = ObsPcRemoteClient.get().connect(host, port, password);
+                    try {
+                        org.json.JSONObject r = new org.json.JSONObject(out);
+                        if (r.optBoolean("ok", false)) {
+                            ObsPcRemoteClient.saveConfig(this, r.optString("host", host), r.optInt("port", port), password);
+                        }
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "pcRemoteDisconnect": {
+                mPcRemoteExec.execute(() -> {
+                    final String out = ObsPcRemoteClient.get().disconnect();
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteGetState": {
+                final String scene = call.argument("scene");
+                mPcRemoteExec.execute(() -> {
+                    java.util.Set<String> localIds = ensureLocalFilterIds();
+                    final String out = ObsPcRemoteClient.get().getStudioStateJson(scene, localIds);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteGetScreenshot": {
+                final String source = call.argument("source");
+                final Integer wObj = call.argument("width");
+                final Integer hObj = call.argument("height");
+                final Integer qObj = call.argument("quality");
+                final int w = wObj != null ? wObj : 1280;
+                final int h = hObj != null ? hObj : 0;
+                final int q = qObj != null ? qObj : 88;
+                mPcShotExec.execute(() -> {
+                    final String out = ObsPcRemoteClient.get().getScreenshotJson(source, w, h, q);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteGetScreenshotBytes": {
+                final String source = call.argument("source");
+                final Integer wObj = call.argument("width");
+                final Integer hObj = call.argument("height");
+                final Integer qObj = call.argument("quality");
+                final int w = wObj != null ? wObj : 1280;
+                final int h = hObj != null ? hObj : 0;
+                final int q = qObj != null ? qObj : 88;
+                mPcShotExec.execute(() -> {
+                    final byte[] out = ObsPcRemoteClient.get().getScreenshotBytes(source, w, h, q);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteAction": {
+                final String body = call.argument("json");
+                mPcRemoteExec.execute(() -> {
+                    final String out = ObsPcRemoteClient.get().executeActionJson(body);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteGetFilters": {
+                final String source = call.argument("source");
+                mPcRemoteExec.execute(() -> {
+                    java.util.Set<String> localIds = ensureLocalFilterIds();
+                    final String out = ObsPcRemoteClient.get().getSourceFiltersJson(source, localIds);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteGetFilterDetail": {
+                final String source = call.argument("source");
+                final String filter = call.argument("filter");
+                final String kind = call.argument("kind");
+                mPcRemoteExec.execute(() -> {
+                    final String out = ObsPcRemoteClient.get().getFilterDetailJson(source, filter, kind);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pcRemoteFilterAction": {
+                final String body = call.argument("json");
+                mPcRemoteExec.execute(() -> {
+                    final String out = ObsPcRemoteClient.get().filterActionJson(body);
+                    mMainHandler.post(() -> result.success(out));
                 });
                 break;
             }
@@ -950,6 +1168,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == ScreenCaptureController.REQUEST_CODE) {
+            ScreenCaptureController.complete(this, resultCode, data);
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_CUBISM_CORE) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
@@ -1270,7 +1492,24 @@ public final class FlutterStudioActivity extends FlutterActivity {
         mEngineExec.shutdown();
         mMeterExec.shutdown();
         mImportExec.shutdown();
+        mPcRemoteExec.shutdownNow();
+        mPcShotExec.shutdownNow();
         super.onDestroy();
+    }
+
+    private java.util.Set<String> ensureLocalFilterIds() {
+        java.util.Set<String> cached = mLocalFilterIds;
+        if (cached != null) return cached;
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        if (mEngineReady) {
+            try {
+                java.util.concurrent.Future<String> fut = mEngineExec.submit(NativeBridge::flutterGetCatalog);
+                String raw = fut.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                ids = ObsPcRemoteClient.parseLocalFilterIds(raw);
+                if (!ids.isEmpty()) mLocalFilterIds = ids;
+            } catch (Throwable ignored) {}
+        }
+        return ids;
     }
 
     @Override

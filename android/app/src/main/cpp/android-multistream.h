@@ -13,6 +13,7 @@ bool obs_android_multistream_start_target_ex(
 bool obs_android_multistream_stop_target(const char *id);
 bool obs_android_multistream_is_active(const char *id);
 bool obs_android_multistream_is_reconnecting(const char *id);
+int obs_android_multistream_active_count();
 
 bool obs_android_vertical_start_stream(
     const char *server, const char *key, int width, int height, int bitrate_kbps,
@@ -32,6 +33,7 @@ bool obs_android_vertical_start_backtrack(
 bool obs_android_vertical_stop_backtrack();
 bool obs_android_vertical_is_backtrack_active();
 bool obs_android_vertical_save_backtrack(const char *output_file_path);
+struct obs_output *obs_android_vertical_get_backtrack_output_ref();
 bool obs_android_vertical_get_stats(char *out_buf, size_t out_cap);
 
 void obs_android_vertical_set_scene(const char *scene_name, int fit_mode);

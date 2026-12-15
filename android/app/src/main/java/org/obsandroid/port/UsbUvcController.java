@@ -26,8 +26,10 @@ final class UsbUvcController {
     private UsbDeviceConnection connection;
     private final List<UsbInterface> claimedInterfaces = new ArrayList<>();
     private BroadcastReceiver receiver;
+    private String preferredSpec = "default";
     private int requestedHeight = 720;
     private volatile boolean stopped;
+    private volatile boolean waitingReconnect;
 
     UsbUvcController(Context context, Runnable failure) {
         this.context = context.getApplicationContext();
@@ -67,7 +69,10 @@ final class UsbUvcController {
     }
 
     void start(String preferredDeviceSpec) {
-        String preferredDeviceName = preferredDeviceSpec != null ? preferredDeviceSpec : "default";
+        stopped = false;
+        waitingReconnect = false;
+        this.preferredSpec = (preferredDeviceSpec != null && !preferredDeviceSpec.isEmpty()) ? preferredDeviceSpec : "default";
+        String preferredDeviceName = this.preferredSpec;
         int at = preferredDeviceName.indexOf('@');
         if (at >= 0) {
             try { requestedHeight = Integer.parseInt(preferredDeviceName.substring(at + 1)); } catch (NumberFormatException ignored) {}
@@ -79,22 +84,32 @@ final class UsbUvcController {
             failure.run();
             return;
         }
+        registerReceiver();
+        UsbDevice chosen = findDevice(mgr, preferredDeviceName);
+        if (chosen == null) {
+            Log.w("ObsUsbUvc", "No USB UVC video device connected; listening for hot-plug attach");
+            waitingReconnect = true;
+            failure.run();
+            return;
+        }
+        connectDevice(mgr, chosen);
+    }
+
+    private UsbDevice findDevice(UsbManager mgr, String preferredDeviceName) {
         UsbDevice chosen = null;
         for (UsbDevice dev : mgr.getDeviceList().values()) {
             if (!isUvcDevice(dev)) continue;
             if (!"default".equals(preferredDeviceName) && preferredDeviceName.equals(dev.getDeviceName())) {
-                chosen = dev;
-                break;
+                return dev;
             }
             if (chosen == null) chosen = dev;
         }
-        if (chosen == null) {
-            Log.w("ObsUsbUvc", "No USB UVC video device connected");
-            failure.run();
-            return;
-        }
+        return chosen;
+    }
+
+    private void connectDevice(UsbManager mgr, UsbDevice chosen) {
         activeDevice = chosen;
-        registerReceiver();
+        waitingReconnect = false;
         if (mgr.hasPermission(chosen)) {
             openAndStream(mgr, chosen);
         } else {
@@ -126,9 +141,16 @@ final class UsbUvcController {
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(act)) {
                     UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
                     if (dev != null && activeDevice != null && dev.getDeviceName().equals(activeDevice.getDeviceName())) {
-                        Log.i("ObsUsbUvc", "USB UVC device detached");
-                        stop();
-                        failure.run();
+                        Log.i("ObsUsbUvc", "USB UVC device detached; waiting for hot-plug reconnect");
+                        waitingReconnect = true;
+                        new Thread(() -> closeActiveConnectionOnly(), "obs-uvc-detach").start();
+                    }
+                } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(act)) {
+                    UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    if (dev != null && isUvcDevice(dev) && (waitingReconnect || activeDevice == null)) {
+                        Log.i("ObsUsbUvc", "USB UVC device attached (" + dev.getProductName() + "); auto-reconnecting");
+                        UsbManager mgr = context.getSystemService(UsbManager.class);
+                        if (mgr != null) connectDevice(mgr, dev);
                     }
                 }
             }
@@ -136,6 +158,7 @@ final class UsbUvcController {
         IntentFilter filter = new IntentFilter();
         filter.addAction(ACTION_USB_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -152,16 +175,26 @@ final class UsbUvcController {
                 failure.run();
                 return;
             }
-            // Claim all VideoControl / VideoStreaming interfaces with force=true so kernel uvcvideo detaches cleanly
+            // Claim each unique VideoControl / VideoStreaming interface once (preferring alt=0)
+            // so kernel uvcvideo detaches cleanly without cycling alternate settings on USB 3.0 capture cards.
             claimedInterfaces.clear();
+            java.util.LinkedHashMap<Integer, UsbInterface> uniqueVideoIfs = new java.util.LinkedHashMap<>();
             for (int i = 0; i < dev.getInterfaceCount(); ++i) {
                 UsbInterface intf = dev.getInterface(i);
                 if (intf.getInterfaceClass() == UsbConstants.USB_CLASS_VIDEO) {
-                    boolean ok = connection.claimInterface(intf, true);
-                    Log.i("ObsUsbUvc", "claimInterface(id=" + intf.getId() + " alt=" + intf.getAlternateSetting()
-                        + " sub=" + intf.getInterfaceSubclass() + ") -> " + ok);
-                    if (ok) claimedInterfaces.add(intf);
+                    UsbInterface prev = uniqueVideoIfs.get(intf.getId());
+                    if (prev == null || (prev.getAlternateSetting() != 0 && intf.getAlternateSetting() == 0)) {
+                        uniqueVideoIfs.put(intf.getId(), intf);
+                    }
                 }
+            }
+            for (UsbInterface intf : uniqueVideoIfs.values()) {
+                boolean ok = connection.claimInterface(intf, true);
+                Log.i("ObsUsbUvc", String.format(Locale.US,
+                    "claimInterface(%04X:%04X id=%d alt=%d sub=%d eps=%d) -> %s",
+                    dev.getVendorId(), dev.getProductId(), intf.getId(), intf.getAlternateSetting(),
+                    intf.getInterfaceSubclass(), intf.getEndpointCount(), ok));
+                if (ok) claimedInterfaces.add(intf);
             }
             int fd = connection.getFileDescriptor();
             byte[] descriptors = connection.getRawDescriptors();
@@ -192,7 +225,7 @@ final class UsbUvcController {
         } else stopInternal();
     }
 
-    private synchronized void stopInternal() {
+    private synchronized void closeActiveConnectionOnly() {
         try { NativeBridge.stopUvcCapture(); } catch (Throwable ignored) {}
         if (connection != null) {
             for (UsbInterface intf : claimedInterfaces) {
@@ -202,10 +235,15 @@ final class UsbUvcController {
             try { connection.close(); } catch (Throwable ignored) {}
             connection = null;
         }
+        activeDevice = null;
+    }
+
+    private synchronized void stopInternal() {
+        waitingReconnect = false;
+        closeActiveConnectionOnly();
         if (receiver != null) {
             try { context.unregisterReceiver(receiver); } catch (Throwable ignored) {}
             receiver = null;
         }
-        activeDevice = null;
     }
 }

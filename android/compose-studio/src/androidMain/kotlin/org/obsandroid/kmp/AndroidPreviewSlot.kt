@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package org.obsandroid.kmp
 
+import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
+import android.util.Base64
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -84,4 +88,13 @@ actual fun ObsVideoPreview(
             }
         },
     )
+}
+
+actual fun decodeJpegBase64ToImageBitmap(base64: String): ImageBitmap? {
+    return try {
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    } catch (_: Throwable) {
+        null
+    }
 }

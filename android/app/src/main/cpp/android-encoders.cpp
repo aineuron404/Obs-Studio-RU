@@ -49,7 +49,32 @@ struct EncodeTiming {
 #ifndef EGL_RECORDABLE_ANDROID
 #define EGL_RECORDABLE_ANDROID 0x3142
 #endif
+#ifndef EGL_GL_COLORSPACE_KHR
+#define EGL_GL_COLORSPACE_KHR 0x309D
+#endif
+#ifndef EGL_GL_COLORSPACE_BT2020_PQ_EXT
+#define EGL_GL_COLORSPACE_BT2020_PQ_EXT 0x3340
+#endif
+#ifndef EGL_GL_COLORSPACE_BT2020_HLG_EXT
+#define EGL_GL_COLORSPACE_BT2020_HLG_EXT 0x3540
+#endif
 constexpr int32_t kColorFormatSurface = 0x7F000789; // COLOR_FormatSurface
+constexpr int32_t kColorFormatYUVP010 = 0x36;       // COLOR_FormatYUVP010 (API 33+)
+
+bool egl_has_extension(EGLDisplay dpy, const char *ext) {
+    if (dpy == EGL_NO_DISPLAY || !ext) return false;
+    const char *list = eglQueryString(dpy, EGL_EXTENSIONS);
+    if (!list) return false;
+    const size_t len = std::strlen(ext);
+    const char *p = list;
+    while ((p = std::strstr(p, ext)) != nullptr) {
+        const bool start_ok = (p == list || p[-1] == ' ');
+        const bool end_ok = (p[len] == '\0' || p[len] == ' ');
+        if (start_ok && end_ok) return true;
+        p += len;
+    }
+    return false;
+}
 
 using PFN_eglPresentationTimeANDROID = EGLBoolean(EGLAPIENTRYP)(EGLDisplay dpy, EGLSurface surface, EGLnsecsANDROID time);
 
@@ -96,6 +121,71 @@ void main() {
      * is linear (non-sRGB) and expects sRGB-encoded RGB values for Rec.709. */
     vec3 lin = texture(u_tex_rgba, v_uv).rgb;
     fragColor = vec4(linearToSrgb(lin), 1.0);
+}
+)";
+
+constexpr const char *kP010ToRgbFS = R"(#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform highp sampler2D u_tex_y;
+uniform highp sampler2D u_tex_uv;
+uniform vec4 u_bias_scale;
+uniform mat3 u_yuv_to_rgb;
+out vec4 fragColor;
+void main() {
+    /* OBS P010 split textures use normalized R16 / RG16 (top 10 bits). */
+    float y = (texture(u_tex_y, v_uv).r - u_bias_scale.x) * u_bias_scale.y;
+    vec2 uv = (texture(u_tex_uv, v_uv).rg - u_bias_scale.z) * u_bias_scale.w;
+    vec3 rgb = clamp(u_yuv_to_rgb * vec3(y, uv.x, uv.y), 0.0, 1.0);
+    fragColor = vec4(rgb, 1.0);
+}
+)";
+
+constexpr const char *kRgbaHdrFS = R"(#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform highp sampler2D u_tex_rgba;
+uniform int u_hdr_mode;      /* 1 = BT.2020 ST.2084 PQ, 2 = BT.2020 HLG */
+uniform float u_sdr_white;   /* SDR white level in nits (default 300.0) */
+out vec4 fragColor;
+
+vec3 rec709ToRec2020(vec3 c) {
+    /* Column-major Rec.709 -> Rec.2020 linear primaries matrix */
+    const mat3 m = mat3(
+        0.6274040, 0.0690970, 0.0163916,
+        0.3292820, 0.9195400, 0.0880132,
+        0.0433136, 0.0113612, 0.8955950
+    );
+    return max(m * c, vec3(0.0));
+}
+
+vec3 linearToPq(vec3 c) {
+    /* SMPTE ST.2084 OETF normalized to 10000 nits */
+    vec3 y = clamp(c * (u_sdr_white / 10000.0), 0.0, 1.0);
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = (2523.0 / 4096.0) * 128.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = (2413.0 / 4096.0) * 32.0;
+    const float c3 = (2392.0 / 4096.0) * 32.0;
+    vec3 ym1 = pow(y, vec3(m1));
+    return pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), vec3(m2));
+}
+
+vec3 linearToHlg(vec3 c) {
+    /* ARIB STD-B67 HLG OETF (1.0 = 1000 nits reference) */
+    vec3 e = clamp(c * (u_sdr_white / 1000.0), 0.0, 1.0);
+    const float a = 0.17883277;
+    const float b = 0.28466892;
+    const float k = 0.55991073;
+    vec3 lo = sqrt(3.0 * e);
+    vec3 hi = a * log(max(12.0 * e - b, vec3(1e-6))) + k;
+    return clamp(mix(lo, hi, step(vec3(1.0 / 12.0), e)), 0.0, 1.0);
+}
+
+void main() {
+    vec3 lin2020 = rec709ToRec2020(max(texture(u_tex_rgba, v_uv).rgb, vec3(0.0)));
+    vec3 encoded = (u_hdr_mode == 2) ? linearToHlg(lin2020) : linearToPq(lin2020);
+    fragColor = vec4(encoded, 1.0);
 }
 )";
 
@@ -153,13 +243,21 @@ struct StickyEncoderEgl {
     uint32_t bound_w{0}, bound_h{0};
     GLuint nv12_prog{0};
     GLuint rgba_prog{0};
+    GLuint p010_prog{0};
+    GLuint rgba_hdr_prog{0};
     GLuint active_prog{0};
     GLuint vao{0};
     GLuint sampler{0};
     GLint loc_tex_y{-1}, loc_tex_uv{-1}, loc_bias_scale{-1}, loc_yuv_mat{-1};
+    GLint loc_p010_y{-1}, loc_p010_uv{-1}, loc_p010_bias_scale{-1}, loc_p010_yuv_mat{-1};
     GLint loc_tex_rgba{-1};
+    GLint loc_hdr_rgba{-1}, loc_hdr_mode{-1}, loc_hdr_sdr_white{-1};
     video_colorspace last_cs{VIDEO_CS_DEFAULT};
     video_range_type last_range{VIDEO_RANGE_DEFAULT};
+    video_colorspace last_p010_cs{VIDEO_CS_DEFAULT};
+    video_range_type last_p010_range{VIDEO_RANGE_DEFAULT};
+    int last_hdr_mode{0};
+    float last_sdr_white{0.0f};
 
     ~StickyEncoderEgl() { destroy(); }
 
@@ -169,6 +267,8 @@ struct StickyEncoderEgl {
                 if (eglGetCurrentContext() == ctx) {
                     if (nv12_prog) { glDeleteProgram(nv12_prog); nv12_prog = 0; }
                     if (rgba_prog) { glDeleteProgram(rgba_prog); rgba_prog = 0; }
+                    if (p010_prog) { glDeleteProgram(p010_prog); p010_prog = 0; }
+                    if (rgba_hdr_prog) { glDeleteProgram(rgba_hdr_prog); rgba_hdr_prog = 0; }
                     if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
                     if (sampler) { glDeleteSamplers(1, &sampler); sampler = 0; }
                     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -182,9 +282,13 @@ struct StickyEncoderEgl {
         bound_surface = EGL_NO_SURFACE;
         bound_surface_gen = 0;
         bound_w = bound_h = 0;
-        nv12_prog = rgba_prog = active_prog = vao = sampler = 0;
+        nv12_prog = rgba_prog = p010_prog = rgba_hdr_prog = active_prog = vao = sampler = 0;
         last_cs = VIDEO_CS_DEFAULT;
         last_range = VIDEO_RANGE_DEFAULT;
+        last_p010_cs = VIDEO_CS_DEFAULT;
+        last_p010_range = VIDEO_RANGE_DEFAULT;
+        last_hdr_mode = 0;
+        last_sdr_white = 0.0f;
     }
 
     bool bind(EGLDisplay target_dpy, EGLConfig cfg, EGLContext target_share,
@@ -204,6 +308,8 @@ struct StickyEncoderEgl {
             }
             nv12_prog = create_shader_program(kNv12ToRgbFS);
             rgba_prog = create_shader_program(kRgbaBlitFS);
+            p010_prog = create_shader_program(kP010ToRgbFS);
+            rgba_hdr_prog = create_shader_program(kRgbaHdrFS);
             if (!nv12_prog || !rgba_prog) {
                 destroy();
                 return false;
@@ -219,6 +325,22 @@ struct StickyEncoderEgl {
             loc_bias_scale = glGetUniformLocation(nv12_prog, "u_bias_scale");
             loc_yuv_mat = glGetUniformLocation(nv12_prog, "u_yuv_to_rgb");
             loc_tex_rgba = glGetUniformLocation(rgba_prog, "u_tex_rgba");
+            if (p010_prog) {
+                loc_p010_y = glGetUniformLocation(p010_prog, "u_tex_y");
+                loc_p010_uv = glGetUniformLocation(p010_prog, "u_tex_uv");
+                loc_p010_bias_scale = glGetUniformLocation(p010_prog, "u_bias_scale");
+                loc_p010_yuv_mat = glGetUniformLocation(p010_prog, "u_yuv_to_rgb");
+                glUseProgram(p010_prog);
+                glUniform1i(loc_p010_y, 0);
+                glUniform1i(loc_p010_uv, 1);
+            }
+            if (rgba_hdr_prog) {
+                loc_hdr_rgba = glGetUniformLocation(rgba_hdr_prog, "u_tex_rgba");
+                loc_hdr_mode = glGetUniformLocation(rgba_hdr_prog, "u_hdr_mode");
+                loc_hdr_sdr_white = glGetUniformLocation(rgba_hdr_prog, "u_sdr_white");
+                glUseProgram(rgba_hdr_prog);
+                glUniform1i(loc_hdr_rgba, 0);
+            }
 
             glUseProgram(nv12_prog);
             glUniform1i(loc_tex_y, 0);
@@ -271,6 +393,58 @@ struct StickyEncoderEgl {
         }
     }
 
+    void use_rgba_hdr(video_colorspace cs, float sdr_white_nits) {
+        if (!rgba_hdr_prog) { use_rgba(); return; }
+        if (active_prog != rgba_hdr_prog) {
+            glUseProgram(rgba_hdr_prog);
+            active_prog = rgba_hdr_prog;
+        }
+        const int mode = (cs == VIDEO_CS_2100_HLG) ? 2 : 1;
+        const float white = (sdr_white_nits >= 80.0f && sdr_white_nits <= 1000.0f) ? sdr_white_nits : 300.0f;
+        if (last_hdr_mode != mode) {
+            glUniform1i(loc_hdr_mode, mode);
+            last_hdr_mode = mode;
+        }
+        if (std::abs(last_sdr_white - white) > 0.5f) {
+            glUniform1f(loc_hdr_sdr_white, white);
+            last_sdr_white = white;
+        }
+    }
+
+    void use_p010(video_colorspace cs, video_range_type rng) {
+        if (!p010_prog) { use_nv12(cs, rng); return; }
+        if (active_prog != p010_prog) {
+            glUseProgram(p010_prog);
+            active_prog = p010_prog;
+        }
+        if (last_p010_cs != cs || last_p010_range != rng) {
+            const bool full = (rng == VIDEO_RANGE_FULL);
+            // 10-bit P010 stored in top 10 bits of normalized 16-bit texture
+            const float bias_scale[4] = {
+                full ? 0.0f : (64.0f / 1023.0f),
+                full ? 1.0f : (1023.0f / 876.0f),
+                512.0f / 1023.0f,
+                full ? 1.0f : (1023.0f / 896.0f)
+            };
+            glUniform4fv(loc_p010_bias_scale, 1, bias_scale);
+            // Column-major ITU-R BT.2020 NCL YCbCr -> RGB matrix (Kr=0.2627, Kb=0.0593)
+            static constexpr float kMat2020[9] = {
+                1.0f, 1.0f, 1.0f,
+                0.0f, -0.164553f, 1.8814f,
+                1.4746f, -0.571353f, 0.0f
+            };
+            static constexpr float kMat709[9] = {
+                1.0f, 1.0f, 1.0f,
+                0.0f, -0.187324f, 1.8556f,
+                1.5748f, -0.468124f, 0.0f
+            };
+            const bool is2020 = (cs == VIDEO_CS_2100_PQ || cs == VIDEO_CS_2100_HLG);
+            glUniformMatrix3fv(loc_p010_yuv_mat, 1, GL_FALSE, is2020 ? kMat2020 : kMat709);
+            last_p010_cs = cs;
+            last_p010_range = rng;
+        }
+    }
+
     void use_nv12(video_colorspace cs, video_range_type rng) {
         if (active_prog != nv12_prog) {
             glUseProgram(nv12_prog);
@@ -314,10 +488,11 @@ struct QueuedPacket {
 struct Encoder {
     obs_encoder_t *obs{};
     AMediaCodec *codec{};
-    bool audio{}, hevc{}, av1{}, started{}, planar{}, surface_mode{};
+    bool audio{}, hevc{}, av1{}, hdr_10bit{}, user_hdr_10bit{}, started{}, planar{}, p010_input{}, surface_mode{};
     uint32_t width{}, height{}, stride{}, slice_height{}, rate{}, fps_num{30}, fps_den{1};
     int32_t bitrate_kbps{2500}, user_bitrate_kbps{2500}, keyint_sec{2}, bitrate_mode{2}, color_format{21};
-    int32_t profile{0}, max_bframes{0}, aac_profile{2};
+    int32_t profile{0}, hdr10_profile{0}, max_bframes{0}, aac_profile{2};
+    video_format video_fmt{VIDEO_FORMAT_NV12};
     bool low_latency{true};
     std::atomic<int32_t> pending_bitrate_kbps{0};
     std::atomic<int32_t> pending_network_bitrate_kbps{-1};
@@ -453,6 +628,12 @@ struct Encoder {
         fps_den = video.fps_den > 0 ? video.fps_den : 1;
         colorspace = video.colorspace;
         range = video.range;
+        video_fmt = video.output_format;
+        const bool obs_hdr = (video.output_format == VIDEO_FORMAT_P010 ||
+                              video.colorspace == VIDEO_CS_2100_PQ ||
+                              video.colorspace == VIDEO_CS_2100_HLG);
+        hdr_10bit = (hevc || av1) && (obs_hdr || user_hdr_10bit);
+        p010_input = (video.output_format == VIDEO_FORMAT_P010);
         return width > 0 && height > 0;
     }
 
@@ -502,15 +683,25 @@ struct Encoder {
         const char *mime = mime_type();
         nlohmann::json req{{"mime", mime}, {"width", width}, {"height", height},
             {"fps", double(fps_num) / std::max(1u, fps_den)}, {"bitrate", configured_bitrate() * 1000},
-            {"mode", bitrate_mode}, {"codec", codec_name}, {"hardware", hardware}};
+            {"mode", bitrate_mode}, {"codec", codec_name}, {"hardware", hardware}, {"hdr10", hdr_10bit}};
         char selected[1024] = {};
         if (!obs_android_select_video_codec(req.dump().c_str(), selected, sizeof(selected)))
             return fail("No se pudieron verificar las capacidades MediaCodec de Android");
         auto choice = nlohmann::json::parse(selected, nullptr, false);
+        if ((choice.is_discarded() || !choice.contains("codec")) && hdr_10bit) {
+            blog(LOG_WARNING, "[android-encoder] HDR 10-bit codec unavailable for %s; falling back to 8-bit SDR", mime);
+            hdr_10bit = false;
+            req["hdr10"] = false;
+            std::memset(selected, 0, sizeof(selected));
+            if (obs_android_select_video_codec(req.dump().c_str(), selected, sizeof(selected))) {
+                choice = nlohmann::json::parse(selected, nullptr, false);
+            }
+        }
         if (choice.is_discarded() || !choice.contains("codec"))
             return fail(hardware ? "No hay códec hardware Surface compatible con los ajustes seleccionados"
                                  : "No hay códec software CPU compatible con los ajustes seleccionados");
         codec_name = choice.value("codec", "");
+        hdr10_profile = choice.value("hdr10_profile", 0);
         const int max_br_bps = choice.value("max_bitrate", 0);
         if (max_br_bps >= 500000) max_codec_bitrate_kbps = max_br_bps / 1000;
         const int limit = choice.value("max_instances", 1);
@@ -539,14 +730,22 @@ struct Encoder {
         AMediaFormat_setInt32(format, "bitrate", bitrate_kbps * 1000);
         AMediaFormat_setInt32(format, "frame-rate", int32_t(std::max(1u, fps_num / std::max(1u, fps_den))));
         AMediaFormat_setInt32(format, "color-format", kColorFormatSurface);
-        AMediaFormat_setInt32(format, "color-standard", colorspace == VIDEO_CS_601 ? 4 : 1);
-        AMediaFormat_setInt32(format, "color-range", range == VIDEO_RANGE_FULL ? 1 : 2);
-        AMediaFormat_setInt32(format, "color-transfer", 3);
+        if (hdr_10bit) {
+            AMediaFormat_setInt32(format, "color-standard", 6); // COLOR_STANDARD_BT2020
+            AMediaFormat_setInt32(format, "color-range", range == VIDEO_RANGE_FULL ? 1 : 2);
+            AMediaFormat_setInt32(format, "color-transfer", colorspace == VIDEO_CS_2100_HLG ? 7 : 6); // HLG=7, ST2084 PQ=6
+        } else {
+            AMediaFormat_setInt32(format, "color-standard", colorspace == VIDEO_CS_601 ? 4 : 1);
+            AMediaFormat_setInt32(format, "color-range", range == VIDEO_RANGE_FULL ? 1 : 2);
+            AMediaFormat_setInt32(format, "color-transfer", 3);
+        }
         AMediaFormat_setInt32(format, "i-frame-interval", keyint_sec);
         AMediaFormat_setInt32(format, "bitrate-mode", bitrate_mode);
         if (!hevc && !av1) {
             const int32_t avc_prof = (profile == 2 || profile == 8 || profile == 1) ? profile : 1;
             AMediaFormat_setInt32(format, "profile", avc_prof);
+        } else if (hdr_10bit && hdr10_profile > 0) {
+            AMediaFormat_setInt32(format, "profile", hdr10_profile);
         } else if (hevc && profile == 1) {
             AMediaFormat_setInt32(format, "profile", 1);
         }
@@ -601,27 +800,55 @@ struct Encoder {
 
         EGLConfig cfg = nullptr;
         EGLint count = 0;
-        const EGLint rec_attrs[] = {
-            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
-            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-            EGL_RECORDABLE_ANDROID, 1,
-            EGL_NONE
-        };
-        if (!eglChooseConfig(dpy, rec_attrs, &cfg, 1, &count) || count < 1) {
-            const EGLint fallback_attrs[] = {
+        if (hdr_10bit) {
+            const EGLint hdr10_attrs[] = {
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+                EGL_RED_SIZE, 10, EGL_GREEN_SIZE, 10, EGL_BLUE_SIZE, 10, EGL_ALPHA_SIZE, 2,
+                EGL_RECORDABLE_ANDROID, 1,
+                EGL_NONE
+            };
+            eglChooseConfig(dpy, hdr10_attrs, &cfg, 1, &count);
+        }
+        if (count < 1) {
+            const EGLint rec_attrs[] = {
                 EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
                 EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_RECORDABLE_ANDROID, 1,
                 EGL_NONE
             };
-            if (!eglChooseConfig(dpy, fallback_attrs, &cfg, 1, &count) || count < 1) {
-                reset_codec();
-                return fail("eglChooseConfig failed for MediaCodec Surface");
+            if (!eglChooseConfig(dpy, rec_attrs, &cfg, 1, &count) || count < 1) {
+                const EGLint fallback_attrs[] = {
+                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+                    EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                    EGL_NONE
+                };
+                if (!eglChooseConfig(dpy, fallback_attrs, &cfg, 1, &count) || count < 1) {
+                    reset_codec();
+                    return fail("eglChooseConfig failed for MediaCodec Surface");
+                }
             }
         }
 
-        egl_surface = eglCreateWindowSurface(dpy, cfg, input_window, nullptr);
+        EGLint win_attrs[3] = {EGL_NONE, EGL_NONE, EGL_NONE};
+        if (hdr_10bit) {
+            const bool want_hlg = (colorspace == VIDEO_CS_2100_HLG);
+            if (want_hlg && egl_has_extension(dpy, "EGL_EXT_gl_colorspace_bt2020_hlg")) {
+                win_attrs[0] = EGL_GL_COLORSPACE_KHR;
+                win_attrs[1] = EGL_GL_COLORSPACE_BT2020_HLG_EXT;
+                win_attrs[2] = EGL_NONE;
+            } else if (!want_hlg && egl_has_extension(dpy, "EGL_EXT_gl_colorspace_bt2020_pq")) {
+                win_attrs[0] = EGL_GL_COLORSPACE_KHR;
+                win_attrs[1] = EGL_GL_COLORSPACE_BT2020_PQ_EXT;
+                win_attrs[2] = EGL_NONE;
+            }
+        }
+        egl_surface = eglCreateWindowSurface(dpy, cfg, input_window, win_attrs[0] != EGL_NONE ? win_attrs : nullptr);
+        if (egl_surface == EGL_NO_SURFACE && win_attrs[0] != EGL_NONE) {
+            egl_surface = eglCreateWindowSurface(dpy, cfg, input_window, nullptr);
+        }
         if (egl_surface == EGL_NO_SURFACE) {
             reset_codec();
             return fail("eglCreateWindowSurface failed for MediaCodec Surface");
@@ -638,9 +865,9 @@ struct Encoder {
         surface_mode = true;
         counted_surface = true;
         ++active_surface_codecs;
-        blog(LOG_INFO, "MediaCodec ZERO-COPY GPU Surface active: %s %ux%u@%ufps bitrate=%dkbps mode=%d (%s)",
-             mime_type(), width, height, fps_num / std::max(1u, fps_den), bitrate_kbps, bitrate_mode,
-             codec_name.empty() ? (hevc ? "default-hevc" : "default-avc") : codec_name.c_str());
+        blog(LOG_INFO, "MediaCodec ZERO-COPY GPU Surface active: %s %ux%u@%ufps bitrate=%dkbps mode=%d hdr10=%d (%s)",
+             mime_type(), width, height, fps_num / std::max(1u, fps_den), bitrate_kbps, bitrate_mode, hdr_10bit ? 1 : 0,
+             codec_name.empty() ? (av1 ? "default-av1" : hevc ? "default-hevc" : "default-avc") : codec_name.c_str());
         return true;
     }
 
@@ -676,24 +903,30 @@ struct Encoder {
             AMediaFormat_setInt32(format, "max-input-size", 4096);
         } else {
             resolve_video_params();
-            if (color_format != 19 && color_format != 21) {
+            if (hdr_10bit && p010_input) {
+                color_format = kColorFormatYUVP010;
+            }
+            if (color_format != 19 && color_format != 21 && color_format != kColorFormatYUVP010) {
                 AMediaFormat_delete(format);
                 reset_codec();
-                return fail("Initial encoder requires planar I420 or semiplanar NV12 byte buffers");
+                return fail("Initial encoder requires planar I420, semiplanar NV12, or P010 byte buffers");
             }
             planar = color_format == 19;
+            p010_input = color_format == kColorFormatYUVP010;
             AMediaFormat_setInt32(format, "width", width);
             AMediaFormat_setInt32(format, "height", height);
             AMediaFormat_setInt32(format, "frame-rate", fps_num / std::max(1u, fps_den));
             AMediaFormat_setInt32(format, "color-format", color_format);
-            AMediaFormat_setInt32(format, "color-standard", 1);
-            AMediaFormat_setInt32(format, "color-range", 2);
-            AMediaFormat_setInt32(format, "color-transfer", 3);
+            AMediaFormat_setInt32(format, "color-standard", hdr_10bit ? 6 : 1);
+            AMediaFormat_setInt32(format, "color-range", range == VIDEO_RANGE_FULL ? 1 : 2);
+            AMediaFormat_setInt32(format, "color-transfer", hdr_10bit ? (colorspace == VIDEO_CS_2100_HLG ? 7 : 6) : 3);
             AMediaFormat_setInt32(format, "i-frame-interval", keyint_sec);
             AMediaFormat_setInt32(format, "bitrate-mode", bitrate_mode);
             if (!hevc && !av1) {
                 const int32_t avc_prof = (profile == 2 || profile == 8 || profile == 1) ? profile : 1;
                 AMediaFormat_setInt32(format, "profile", avc_prof);
+            } else if (hdr_10bit) {
+                AMediaFormat_setInt32(format, "profile", hdr10_profile > 0 ? hdr10_profile : 2);
             }
             // AMediaCodec does not expose separate DTS; force max-bframes=0 so PTS==DTS stays monotonic.
         AMediaFormat_setInt32(format, "max-bframes", 0);
@@ -827,6 +1060,7 @@ struct Encoder {
         (void)bf;
         max_bframes = 0;
         low_latency = obs_data_get_bool(settings, "low_latency");
+        user_hdr_10bit = obs_data_get_bool(settings, "hdr_10bit");
         allow_thermal_bitrate.store(obs_data_get_bool(settings, "android_thermal_bitrate"), std::memory_order_release);
         int64_t aprof = obs_data_get_int(settings, "aac_profile");
         if (aprof == 2 || aprof == 5) aac_profile = int32_t(aprof);
@@ -883,6 +1117,14 @@ void destroy(void *data) { delete static_cast<Encoder *>(data); }
 
 void video_info(void *data, video_scale_info *info) {
     auto &encoder = *static_cast<Encoder *>(data);
+    if ((encoder.hevc || encoder.av1) &&
+        (info->format == VIDEO_FORMAT_P010 || info->colorspace == VIDEO_CS_2100_PQ ||
+         info->colorspace == VIDEO_CS_2100_HLG || encoder.user_hdr_10bit)) {
+        info->format = VIDEO_FORMAT_P010;
+        if (info->colorspace != VIDEO_CS_2100_PQ && info->colorspace != VIDEO_CS_2100_HLG)
+            info->colorspace = VIDEO_CS_2100_PQ;
+        return;
+    }
     info->format = encoder.planar ? VIDEO_FORMAT_I420 : VIDEO_FORMAT_NV12;
     info->colorspace = VIDEO_CS_709; info->range = VIDEO_RANGE_PARTIAL;
 }
@@ -940,14 +1182,22 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &color_att);
 
     if (is_rgba_fast_path) {
-        tls_encoder_egl.use_rgba();
+        if (encoder.hdr_10bit) {
+            tls_encoder_egl.use_rgba_hdr(encoder.colorspace, obs_get_video_sdr_white_level());
+        } else {
+            tls_encoder_egl.use_rgba();
+        }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindTexture(GL_TEXTURE_2D, 0);
         rgba_surface_frames.fetch_add(1, std::memory_order_relaxed);
     } else {
-        tls_encoder_egl.use_nv12(encoder.colorspace, encoder.range);
+        if (encoder.p010_input || encoder.video_fmt == VIDEO_FORMAT_P010) {
+            tls_encoder_egl.use_p010(encoder.colorspace, encoder.range);
+        } else {
+            tls_encoder_egl.use_nv12(encoder.colorspace, encoder.range);
+        }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex0);
         glActiveTexture(GL_TEXTURE1);
@@ -1006,18 +1256,19 @@ bool encode(void *data, encoder_frame *frame, encoder_packet *packet, bool *rece
         if (!buffer || capacity < bytes) return encoder.fail("MediaCodec input buffer smaller than OBS audio frame");
         std::memcpy(buffer, frame->data[0], bytes);
     } else {
-        uint32_t dst_stride = encoder.stride >= encoder.width ? encoder.stride : encoder.width;
+        const uint32_t bpp = encoder.p010_input ? 2u : 1u;
+        uint32_t dst_stride = encoder.stride >= encoder.width * bpp ? encoder.stride : encoder.width * bpp;
         uint32_t dst_slice = encoder.slice_height >= encoder.height ? encoder.slice_height : encoder.height;
         bytes = size_t(dst_stride) * dst_slice + size_t(dst_stride) * (encoder.height / 2);
         if (!buffer || capacity < bytes) {
-            dst_stride = encoder.width;
+            dst_stride = encoder.width * bpp;
             dst_slice = encoder.height;
-            bytes = size_t(encoder.width) * encoder.height * 3 / 2;
+            bytes = size_t(encoder.width) * bpp * encoder.height * 3 / 2;
         }
         if (!buffer || capacity < bytes) return encoder.fail("MediaCodec input buffer smaller than OBS frame");
-        if (!frame->data[0] || frame->linesize[0] < encoder.width) return encoder.fail("Invalid OBS Y plane");
+        if (!frame->data[0] || frame->linesize[0] < encoder.width * bpp) return encoder.fail("Invalid OBS Y plane");
         for (uint32_t row = 0; row < encoder.height; ++row) {
-            std::memcpy(buffer + size_t(row) * dst_stride, frame->data[0] + size_t(row) * frame->linesize[0], encoder.width);
+            std::memcpy(buffer + size_t(row) * dst_stride, frame->data[0] + size_t(row) * frame->linesize[0], size_t(encoder.width) * bpp);
         }
         size_t uv_offset = size_t(dst_stride) * dst_slice;
         if (encoder.planar) {
@@ -1031,9 +1282,9 @@ bool encode(void *data, encoder_frame *frame, encoder_packet *packet, bool *rece
                 }
             }
         } else {
-            if (!frame->data[1] || frame->linesize[1] < encoder.width) return encoder.fail("Invalid OBS UV plane");
+            if (!frame->data[1] || frame->linesize[1] < encoder.width * bpp) return encoder.fail("Invalid OBS UV plane");
             for (uint32_t row = 0; row < encoder.height / 2; ++row) {
-                std::memcpy(buffer + uv_offset + size_t(row) * dst_stride, frame->data[1] + size_t(row) * frame->linesize[1], encoder.width);
+                std::memcpy(buffer + uv_offset + size_t(row) * dst_stride, frame->data[1] + size_t(row) * frame->linesize[1], size_t(encoder.width) * bpp);
             }
         }
     }
@@ -1054,6 +1305,7 @@ void video_defaults(obs_data_t *settings) {
     obs_data_set_default_int(settings, "profile", 8);
     obs_data_set_default_int(settings, "max_bframes", 0);
     obs_data_set_default_bool(settings, "low_latency", true);
+    obs_data_set_default_bool(settings, "hdr_10bit", false);
     obs_data_set_default_bool(settings, "android_thermal_bitrate", false);
     obs_data_set_default_int(settings, "color_format", 21);
     obs_data_set_default_bool(settings, "hardware", true);
@@ -1086,6 +1338,7 @@ obs_properties_t *video_properties(void *) {
     obs_property_t *bf = obs_properties_add_int(props, "max_bframes", "Máximo de B-frames (0 = requerido por MediaCodec DTS)", 0, 0, 1);
     obs_property_set_enabled(bf, false);
     obs_properties_add_bool(props, "low_latency", "Modo baja latencia en tiempo real (MediaCodec)");
+    obs_properties_add_bool(props, "hdr_10bit", "HDR 10-bit Main10 (BT.2020 PQ / P010 · HEVC/AV1)");
     obs_properties_add_bool(props, "android_thermal_bitrate", "Permitir reducir el bitrate por temperatura");
     return props;
 }

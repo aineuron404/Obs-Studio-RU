@@ -2,7 +2,6 @@
 package org.obsandroid.port;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -21,19 +20,13 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.ImageSpan;
 import android.text.style.StyleSpan;
 import android.util.LruCache;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Pure native Android Canvas renderer for OBS Live Chat source.
@@ -70,9 +63,18 @@ final class NativeChatRenderer {
         final List<Segment> segments;
         final long arrivedAtMs;
         final boolean isSystemStatus;
+        final String platform;
+        final String channel;
+        final String channelKey;
 
         ChatMessage(String id, String author, int authorColor, String badge,
                     String avatarUrl, List<Segment> segments, long arrivedAtMs, boolean isSystemStatus) {
+            this(id, author, authorColor, badge, avatarUrl, segments, arrivedAtMs, isSystemStatus, "", "", "");
+        }
+
+        ChatMessage(String id, String author, int authorColor, String badge,
+                    String avatarUrl, List<Segment> segments, long arrivedAtMs, boolean isSystemStatus,
+                    String platform, String channel, String channelKey) {
             this.id = id;
             this.author = author != null ? author : "";
             this.authorColor = authorColor;
@@ -81,6 +83,9 @@ final class NativeChatRenderer {
             this.segments = segments != null ? segments : new ArrayList<>();
             this.arrivedAtMs = arrivedAtMs;
             this.isSystemStatus = isSystemStatus;
+            this.platform = platform;
+            this.channel = channel;
+            this.channelKey = channelKey;
         }
     }
 
@@ -91,72 +96,52 @@ final class NativeChatRenderer {
         int accentColor = Color.rgb(56, 189, 248);
         int width = 460;
         int height = 720;
+        int renderScale = 2;
+        boolean showPlatform;
+        boolean showChannel;
     }
 
-    // Shared LRU bitmap cache for avatars & emotes across all chat instances
-    private static final LruCache<String, Bitmap> sImageCache = new LruCache<String, Bitmap>(160) {
-        @Override
-        protected int sizeOf(String key, Bitmap value) {
-            return 1;
+    /** Keep OBS source coordinates unchanged while rasterizing at higher density. */
+    static int[] frameSize(Config cfg) {
+        int width = Math.max(120, Math.min(1920, cfg.width));
+        int height = Math.max(120, Math.min(1920, cfg.height));
+        double scale = Math.min(Math.max(1, Math.min(3, cfg.renderScale)),
+            Math.min(4096.0 / Math.max(width, height), Math.sqrt(8294400.0 / ((double) width * height))));
+        return new int[] { (int) (width * scale), (int) (height * scale) };
+    }
+
+    int renderedEmotes, animatedEmotes;
+    private long renderTimeMs;
+    private float rasterScale = 1;
+
+    private final class EmoteDrawable extends Drawable {
+        final NativeChatImages.Image image;
+        EmoteDrawable(NativeChatImages.Image image) { this.image = image; }
+        @Override public void draw(Canvas canvas) {
+            image.draw(canvas, getBounds(), renderTimeMs);
+            renderedEmotes++;
+            if (image.animated()) animatedEmotes++;
         }
-    };
-    private static final Set<String> sInFlight = ConcurrentHashMap.newKeySet();
-    private static final ExecutorService sImageLoader = Executors.newFixedThreadPool(3, r -> {
-        Thread t = new Thread(r, "OBS-ChatImg");
-        t.setDaemon(true);
-        return t;
-    });
-
-    static void trimCache(boolean critical) {
-        if (critical) {
-            sImageCache.evictAll();
-        } else {
-            sImageCache.trimToSize(48);
-        }
+        @Override public void setAlpha(int alpha) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
-    static Bitmap getImageOrFetch(String url, boolean circular, Runnable onReady) {
-        if (url == null || url.isEmpty()) return null;
-        String key = (circular ? "c:" : "e:") + url;
-        Bitmap cached = sImageCache.get(key);
-        if (cached != null && !cached.isRecycled()) return cached;
-        if (!sInFlight.add(key)) return null;
-        sImageLoader.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                URL u = new URL(url);
-                conn = (HttpURLConnection) u.openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(6000);
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 OBS-Android");
-                if (conn.getResponseCode() == 200) {
-                    try (InputStream is = conn.getInputStream()) {
-                        Bitmap raw = BitmapFactory.decodeStream(is);
-                        if (raw != null && raw.getWidth() > 0 && raw.getHeight() > 0) {
-                            Bitmap processed = circular ? makeCircularAvatar(raw, 128) : downscaleIfNeeded(raw, 128);
-                            if (processed != raw) raw.recycle();
-                            sImageCache.put(key, processed);
-                            if (onReady != null) onReady.run();
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
-                sInFlight.remove(key);
-            }
-        });
-        return null;
+    static void trimCache(boolean critical) { NativeChatImages.trim(critical); }
+
+    static Bitmap getImageOrFetch(String url, boolean circular, Runnable ready) {
+        NativeChatImages.Image image = NativeChatImages.get(url, circular, ready);
+        return image != null ? image.bitmap : null;
     }
 
-    private static Bitmap downscaleIfNeeded(Bitmap src, int maxDim) {
+    static Bitmap downscaleIfNeeded(Bitmap src, int maxDim) {
         int w = src.getWidth(), h = src.getHeight();
         if (w <= maxDim && h <= maxDim) return src;
         float scale = Math.min((float) maxDim / w, (float) maxDim / h);
         return Bitmap.createScaledBitmap(src, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
     }
 
-    private static Bitmap makeCircularAvatar(Bitmap src, int size) {
+    static Bitmap makeCircularAvatar(Bitmap src, int size) {
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -176,6 +161,17 @@ final class NativeChatRenderer {
     private static final class CenteredEmoteSpan extends ImageSpan {
         CenteredEmoteSpan(Drawable d) {
             super(d, ALIGN_BOTTOM);
+        }
+
+        @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm != null) {
+                Paint.FontMetricsInt original = paint.getFontMetricsInt();
+                int center = (original.ascent + original.descent) / 2;
+                fm.ascent = Math.min(original.ascent, center - getDrawable().getBounds().height() / 2);
+                fm.descent = Math.max(original.descent, fm.ascent + getDrawable().getBounds().height());
+                fm.top = fm.ascent; fm.bottom = fm.descent;
+            }
+            return getDrawable().getBounds().width();
         }
 
         @Override
@@ -212,22 +208,75 @@ final class NativeChatRenderer {
     private final Paint mStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBadgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mAvatarPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final TextPaint mTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint mAuthorPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint mBadgeTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint mTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+    private final TextPaint mAuthorPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+    private final TextPaint mBadgeTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
     private final RectF mRect = new RectF();
     private final Path mPath = new Path();
+    private boolean showPlatform, showChannel;
+    private static final LruCache<String, Bitmap> PLATFORM_ICONS = new LruCache<>(24);
+
+    private String displayAuthor(ChatMessage message) {
+        return message.author + (showChannel && !message.channel.isEmpty() ? " · " + message.channel : "");
+    }
+
+    private boolean hasPlatform(ChatMessage message) { return showPlatform && !message.platform.isEmpty(); }
+
+    private static synchronized Bitmap platformIcon(String platform, int size) {
+        String key = platform + ":" + size;
+        Bitmap bitmap = PLATFORM_ICONS.get(key);
+        if (bitmap != null) return bitmap;
+        bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor("youtube".equals(platform) ? 0xFFFF0033 : "twitch".equals(platform) ? 0xFF9146FF
+            : "kick".equals(platform) ? 0xFF53FC18 : 0xFF64748B);
+        canvas.drawRoundRect(0, 0, size, size, size * 0.2f, size * 0.2f, paint);
+        paint.setColor("kick".equals(platform) ? Color.BLACK : Color.WHITE);
+        if ("youtube".equals(platform)) {
+            Path triangle = new Path(); triangle.moveTo(size * 0.38f, size * 0.26f);
+            triangle.lineTo(size * 0.74f, size * 0.50f); triangle.lineTo(size * 0.38f, size * 0.74f); triangle.close();
+            canvas.drawPath(triangle, paint);
+        } else if ("twitch".equals(platform)) {
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(Math.max(1, size * 0.09f));
+            canvas.drawRect(size * 0.24f, size * 0.18f, size * 0.77f, size * 0.67f, paint);
+            canvas.drawLine(size * 0.38f, size * 0.67f, size * 0.3f, size * 0.82f, paint);
+            canvas.drawLine(size * 0.44f, size * 0.31f, size * 0.44f, size * 0.51f, paint);
+            canvas.drawLine(size * 0.61f, size * 0.31f, size * 0.61f, size * 0.51f, paint);
+        } else {
+            paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            paint.setTextSize(size * 0.77f); paint.setTextAlign(Paint.Align.CENTER);
+            Paint.FontMetrics metrics = paint.getFontMetrics();
+            canvas.drawText("kick".equals(platform) ? "K" : "C", size * 0.5f,
+                size * 0.5f - (metrics.ascent + metrics.descent) * 0.5f, paint);
+        }
+        PLATFORM_ICONS.put(key, bitmap);
+        return bitmap;
+    }
+
+    private float drawPlatform(Canvas canvas, ChatMessage message, float x, float y, float size) {
+        if (!hasPlatform(message)) return 0;
+        canvas.drawBitmap(platformIcon(message.platform, Math.max(12, Math.round(size * rasterScale))),
+            null, new RectF(x, y, x + size, y + size), mAvatarPaint);
+        return size + 5;
+    }
 
     /**
      * Renders the chat list into target bitmap.
      * @return true if any message is still in its entrance animation (caller should schedule another frame).
      */
     boolean render(Bitmap target, List<ChatMessage> messages, Config cfg, long nowMs, Runnable onImageReady) {
+        showPlatform = cfg.showPlatform;
+        showChannel = cfg.showChannel;
+        renderedEmotes = animatedEmotes = 0;
+        renderTimeMs = nowMs;
         Canvas canvas = new Canvas(target);
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
 
-        final int W = target.getWidth();
-        final int H = target.getHeight();
+        final int W = cfg.width;
+        final int H = cfg.height;
+        rasterScale = Math.max((float) target.getWidth() / W, (float) target.getHeight() / H);
+        canvas.scale((float) target.getWidth() / W, (float) target.getHeight() / H);
         if (W <= 0 || H <= 0) return false;
 
         final int style = Math.max(0, Math.min(9, cfg.style));
@@ -300,7 +349,7 @@ final class NativeChatRenderer {
             if (cursorY < outerPad) break;
         }
 
-        return animating;
+        return animating || animatedEmotes > 0;
     }
 
     private float drawStatusPill(Canvas canvas, ChatMessage msg, int W, float bottomY,
@@ -420,6 +469,15 @@ final class NativeChatRenderer {
 
         if (!m.stackedHeader) {
             // Inline badge + author + message
+            if (hasPlatform(msg)) {
+                BitmapDrawable icon = new BitmapDrawable(android.content.res.Resources.getSystem(),
+                    platformIcon(msg.platform, Math.max(12, Math.round(fontPx * rasterScale))));
+                icon.setFilterBitmap(true);
+                icon.setBounds(0, 0, Math.round(fontPx), Math.round(fontPx));
+                ssb.append("\uFFFC");
+                ssb.setSpan(new CenteredEmoteSpan(icon), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.append(" ");
+            }
             if (!msg.badge.isEmpty()) {
                 int bStart = ssb.length();
                 ssb.append("[").append(msg.badge).append("] ");
@@ -428,7 +486,7 @@ final class NativeChatRenderer {
             }
             if (!msg.author.isEmpty()) {
                 int aStart = ssb.length();
-                ssb.append(msg.author).append(": ");
+                ssb.append(displayAuthor(msg)).append(": ");
                 ssb.setSpan(new StyleSpan(Typeface.BOLD), aStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 ssb.setSpan(new ForegroundColorSpan(authorColor), aStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
@@ -436,11 +494,11 @@ final class NativeChatRenderer {
 
         for (Segment seg : msg.segments) {
             if (seg.emoteUrl != null && !seg.emoteUrl.isEmpty()) {
-                Bitmap eb = getImageOrFetch(seg.emoteUrl, false, onImageReady);
-                if (eb != null && !eb.isRecycled()) {
-                    float ratio = (float) eb.getWidth() / Math.max(1, eb.getHeight());
+                NativeChatImages.Image image = NativeChatImages.get(seg.emoteUrl, false, onImageReady);
+                if (image != null) {
+                    float ratio = (float) image.width / Math.max(1, image.height);
                     int ew = Math.max(12, Math.min(emoteSize * 3, Math.round(emoteSize * ratio)));
-                    BitmapDrawable bd = new BitmapDrawable(android.content.res.Resources.getSystem(), eb);
+                    Drawable bd = new EmoteDrawable(image);
                     bd.setBounds(0, 0, ew, emoteSize);
                     int sStart = ssb.length();
                     ssb.append("\uFFFC");
@@ -643,9 +701,9 @@ final class NativeChatRenderer {
 
         // 3. Floating name pill (Style 1) OR Stacked header row (Styles 4, 8, 9)
         if (m.floatingPill) {
-            drawFloatingAuthorPill(canvas, msg, bubbleLeft + 10f, topY, m.pillHeight, fontPx, ac, acR, acG, acB);
+            drawFloatingAuthorPill(canvas, msg, bubbleLeft + 10f, topY, m.pillHeight, fontPx, ac, acR, acG, acB, bubbleRight - 4);
         } else if (m.stackedHeader) {
-            drawStackedHeader(canvas, msg, m.textLeft, cardTop + m.padTop, style, fontPx, ac, zeroBg);
+            drawStackedHeader(canvas, msg, m.textLeft, cardTop + m.padTop, style, fontPx, ac, zeroBg, m.cardRight - m.padX);
         }
 
         // 4. Message body text + inline emojis (StaticLayout)
@@ -657,7 +715,7 @@ final class NativeChatRenderer {
     }
 
     private void drawFloatingAuthorPill(Canvas canvas, ChatMessage msg, float leftX, float topY,
-                                        float pillH, float fontPx, int ac, int acR, int acG, int acB) {
+                                        float pillH, float fontPx, int ac, int acR, int acG, int acB, float rightX) {
         float nameSize = Math.max(11f, fontPx * 0.72f);
         mAuthorPaint.reset();
         mAuthorPaint.setAntiAlias(true);
@@ -665,10 +723,12 @@ final class NativeChatRenderer {
         mAuthorPaint.setTextSize(nameSize);
         mAuthorPaint.setColor(Color.rgb(9, 13, 22));
 
-        String label = (!msg.badge.isEmpty() ? (msg.badge + " · ") : "") + msg.author;
-        float tw = mAuthorPaint.measureText(label);
+        float iconWidth = hasPlatform(msg) ? nameSize + 5 : 0;
         float padX = Math.max(8f, fontPx * 0.50f);
-        float pillW = tw + padX * 2f;
+        String label = TextUtils.ellipsize((!msg.badge.isEmpty() ? (msg.badge + " · ") : "") + displayAuthor(msg),
+            mAuthorPaint, Math.max(1, rightX - leftX - padX * 2 - iconWidth), TextUtils.TruncateAt.END).toString();
+        float tw = mAuthorPaint.measureText(label);
+        float pillW = tw + padX * 2f + iconWidth;
 
         mPaint.reset();
         mPaint.setAntiAlias(true);
@@ -681,13 +741,15 @@ final class NativeChatRenderer {
 
         Paint.FontMetrics fm = mAuthorPaint.getFontMetrics();
         float cy = topY + pillH * 0.5f - (fm.ascent + fm.descent) * 0.5f;
-        canvas.drawText(label, leftX + padX, cy, mAuthorPaint);
+        drawPlatform(canvas, msg, leftX + padX, topY + (pillH - nameSize) * 0.5f, nameSize);
+        canvas.drawText(label, leftX + padX + iconWidth, cy, mAuthorPaint);
     }
 
     private void drawStackedHeader(Canvas canvas, ChatMessage msg, float x, float topY,
-                                   int style, float fontPx, int ac, boolean zeroBg) {
+                                   int style, float fontPx, int ac, boolean zeroBg, float rightX) {
         float curX = x;
         float rowH = Math.max(16f, fontPx * 0.90f);
+        curX += drawPlatform(canvas, msg, curX, topY, rowH);
         if (!msg.badge.isEmpty()) {
             float bSize = Math.max(10f, fontPx * 0.55f);
             mBadgeTextPaint.reset();
@@ -718,7 +780,8 @@ final class NativeChatRenderer {
         if (zeroBg) {
             mAuthorPaint.setShadowLayer(3f, 0f, 1.5f, Color.BLACK);
         }
-        String name = (style == 4 || style == 8) ? msg.author.toUpperCase() : msg.author;
+        String name = (style == 4 || style == 8) ? displayAuthor(msg).toUpperCase() : displayAuthor(msg);
+        name = TextUtils.ellipsize(name, mAuthorPaint, Math.max(1, rightX - curX), TextUtils.TruncateAt.END).toString();
         Paint.FontMetrics fm = mAuthorPaint.getFontMetrics();
         canvas.drawText(name, curX, topY + rowH * 0.5f - (fm.ascent + fm.descent) * 0.5f, mAuthorPaint);
     }
@@ -727,7 +790,8 @@ final class NativeChatRenderer {
         mAuthorPaint.reset();
         mAuthorPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         mAuthorPaint.setTextSize(Math.max(11f, fontPx * 0.78f));
-        float w = mAuthorPaint.measureText(msg.author);
+        float w = mAuthorPaint.measureText(displayAuthor(msg));
+        if (hasPlatform(msg)) w += Math.max(16f, fontPx * 0.9f) + 5;
         if (!msg.badge.isEmpty()) w += fontPx * 2.4f;
         return w + 8f;
     }

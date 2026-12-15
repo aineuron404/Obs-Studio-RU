@@ -53,9 +53,6 @@
             android:process=":switch"
             android:noHistory="true"
             android:theme="@style/Theme.ObsStudio" />
-        <activity android:name=".ScreenCapturePermissionActivity"
-            android:exported="false" android:screenOrientation="portrait"
-            android:theme="@style/Theme.ObsStudio" />
         <activity android:name=".PictureInPictureActivity" android:exported="false"
             android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:taskAffinity="${applicationId}.monitor" android:excludeFromRecents="true"

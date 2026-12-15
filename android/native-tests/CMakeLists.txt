@@ -6,6 +6,12 @@ target_link_options(obs-android-core-test PRIVATE -Wl,--no-undefined -Wl,-z,max-
 if(OBS_ANDROID_GRAPHICS)
   add_executable(obs-android-graphics-test graphics-test.c)
   target_link_libraries(obs-android-graphics-test PRIVATE OBS::libobs m)
+  add_executable(obs-android-frame-style-test
+    frame-style-test.cpp
+    ../app/src/main/cpp/android-frame-style-filter.cpp)
+  target_compile_features(obs-android-frame-style-test PRIVATE cxx_std_17)
+  target_link_libraries(obs-android-frame-style-test PRIVATE OBS::libobs)
+  target_link_options(obs-android-frame-style-test PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
 endif()
 if(OBS_ANDROID_OUTPUTS)
   add_executable(obs-android-media-probe media-probe.c)

@@ -27,9 +27,9 @@ constexpr size_t maxQueue = 128 * 1024 * 1024;
 struct Packet {
     std::vector<uint8_t> bytes;
     int64_t pts{}, dts{};
-    int den{}, track{};
+    int num{1}, den{}, track{};
     bool video{}, key{};
-    int64_t usec() const { return av_rescale_q(dts, {1, den}, AV_TIME_BASE_Q); }
+    int64_t usec() const { return av_rescale_q(dts, {num > 0 ? num : 1, den}, AV_TIME_BASE_Q); }
 };
 using PacketRef = std::shared_ptr<Packet>;
 
@@ -62,7 +62,8 @@ struct MuxFile {
             target->codecpar->width = int(obs_encoder_get_width(encoder)); target->codecpar->height = int(obs_encoder_get_height(encoder));
             video_t *output = obs_encoder_video(encoder);
             auto *info = video_output_get_info(output);
-            target->time_base = {1, int(info->fps_num)}; target->avg_frame_rate = {int(info->fps_num), int(info->fps_den)};
+            target->time_base = {int(std::max<uint32_t>(1, info->fps_den)), int(std::max<uint32_t>(1, info->fps_num))};
+            target->avg_frame_rate = {int(info->fps_num), int(info->fps_den)};
         } else {
             target->codecpar->sample_rate = int(obs_encoder_get_sample_rate(encoder));
             auto *info = audio_output_get_info(obs_encoder_audio(encoder));
@@ -107,8 +108,9 @@ struct MuxFile {
         memcpy(data->data, packet.bytes.data(), packet.bytes.size()); data->stream_index = index;
         auto timebase = format->streams[index]->time_base;
         const int64_t originTicks = av_rescale_q(origin, AV_TIME_BASE_Q, timebase);
-        data->pts = av_rescale_q(packet.pts, {1, packet.den}, timebase) - originTicks;
-        data->dts = av_rescale_q(packet.dts, {1, packet.den}, timebase) - originTicks;
+        const AVRational srcTb{packet.num > 0 ? packet.num : 1, packet.den};
+        data->pts = av_rescale_q(packet.pts, srcTb, timebase) - originTicks;
+        data->dts = av_rescale_q(packet.dts, srcTb, timebase) - originTicks;
         if (packet.key) data->flags |= AV_PKT_FLAG_KEY;
         int result = av_interleaved_write_frame(format, data); av_packet_free(&data); return result >= 0;
     }
@@ -234,7 +236,9 @@ void android_ffmpeg_outputs_register() {
         if (!packet) { std::lock_guard<std::mutex> lock(self->mutex); self->failed = self->stopping = true; self->ready.notify_one(); return; }
         if (!packet->data || !packet->size || packet->timebase_den <= 0) return;
         auto copy = std::make_shared<Packet>(); copy->bytes.assign(packet->data, packet->data + packet->size);
-        copy->pts = packet->pts; copy->dts = packet->dts; copy->den = packet->timebase_den; copy->track = int(packet->track_idx);
+        copy->pts = packet->pts; copy->dts = packet->dts;
+        copy->num = packet->timebase_num > 0 ? int(packet->timebase_num) : 1;
+        copy->den = int(packet->timebase_den); copy->track = int(packet->track_idx);
         copy->video = packet->type == OBS_ENCODER_VIDEO; copy->key = packet->keyframe;
         { std::lock_guard<std::mutex> lock(self->mutex); if (!self->accepting) return;
           self->buffered += copy->bytes.size(); self->packets.push_back(copy);

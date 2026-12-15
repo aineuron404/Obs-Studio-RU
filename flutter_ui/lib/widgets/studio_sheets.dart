@@ -187,7 +187,10 @@ Future<void> showMultistreamGoLiveSheet({
                                   : {
                                       'action': 'start_stream',
                                       'platform': cfg.platform,
-                                      'server': cfg.server,
+                                      'server': normalizeStreamServer(
+                                        cfg.server,
+                                        platformId: cfg.platform,
+                                      ),
                                       'key': cfg.key,
                                     },
                             );
@@ -332,7 +335,10 @@ Future<void> showMultistreamGoLiveSheet({
                                     final r = await bridge.executeAction({
                                       'action': 'start_stream',
                                       'platform': cfg.platform,
-                                      'server': cfg.server,
+                                      'server': normalizeStreamServer(
+                                        cfg.server,
+                                        platformId: cfg.platform,
+                                      ),
                                       'key': cfg.key,
                                     });
                                     if (r.ok) {
@@ -544,7 +550,8 @@ Future<void> _showEditMainStreamDialog({
   required ObsDirectSettings cfg,
 }) async {
   String plat = cfg.platform;
-  final srvCtrl = TextEditingController(text: cfg.server);
+  final initialSrv = normalizeStreamServer(cfg.server, platformId: plat);
+  final srvCtrl = TextEditingController(text: initialSrv);
   final keyCtrl = TextEditingController(text: cfg.key);
   bool obscure = true;
 
@@ -573,7 +580,12 @@ Future<void> _showEditMainStreamDialog({
                     selected: plat == p.id,
                     onSelected: (_) => setD(() {
                       plat = p.id;
-                      srvCtrl.text = p.defaultServer;
+                      srvCtrl.value = TextEditingValue(
+                        text: p.defaultServer,
+                        selection: TextSelection.collapsed(
+                          offset: p.defaultServer.length,
+                        ),
+                      );
                     }),
                   ),
               ],
@@ -581,8 +593,9 @@ Future<void> _showEditMainStreamDialog({
             const SizedBox(height: 10),
             TextField(
               controller: srvCtrl,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Servidor RTMP / RTMPS / SRT',
+                hintText: presetForId(plat).serverHint,
               ),
             ),
             const SizedBox(height: 8),
@@ -612,7 +625,10 @@ Future<void> _showEditMainStreamDialog({
           FilledButton(
             onPressed: () async {
               cfg.platform = plat;
-              cfg.server = srvCtrl.text.trim();
+              cfg.server = normalizeStreamServer(
+                srvCtrl.text,
+                platformId: plat,
+              );
               cfg.key = keyCtrl.text.trim();
               await bridge.saveSettings(cfg);
               if (ctx.mounted) Navigator.pop(ctx);
@@ -632,9 +648,11 @@ Future<void> _showEditTargetDialog({
   required ObsThemePalette palette,
   required ObsMultistreamTarget? existing,
 }) async {
-  final nameCtrl = TextEditingController(text: existing?.name ?? 'YouTube');
+  final nameCtrl = TextEditingController(text: existing?.name ?? 'YouTube Live');
   final srvCtrl = TextEditingController(
-    text: existing?.server ?? 'rtmps://a.rtmp.youtube.com/live2',
+    text: existing != null
+        ? normalizeStreamServer(existing.server)
+        : presetForId('youtube').defaultServer,
   );
   final keyCtrl = TextEditingController(text: existing?.key ?? '');
   double bitrate = (existing?.bitrate ?? 4000).toDouble().clamp(500, 15000);
@@ -665,7 +683,12 @@ Future<void> _showEditTargetDialog({
                     label: Text(p.label, style: const TextStyle(fontSize: 11)),
                     onPressed: () => setD(() {
                       nameCtrl.text = p.label;
-                      srvCtrl.text = p.defaultServer;
+                      srvCtrl.value = TextEditingValue(
+                        text: p.defaultServer,
+                        selection: TextSelection.collapsed(
+                          offset: p.defaultServer.length,
+                        ),
+                      );
                     }),
                   ),
               ],
@@ -749,7 +772,7 @@ Future<void> _showEditTargetDialog({
                 'name': nameCtrl.text.trim().isEmpty
                     ? 'Destino'
                     : nameCtrl.text.trim(),
-                'server': srvCtrl.text.trim(),
+                'server': normalizeStreamServer(srvCtrl.text),
                 'key': keyCtrl.text.trim(),
                 'bitrate': bitrate.round(),
                 'vertical': vertical,
@@ -771,7 +794,9 @@ Future<void> _showEditVerticalDialog({
   required ObsThemePalette palette,
   required ObsVerticalStreamState vert,
 }) async {
-  final srvCtrl = TextEditingController(text: vert.server);
+  final srvCtrl = TextEditingController(
+    text: normalizeStreamServer(vert.server),
+  );
   final keyCtrl = TextEditingController(text: vert.key);
   double bitrate = vert.bitrate.toDouble().clamp(1000, 10000);
   int res = vert.res;
@@ -794,6 +819,26 @@ Future<void> _showEditVerticalDialog({
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (final p in kStreamPlatforms.where((e) => e.id != 'srt'))
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(p.label, style: const TextStyle(fontSize: 11)),
+                    onPressed: () => setD(() {
+                      srvCtrl.value = TextEditingValue(
+                        text: p.defaultServer,
+                        selection: TextSelection.collapsed(
+                          offset: p.defaultServer.length,
+                        ),
+                      );
+                    }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: srvCtrl,
               decoration: const InputDecoration(
@@ -870,7 +915,7 @@ Future<void> _showEditVerticalDialog({
             onPressed: () async {
               final result = await bridge.multistreamAction({
                 'action': 'save_vertical',
-                'server': srvCtrl.text.trim(),
+                'server': normalizeStreamServer(srvCtrl.text),
                 'key': keyCtrl.text.trim(),
                 'bitrate': bitrate.round(),
                 'res': res,

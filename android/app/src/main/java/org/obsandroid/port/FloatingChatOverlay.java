@@ -22,10 +22,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -58,7 +54,7 @@ public final class FloatingChatOverlay {
     private static Context sAppCtx;
     private static LinearLayout sRoot;
     private static LinearLayout sHeader;
-    private static WebView sWebView;
+    private static FirefoxPage sWebView;
     private static WindowManager.LayoutParams sParams;
     private static View sUnlockHandle;
     private static WindowManager.LayoutParams sHandleParams;
@@ -331,27 +327,11 @@ public final class FloatingChatOverlay {
             sRoot.addView(sHeader, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            sWebView = new WebView(sAppCtx);
+            sWebView = new FirefoxPage(sAppCtx);
             sWebView.setBackgroundColor(Color.TRANSPARENT);
             sWebView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-            WebSettings ws = sWebView.getSettings();
-            ws.setJavaScriptEnabled(true);
-            ws.setDomStorageEnabled(true);
-            ws.setMediaPlaybackRequiresUserGesture(true);
-            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-            ws.setUseWideViewPort(false);
-            ws.setLoadWithOverviewMode(false);
-            ws.setTextZoom(100);
-            try {
-                CookieManager.getInstance().setAcceptThirdPartyCookies(sWebView, true);
-            } catch (Throwable ignored) {}
-            sWebView.setWebViewClient(new WebViewClient() {
-                @Override
-                public void onPageFinished(WebView view, String loadedUrl) {
-                    super.onPageFinished(view, loadedUrl);
-                    applyChatCss(view, sCurrentFontPx);
-                }
-            });
+            final FirefoxPage current = sWebView;
+            current.finished = () -> applyChatCss(current, sCurrentFontPx);
             sWebView.loadUrl(url);
 
             sRoot.addView(sWebView, new LinearLayout.LayoutParams(
@@ -382,7 +362,7 @@ public final class FloatingChatOverlay {
         }
     }
 
-    private static void applyChatCss(WebView view, int fontPx) {
+    private static void applyChatCss(FirefoxPage view, int fontPx) {
         if (view == null) return;
         int avPx = Math.max(18, Math.round(fontPx * 1.45f));
         int emPx = Math.max(16, Math.round(fontPx * 1.35f));

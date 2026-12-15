@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
@@ -19,11 +18,6 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
-import android.webkit.JavascriptInterface;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -41,18 +35,16 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONArray;
@@ -63,31 +55,39 @@ import org.obsandroid.port.NativeChatRenderer.Segment;
 
 /**
  * Native Live Chat Engine for OBS Android.
- * - Twitch: pure native RFC 6455 TLS WebSocket (zero WebView, zero login, real-time badges & emotes).
- * - Kick: pure native Pusher TLS WebSocket (auto-falls back to headless DOM extractor if Cloudflare blocks API).
+ * - Twitch: pure native RFC 6455 TLS WebSocket (zero FirefoxPage, zero login, real-time badges & emotes).
+ * - Kick: negotiated Centrifugo TLS WebSocket with an ephemeral guest token (web fallback for blocked channel lookup).
  * - YouTube / Generic chats: lightweight headless DOM MutationObserver extractor (no VirtualDisplay/PixelCopy).
  * - Rendering: 100% native Android Canvas -> ARGB_8888 Bitmap -> OBS texture via NativeBridge.pushBrowserBitmap.
  */
 public final class NativeChatManager {
     private static final String TAG = "ObsNativeChat";
     private static final int MAX_MESSAGES = 36;
+    private static final String MULTICHAT_PREFIX = "obs-multichat:";
     private static final Handler sMain = new Handler(Looper.getMainLooper());
-    private static final HandlerThread sRenderThread = new HandlerThread("OBS-NativeChat");
-    private static final Handler sRender;
-
-    static {
-        sRenderThread.start();
-        sRender = new Handler(sRenderThread.getLooper());
-    }
+    private static final IdleWorkers sRender = new IdleWorkers("OBS-NativeChat");
 
     private static final Map<Long, ChatInstance> sInstances = new ConcurrentHashMap<>();
+
+    private static volatile boolean studioIdle;
+    static void setStudioIdle(boolean idle) {
+        if (studioIdle == idle) return;
+        studioIdle = idle;
+        if (sInstances.isEmpty()) return;
+        sRender.post(() -> {
+            for (ChatInstance inst : sInstances.values()) {
+                if (idle) inst.checkHidden();
+                else { inst.updateTransport(false); inst.requestRender(); }
+            }
+        });
+    }
 
     static void trimMemory(boolean critical) {
         NativeChatRenderer.trimCache(critical);
     }
 
     public static void createOrUpdate(long id, String url, int style, int fontPx, int bgOpacity,
-                                      String accentHex, int width, int height, boolean visible) {
+                                      String accentHex, int width, int height, int renderScale, boolean visible) {
         sRender.post(() -> {
             ChatInstance inst = sInstances.get(id);
             boolean isNew = (inst == null);
@@ -101,15 +101,14 @@ public final class NativeChatManager {
             inst.cfg.accentColor = parseHexColor(accentHex, Color.rgb(56, 189, 248));
             inst.cfg.width = Math.max(120, Math.min(1920, width));
             inst.cfg.height = Math.max(120, Math.min(1920, height));
+            inst.cfg.renderScale = Math.max(1, Math.min(3, renderScale));
             inst.visible = visible;
 
             String normUrl = url != null ? url.trim() : "";
             boolean urlChanged = isNew || !normUrl.equals(inst.rawUrl);
             inst.rawUrl = normUrl;
 
-            if (urlChanged) {
-                inst.restartTransport();
-            }
+            inst.updateTransport(urlChanged);
             inst.requestRender();
         });
     }
@@ -119,6 +118,7 @@ public final class NativeChatManager {
             ChatInstance inst = sInstances.get(id);
             if (inst == null || inst.destroyed) return;
             inst.visible = visible;
+            inst.updateTransport(false);
             if (visible) inst.requestRender();
         });
     }
@@ -127,7 +127,10 @@ public final class NativeChatManager {
         sRender.post(() -> {
             ChatInstance inst = sInstances.get(id);
             if (inst == null || inst.destroyed) return;
-            inst.restartTransport();
+            if (inst.dormant) return;
+            if (inst.multiMode) {
+                for (ChatInstance channel : inst.channels.values()) channel.restartTransport();
+            } else inst.restartTransport();
             inst.requestRender();
         });
     }
@@ -137,6 +140,20 @@ public final class NativeChatManager {
             Activity act = ObsHost.getActiveActivity();
             ChatInstance inst = sInstances.get(id);
             if (act == null || act.isFinishing() || inst == null || inst.destroyed) return;
+            if (inst.dormant) {
+                sRender.post(() -> {
+                    if (inst.destroyed || !inst.dormant) return;
+                    inst.dormant = false;
+                    inst.restartTransport();
+                    sRender.postDelayed(inst.sleep, 30000);
+                    sMain.post(() -> interact(id));
+                });
+                return;
+            }
+            if (inst.multiMode) {
+                inst.openChannelsDialog(act);
+                return;
+            }
             if (inst.extractorWebView == null) {
                 Toast.makeText(act, inst.rawUrl.isEmpty()
                     ? "Pega primero una URL de chat en Propiedades"
@@ -163,6 +180,54 @@ public final class NativeChatManager {
         });
     }
 
+    static void inspect(long id, java.util.function.Consumer<JSONObject> callback) {
+        sRender.post(() -> {
+            JSONObject result = new JSONObject();
+            ChatInstance instance = sInstances.get(id);
+            try {
+                result.put("id", id).put("exists", instance != null && !instance.destroyed);
+                if (instance != null) {
+                    result.put("multichat", instance.multiMode);
+                    result.put("messages", instance.messages.size());
+                    result.put("visible", instance.visible).put("submitted_frames", instance.submittedFrames);
+                    result.put("logical_width", instance.cfg.width).put("logical_height", instance.cfg.height)
+                        .put("render_scale", instance.cfg.renderScale)
+                        .put("frame_width", instance.frameBitmap != null ? instance.frameBitmap.getWidth() : 0)
+                        .put("frame_height", instance.frameBitmap != null ? instance.frameBitmap.getHeight() : 0)
+                        .put("rendered_emotes", instance.renderer.renderedEmotes)
+                        .put("animated_emotes", instance.renderer.animatedEmotes);
+                    JSONObject messageChannels = new JSONObject();
+                    for (ChatMessage message : instance.messages) if (!message.isSystemStatus)
+                        messageChannels.put(message.channelKey, messageChannels.optInt(message.channelKey) + 1);
+                    result.put("messages_by_channel", messageChannels);
+                    JSONArray connections = new JSONArray();
+                    for (ChatInstance channel : instance.channels.values()) {
+                        connections.put(new JSONObject().put("key", channel.channelKey)
+                            .put("platform", channel.platform).put("channel", channel.channelName)
+                            .put("received", channel.receivedMessages).put("last_message_ms", channel.lastMessageAtMs)
+                            .put("session", System.identityHashCode(channel)).put("generation", channel.transportGen)
+                            .put("status", channel.status)
+                            .put("transport", channel.activeWs != null ? channel.protocol : channel.extractorWebView != null ? "web" : "connecting"));
+                    }
+                    result.put("channels", connections);
+                }
+            } catch (Exception ignored) { }
+            callback.accept(result);
+        });
+    }
+
+    static void sourceIds(java.util.function.Consumer<List<Long>> callback) {
+        sRender.post(() -> callback.accept(new ArrayList<>(sInstances.keySet())));
+    }
+
+    static void copyFrame(long id, java.util.function.Consumer<Bitmap> callback) {
+        sRender.post(() -> {
+            ChatInstance instance = sInstances.get(id);
+            callback.accept(instance != null && instance.frameBitmap != null && !instance.frameBitmap.isRecycled()
+                ? instance.frameBitmap.copy(Bitmap.Config.ARGB_8888, false) : null);
+        });
+    }
+
     private static int parseHexColor(String hex, int fallback) {
         if (hex == null || hex.isEmpty()) return fallback;
         String clean = hex.startsWith("#") ? hex.substring(1) : hex;
@@ -182,20 +247,36 @@ public final class NativeChatManager {
         final NativeChatRenderer renderer = new NativeChatRenderer();
         final LinkedList<ChatMessage> messages = new LinkedList<>();
         final Set<String> seenIds = new HashSet<>();
+        final Map<String, ChatInstance> channels = new LinkedHashMap<>();
+        final ChatInstance owner;
+        String channelKey = "";
+        String channelName = "";
+        String platform = "";
+        volatile String status = "Conectando…";
+        long receivedMessages, lastMessageAtMs;
+        volatile boolean multiMode;
 
         volatile boolean visible = true;
         volatile boolean destroyed = false;
         String rawUrl = "";
-        int transportGen = 0;
+        volatile int transportGen = 0;
 
         Bitmap frameBitmap;
+        long submittedFrames;
         boolean renderQueued = false;
 
         // Transports
         Thread wsThread;
         volatile SimpleWebSocket activeWs;
-        WebView extractorWebView;
-        Dialog interactDialog;
+        volatile SSLSocket pendingSocket;
+        volatile HttpURLConnection activeHttp;
+        volatile String protocol = "websocket";
+        long kickChannelId;
+        FirefoxPage extractorWebView;
+        Runnable extractorRetry;
+        int extractorRetries;
+        boolean extractorMainFrameError;
+        volatile Dialog interactDialog;
 
         int demoIndex = 0;
         final Runnable demoTick = new Runnable() {
@@ -211,43 +292,64 @@ public final class NativeChatManager {
             @Override
             public void run() {
                 renderQueued = false;
-                if (destroyed || !visible) return;
+                if (destroyed || dormant || !visible) return;
                 renderNow();
             }
         };
 
         ChatInstance(long id) {
+            this(id, null);
+        }
+
+        ChatInstance(long id, ChatInstance owner) {
             this.id = id;
+            this.owner = owner;
         }
 
         void requestRender() {
-            if (destroyed || !visible) return;
+            if (owner != null || dormant || destroyed || !visible) return;
             if (!renderQueued) {
                 renderQueued = true;
                 sRender.post(renderRunnable);
             }
         }
 
+        int lastWidth, lastHeight;
+
         void renderNow() {
-            int w = Math.max(120, Math.min(1920, cfg.width));
-            int h = Math.max(120, Math.min(1920, cfg.height));
+            int[] size = NativeChatRenderer.frameSize(cfg);
+            int w = size[0], h = size[1];
             if (frameBitmap == null || frameBitmap.isRecycled() ||
                     frameBitmap.getWidth() != w || frameBitmap.getHeight() != h) {
                 if (frameBitmap != null && !frameBitmap.isRecycled()) frameBitmap.recycle();
                 frameBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             }
             long now = SystemClock.uptimeMillis();
-            boolean stillAnimating = renderer.render(frameBitmap, messages, cfg, now, this::requestRender);
-            NativeBridge.pushBrowserBitmap(id, frameBitmap);
+            boolean stillAnimating = renderer.render(frameBitmap, messages, cfg, now, imageReady);
+            boolean submitted = NativeBridge.pushBrowserBitmap(id, frameBitmap, false, false);
+            if (submitted) {
+                submittedFrames++;
+                if (lastWidth != w || lastHeight != h) {
+                    Log.i(TAG, "Chat " + id + " raster " + w + "x" + h + " logical " + cfg.width + "x" + cfg.height);
+                    lastWidth = w; lastHeight = h;
+                }
+            }
             if (stillAnimating && !destroyed && visible && !renderQueued) {
                 renderQueued = true;
-                sRender.postDelayed(renderRunnable, 33); // ~30 FPS only during 280ms entrance animation
+                sRender.postDelayed(renderRunnable, 33); // Entrance transitions and visible animated emotes only.
             }
         }
+
+        final Runnable imageReady = () -> sRender.post(this::requestRender);
 
         void setStatus(String text) {
             sRender.post(() -> {
                 if (destroyed) return;
+                status = text;
+                if (owner != null) {
+                    if (owner.channels.get(channelKey) == this) owner.updateChannelStatus();
+                    return;
+                }
                 // Only show status pill while no real chat messages have arrived yet
                 boolean hasReal = false;
                 for (ChatMessage m : messages) {
@@ -262,9 +364,31 @@ public final class NativeChatManager {
         }
 
         void pushMessage(ChatMessage msg) {
+            pushMessage(msg, transportGen);
+        }
+
+        void pushMessage(ChatMessage msg, int generation) {
             sRender.post(() -> {
-                if (destroyed) return;
-                if (msg.id != null && !msg.id.isEmpty() && !seenIds.add(msg.id)) return;
+                if (destroyed || transportGen != generation) return;
+                if (owner != null) {
+                    if (!owner.destroyed && owner.channels.get(channelKey) == this) {
+                        String rawId = msg.id != null ? msg.id : "";
+                        if (owner.acceptMessage(new ChatMessage(channelKey + "\u001f" + rawId,
+                            msg.author, msg.authorColor, msg.badge, msg.avatarUrl, msg.segments,
+                            SystemClock.uptimeMillis(), msg.isSystemStatus, platform, channelName, channelKey))) {
+                            receivedMessages++;
+                            lastMessageAtMs = SystemClock.uptimeMillis();
+                            status = "Recibiendo mensajes";
+                        }
+                    }
+                    return;
+                }
+                acceptMessage(msg);
+            });
+        }
+
+        boolean acceptMessage(ChatMessage msg) {
+                if (msg.id != null && !msg.id.isEmpty() && !seenIds.add(msg.id)) return false;
                 // Clear status pill on first real message
                 if (!msg.isSystemStatus) {
                     messages.removeIf(m -> m.isSystemStatus);
@@ -280,7 +404,33 @@ public final class NativeChatManager {
                     }
                 }
                 requestRender();
-            });
+                return true;
+        }
+
+        volatile boolean dormant;
+        final Runnable sleep = this::checkHidden;
+        void checkHidden() {
+            if (destroyed || (visible && !studioIdle) || dormant) return;
+            if (interactDialog != null || FloatingChatOverlay.isShowing()) {
+                sRender.postDelayed(sleep, 30000);
+                return;
+            }
+            dormant = true;
+            stopChannels();
+            stopTransports();
+            if (frameBitmap != null) { frameBitmap.recycle(); frameBitmap = null; }
+        }
+
+        void updateTransport(boolean changed) {
+            sRender.removeCallbacks(sleep);
+            if (visible && !studioIdle) {
+                if (changed || dormant) restartTransport();
+                dormant = false;
+            } else if (changed) {
+                stopChannels();
+                stopTransports();
+                dormant = true;
+            } else if (!dormant) sRender.postDelayed(sleep, 30000);
         }
 
         void stopTransports() {
@@ -289,14 +439,30 @@ public final class NativeChatManager {
             SimpleWebSocket ws = activeWs;
             activeWs = null;
             if (ws != null) ws.closeQuietly();
+            SSLSocket connecting = pendingSocket;
+            pendingSocket = null;
+            if (connecting != null) try { connecting.close(); } catch (IOException ignored) { }
+            HttpURLConnection request = activeHttp;
+            activeHttp = null;
+            if (request != null) request.disconnect();
             if (wsThread != null) {
                 wsThread.interrupt();
                 wsThread = null;
             }
-            sMain.post(this::destroyExtractorOnMain);
+            final int stoppedGeneration = transportGen;
+            sMain.post(() -> {
+                if (destroyed || transportGen == stoppedGeneration) destroyExtractorOnMain();
+            });
         }
 
         void restartTransport() {
+            if (owner == null && rawUrl.startsWith(MULTICHAT_PREFIX)) {
+                configureMultichat();
+                return;
+            }
+            stopChannels();
+            multiMode = false;
+            cfg.showPlatform = cfg.showChannel = false;
             stopTransports();
             messages.clear();
             seenIds.clear();
@@ -336,12 +502,116 @@ public final class NativeChatManager {
 
         void shutdown() {
             destroyed = true;
+            sRender.removeCallbacks(sleep);
             sRender.removeCallbacks(renderRunnable);
+            stopChannels();
             stopTransports();
             if (frameBitmap != null && !frameBitmap.isRecycled()) {
                 frameBitmap.recycle();
                 frameBitmap = null;
             }
+        }
+
+        void stopChannels() {
+            for (ChatInstance channel : channels.values()) channel.shutdown();
+            channels.clear();
+        }
+
+        void configureMultichat() {
+            if (!multiMode) {
+                stopTransports();
+                messages.clear(); seenIds.clear();
+            }
+            multiMode = true;
+            Map<String, ChatInstance> wanted = new LinkedHashMap<>();
+            try {
+                JSONObject config = new JSONObject(rawUrl.substring(MULTICHAT_PREFIX.length()));
+                cfg.showPlatform = config.optBoolean("show_platform", true);
+                cfg.showChannel = config.optBoolean("show_channel", true);
+                JSONArray list = config.optJSONArray("channels");
+                for (int i = 0; list != null && i < Math.min(6, list.length()); ++i) {
+                    JSONObject entry = list.optJSONObject(i);
+                    if (entry == null || !entry.optBoolean("enabled", true)) continue;
+                    String url = entry.optString("url", "").trim();
+                    if (url.isEmpty() || url.length() > 4096) continue;
+                    if (!url.contains("://")) url = "https://" + url;
+                    Uri parsed = Uri.parse(url);
+                    String scheme = parsed.getScheme(), host = parsed.getHost();
+                    if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) || host == null) continue;
+                    String key = canonicalChannel(url);
+                    if (wanted.containsKey(key)) continue;
+                    ChatInstance channel = channels.get(key);
+                    if (channel != null && !channel.rawUrl.equals(url)) {
+                        channel.shutdown(); channel = null;
+                    }
+                    if (channel == null) {
+                        channel = new ChatInstance(id, this);
+                        channel.rawUrl = url;
+                        channel.channelKey = key;
+                        channel.platform = platformForUrl(url);
+                        channel.channelName = channelLabel(url);
+                        wanted.put(key, channel);
+                        // Publish before starting, so early messages can be attributed.
+                        channels.put(key, channel);
+                        channel.restartTransport();
+                    } else wanted.put(key, channel);
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "Invalid Multichat configuration id=" + id);
+            }
+            for (String key : new ArrayList<>(channels.keySet())) if (!wanted.containsKey(key)) {
+                channels.get(key).shutdown();
+                messages.removeIf(message -> key.equals(message.channelKey));
+                seenIds.removeIf(messageId -> messageId.startsWith(key + "\u001f"));
+            }
+            channels.clear(); channels.putAll(wanted);
+            updateChannelStatus();
+            requestRender();
+        }
+
+        void updateChannelStatus() {
+            if (!multiMode || destroyed) return;
+            boolean hasReal = false;
+            for (ChatMessage message : messages) if (!message.isSystemStatus) { hasReal = true; break; }
+            if (hasReal) { requestRender(); return; }
+            StringBuilder label = new StringBuilder(channels.isEmpty()
+                ? "Multichat: agrega las URLs en Propiedades" : "Multichat · ");
+            for (ChatInstance channel : channels.values()) {
+                if (label.length() > 14) label.append(" · ");
+                label.append(platformLabel(channel.platform)).append(": ").append(channel.status);
+            }
+            messages.clear();
+            messages.add(new ChatMessage("multichat-status", "", cfg.accentColor, "", "",
+                Collections.singletonList(Segment.text(label.toString())), SystemClock.uptimeMillis(), true));
+            requestRender();
+        }
+
+        void openChannelsDialog(Activity activity) {
+            sRender.post(() -> {
+                List<ChatInstance> current = new ArrayList<>(channels.values());
+                String[] labels = new String[current.size()];
+                for (int i = 0; i < current.size(); ++i) {
+                    ChatInstance channel = current.get(i);
+                    labels[i] = platformLabel(channel.platform) + " · " + channel.channelName + "\n" + channel.status;
+                }
+                sMain.post(() -> {
+                    if (destroyed || activity.isFinishing()) return;
+                    if (current.isEmpty()) {
+                        Toast.makeText(activity, "Agrega las URLs de los canales en Propiedades", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    new android.app.AlertDialog.Builder(activity).setTitle("Canales de Multichat")
+                        .setItems(labels, (dialog, index) -> {
+                            ChatInstance channel = current.get(index);
+                            if (channel.destroyed) return;
+                            if (channel.extractorWebView != null) channel.openInteractDialog(activity);
+                            else new android.app.AlertDialog.Builder(activity).setTitle(labels[index])
+                                .setPositiveButton("Reconectar canal", (d, w) -> sRender.post(() -> {
+                                    if (!channel.destroyed) channel.restartTransport();
+                                })).setNegativeButton("Cerrar", null).show();
+                        }).setNegativeButton("Cerrar", null).show();
+                });
+            });
         }
 
         // ---------- Demo Messages ----------
@@ -368,7 +638,7 @@ public final class NativeChatManager {
                 while (!destroyed && transportGen == gen) {
                     SimpleWebSocket ws = null;
                     try {
-                        ws = SimpleWebSocket.connect("irc-ws.chat.twitch.tv", 443, "/");
+                        ws = SimpleWebSocket.connect("irc-ws.chat.twitch.tv", 443, "/", this, gen);
                         activeWs = ws;
                         int anon = 10000 + new Random().nextInt(89999);
                         ws.sendText("CAP REQ :twitch.tv/tags twitch.tv/commands");
@@ -376,7 +646,7 @@ public final class NativeChatManager {
                         ws.sendText("NICK justinfan" + anon);
                         ws.sendText("JOIN #" + channel);
                         backoffMs = 1500;
-                        setStatus("Conectado a Twitch (#" + channel + ") — esperando mensajes...");
+                        setStatus("Conectando a Twitch (#" + channel + ")…");
 
                         String frame;
                         while (!destroyed && transportGen == gen && (frame = ws.readTextFrame()) != null) {
@@ -386,13 +656,20 @@ public final class NativeChatManager {
                                     ws.sendText("PONG" + line.substring(4));
                                 } else if (line.contains(" PRIVMSG ")) {
                                     ChatMessage parsed = parseTwitchPrivMsg(line);
-                                    if (parsed != null) pushMessage(parsed);
+                                    if (parsed != null) pushMessage(parsed, gen);
+                                } else if (line.contains(" ROOMSTATE ") || line.contains(" 001 ")) {
+                                    setStatus("Conectado a Twitch (#" + channel + ") — esperando mensajes…");
+                                } else if (line.contains("Login authentication failed")) {
+                                    setStatus("Abriendo chat web de Twitch…");
+                                    sMain.post(() -> startExtractorOnMain("https://www.twitch.tv/popout/" + channel + "/chat?popout=", gen));
+                                    return;
                                 }
                             }
                         }
                     } catch (Throwable err) {
                         if (!destroyed && transportGen == gen) {
                             Log.w(TAG, "Twitch WS reconnecting (" + err.getClass().getSimpleName() + ")");
+                            setStatus("Reconectando a Twitch…");
                         }
                     } finally {
                         if (ws != null) ws.closeQuietly();
@@ -450,97 +727,94 @@ public final class NativeChatManager {
                 else if (badges.contains("subscriber/") || badges.contains("founder/")) badge = "SUB";
             }
 
-            List<Segment> segs = parseTwitchEmotes(text, tags.get("emotes"));
+            List<Segment> segs = NativeChatEmotes.twitch(text, tags.get("emotes"));
             String msgId = tags.get("id");
             if (msgId == null || msgId.isEmpty()) msgId = "tw-" + SystemClock.uptimeMillis() + "-" + author;
             return new ChatMessage(msgId, author, color, badge, "", segs, SystemClock.uptimeMillis(), false);
         }
 
-        private static List<Segment> parseTwitchEmotes(String text, String emotesTag) {
-            if (emotesTag == null || emotesTag.isEmpty()) {
-                return Collections.singletonList(Segment.text(text));
-            }
-            List<int[]> spans = new ArrayList<>();
-            List<String> ids = new ArrayList<>();
-            for (String entry : emotesTag.split("/")) {
-                int colon = entry.indexOf(':');
-                if (colon <= 0) continue;
-                String emoteId = entry.substring(0, colon);
-                for (String range : entry.substring(colon + 1).split(",")) {
-                    int dash = range.indexOf('-');
-                    if (dash <= 0) continue;
-                    try {
-                        int s = Integer.parseInt(range.substring(0, dash));
-                        int e = Integer.parseInt(range.substring(dash + 1));
-                        if (s >= 0 && e >= s && e < text.length()) {
-                            spans.add(new int[]{s, e, ids.size()});
-                            ids.add(emoteId);
-                        }
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
-            if (spans.isEmpty()) return Collections.singletonList(Segment.text(text));
-            spans.sort(Comparator.comparingInt(a -> a[0]));
-
-            List<Segment> out = new ArrayList<>();
-            int cursor = 0;
-            for (int[] sp : spans) {
-                int s = sp[0], e = sp[1];
-                if (s < cursor) continue;
-                if (s > cursor) out.add(Segment.text(text.substring(cursor, s)));
-                String eid = ids.get(sp[2]);
-                String url = "https://static-cdn.jtvnw.net/emoticons/v2/" + eid + "/default/dark/2.0";
-                out.add(Segment.emote(url, text.substring(s, e + 1)));
-                cursor = e + 1;
-            }
-            if (cursor < text.length()) out.add(Segment.text(text.substring(cursor)));
-            return out;
-        }
-
-        // ---------- Kick Pure Native Pusher WebSocket (+ Headless Fallback) ----------
-        private static final Pattern KICK_EMOTE_RE = Pattern.compile("\\[emote:(\\d+):([^\\]]+)\\]");
-
+        // ---------- Kick negotiated Centrifugo WebSocket (+ Headless Fallback) ----------
         void startKickWebSocketOrFallback(String channel, int gen) {
             Thread t = new Thread(() -> {
                 long chatroomId = fetchKickChatroomId(channel);
                 if (destroyed || transportGen != gen) return;
                 if (chatroomId <= 0) {
-                    Log.i(TAG, "Kick REST blocked/unavailable, falling back to headless DOM extractor for " + channel);
-                    String popout = "https://kick.com/popout/" + channel + "/chat";
-                    sMain.post(() -> startExtractorOnMain(popout, gen));
+                    setStatus("Abriendo chat web de Kick…");
+                    sMain.post(() -> startExtractorOnMain("https://kick.com/popout/" + channel + "/chat", gen));
                     return;
                 }
                 long backoffMs = 2000;
+                boolean historyLoaded = false;
                 while (!destroyed && transportGen == gen) {
                     SimpleWebSocket ws = null;
                     try {
-                        ws = SimpleWebSocket.connect("ws-us2.pusher.com", 443,
-                            "/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false");
+                        String clientId = java.util.UUID.randomUUID().toString();
+                        JSONObject descriptor = kickJsonRequest("https://web.kick.com/api/v1/realtime/connection",
+                            new JSONObject().put("client", new JSONObject().put("id", clientId).put("type", "web"))
+                                .put("capabilities", new JSONObject().put("accepted_providers", new JSONArray()
+                                    .put(new JSONObject().put("provider", "centrifugo")))));
+                        JSONObject descriptorData = descriptor.optJSONObject("data");
+                        JSONArray connections = descriptorData != null ? descriptorData.optJSONArray("connections") : null;
+                        JSONObject credentials = null;
+                        for (int i = 0; connections != null && i < connections.length(); ++i) {
+                            JSONObject connection = connections.optJSONObject(i);
+                            if (connection != null && "centrifugo".equals(connection.optString("provider"))) {
+                                credentials = connection.optJSONObject("credentials"); break;
+                            }
+                        }
+                        if (credentials == null) throw new IOException("Kick realtime provider unavailable");
+                        Uri endpoint = Uri.parse(credentials.optString("url"));
+                        String host = endpoint.getHost();
+                        if (!"wss".equals(endpoint.getScheme()) || host == null || !host.endsWith(".platform.kick.com"))
+                            throw new IOException("Invalid Kick realtime endpoint");
+                        JSONObject auth = kickJsonRequest("https://web.kick.com/api/v1/realtime/auth/connection",
+                            new JSONObject().put("client_id", clientId));
+                        JSONObject authData = auth.optJSONObject("data");
+                        String token = authData != null ? authData.optString("token") : "";
+                        if (token.isEmpty()) throw new IOException("Kick guest connection unavailable");
+                        String path = endpoint.getEncodedPath();
+                        if (endpoint.getEncodedQuery() != null) path += "?" + endpoint.getEncodedQuery();
+                        ws = SimpleWebSocket.connect(host, endpoint.getPort() > 0 ? endpoint.getPort() : 443, path, this, gen);
                         activeWs = ws;
-                        ws.sendText("{\"event\":\"pusher:subscribe\",\"data\":{\"auth\":\"\",\"channel\":\"chatrooms."
-                            + chatroomId + ".v2\"}}");
-                        backoffMs = 2000;
-                        setStatus("Conectado a Kick (" + channel + ") — esperando mensajes...");
-
-                        long lastPing = SystemClock.uptimeMillis();
+                        protocol = "centrifugo";
+                        ws.sendText(new JSONObject().put("id", 1).put("connect", new JSONObject().put("token", token)).toString());
+                        setStatus("Conectando a Kick (" + channel + ")…");
                         String frame;
                         while (!destroyed && transportGen == gen && (frame = ws.readTextFrame()) != null) {
-                            if (SystemClock.uptimeMillis() - lastPing > 55000) {
-                                ws.sendText("{\"event\":\"pusher:ping\",\"data\":{}}");
-                                lastPing = SystemClock.uptimeMillis();
+                            for (String packet : frame.split("\n")) {
+                                if (packet.trim().isEmpty()) continue;
+                                JSONObject response = new JSONObject(packet);
+                                if (response.length() == 0) { ws.sendText("{}"); continue; }
+                                JSONObject error = response.optJSONObject("error");
+                                if (error != null) throw new IOException("Kick realtime error " + error.optInt("code"));
+                                if (response.optInt("id") == 1 && response.has("connect")) {
+                                    ws.sendText(new JSONObject().put("id", 2).put("subscribe", new JSONObject()
+                                        .put("channel", "chatrooms." + chatroomId + ".v2").put("flag", 1)).toString());
+                                } else if (response.optInt("id") == 2 && response.has("subscribe")) {
+                                    backoffMs = 2000;
+                                    setStatus("Conectado a Kick (" + channel + ") — esperando mensajes…");
+                                    Log.i(TAG, "Kick Centrifugo subscription confirmed id=" + id + " channel=" + channel);
+                                    if (!historyLoaded) { historyLoaded = true; fetchKickHistory(gen); }
+                                }
+                                JSONObject push = response.optJSONObject("push");
+                                if (push != null) {
+                                    if (push.has("disconnect")) throw new IOException("Kick realtime disconnected");
+                                    JSONObject publication = push.optJSONObject("pub");
+                                    if (publication != null) parseKickPublication(publication.opt("data"), gen);
+                                }
                             }
-                            parseKickPusherFrame(frame);
                         }
-                    } catch (Throwable err) {
+                    } catch (Throwable error) {
                         if (!destroyed && transportGen == gen) {
-                            Log.w(TAG, "Kick WS reconnecting (" + err.getClass().getSimpleName() + ")");
+                            Log.w(TAG, "Kick realtime reconnecting (" + error.getClass().getSimpleName() + ")");
+                            setStatus("Reconectando a Kick…");
                         }
                     } finally {
                         if (ws != null) ws.closeQuietly();
                         if (activeWs == ws) activeWs = null;
                     }
                     if (destroyed || transportGen != gen) break;
-                    try { Thread.sleep(backoffMs); } catch (InterruptedException ie) { break; }
+                    try { Thread.sleep(backoffMs); } catch (InterruptedException interrupted) { break; }
                     backoffMs = Math.min(15000, backoffMs * 2);
                 }
             }, "OBS-KickChat-" + id);
@@ -549,33 +823,71 @@ public final class NativeChatManager {
             t.start();
         }
 
-        private static long fetchKickChatroomId(String channel) {
-            HttpURLConnection conn = null;
+        private JSONObject kickJsonRequest(String endpoint, JSONObject payload) throws Exception {
+            HttpURLConnection connection = (HttpURLConnection) new URL(endpoint).openConnection();
+            activeHttp = connection;
             try {
-                URL u = new URL("https://kick.com/api/v2/channels/" + Uri.encode(channel));
-                conn = (HttpURLConnection) u.openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(6000);
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
-                if (conn.getResponseCode() != 200) return -1;
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                try (InputStream is = conn.getInputStream()) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                connection.setConnectTimeout(5000); connection.setReadTimeout(6000);
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setRequestProperty("User-Agent", "OBS-Android/1.0");
+                connection.setRequestProperty("Origin", "https://kick.com");
+                if (payload != null) {
+                    connection.setRequestMethod("POST"); connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    try (OutputStream output = connection.getOutputStream()) { output.write(payload.toString().getBytes(StandardCharsets.UTF_8)); }
                 }
-                JSONObject obj = new JSONObject(bos.toString("UTF-8"));
-                JSONObject cr = obj.optJSONObject("chatroom");
-                return cr != null ? cr.optLong("id", -1) : -1;
-            } catch (Throwable ignored) {
-                return -1;
+                int code = connection.getResponseCode();
+                if (code < 200 || code >= 300) throw new IOException("Kick HTTP " + code);
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                try (InputStream input = connection.getInputStream()) {
+                    byte[] buffer = new byte[4096]; int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (bytes.size() + count > 2 * 1024 * 1024) throw new IOException("Kick response too large");
+                        bytes.write(buffer, 0, count);
+                    }
+                }
+                return new JSONObject(bytes.toString("UTF-8"));
             } finally {
-                if (conn != null) conn.disconnect();
+                connection.disconnect();
+                if (activeHttp == connection) activeHttp = null;
             }
         }
 
-        private void parseKickPusherFrame(String frame) {
+        private long fetchKickChatroomId(String channel) {
+            try {
+                JSONObject data = kickJsonRequest("https://kick.com/api/v2/channels/" + Uri.encode(channel), null);
+                kickChannelId = data.optLong("id");
+                JSONObject room = data.optJSONObject("chatroom");
+                return room != null ? room.optLong("id", -1) : -1;
+            } catch (Exception error) { return -1; }
+        }
+
+        private void fetchKickHistory(int generation) {
+            if (kickChannelId <= 0 || destroyed || transportGen != generation) return;
+            try {
+                JSONObject data = kickJsonRequest("https://kick.com/api/v2/channels/" + kickChannelId + "/messages", null).optJSONObject("data");
+                JSONArray recent = data != null ? data.optJSONArray("messages") : null;
+                for (int index = recent != null ? Math.min(12, recent.length()) - 1 : -1; index >= 0; --index) {
+                    JSONObject message = recent.optJSONObject(index);
+                    if (message != null) parseKickPusherFrame(new JSONObject().put("event", "App\\Events\\ChatMessageEvent").put("data", message).toString(), generation);
+                }
+            } catch (Exception ignored) { /* Live subscription remains the primary path. */ }
+        }
+
+        private void parseKickPublication(Object payload, int generation) {
+            try {
+                for (int depth = 0; depth < 4 && payload != null; ++depth) {
+                    JSONObject data = payload instanceof JSONObject ? (JSONObject) payload : new JSONObject(payload.toString());
+                    if (data.has("event")) { parseKickPusherFrame(data.toString(), generation); return; }
+                    if (data.has("sender") && data.has("content")) {
+                        parseKickPusherFrame(new JSONObject().put("event", "ChatMessageEvent").put("data", data).toString(), generation); return;
+                    }
+                    payload = data.opt("data");
+                }
+            } catch (Exception ignored) { }
+        }
+
+        private void parseKickPusherFrame(String frame, int generation) {
             try {
                 JSONObject root = new JSONObject(frame);
                 String ev = root.optString("event", "");
@@ -607,87 +919,53 @@ public final class NativeChatManager {
                     }
                 }
                 int color = parseHexColor(colorStr, NativeChatRenderer.colorForName(author));
-                List<Segment> segs = parseKickEmotes(content);
-                pushMessage(new ChatMessage(msgId, author, color, badge, "", segs, SystemClock.uptimeMillis(), false));
+                List<Segment> segs = NativeChatEmotes.kick(content);
+                pushMessage(new ChatMessage(msgId, author, color, badge, "", segs, SystemClock.uptimeMillis(), false), generation);
             } catch (Throwable ignored) {}
-        }
-
-        private static List<Segment> parseKickEmotes(String content) {
-            List<Segment> out = new ArrayList<>();
-            Matcher m = KICK_EMOTE_RE.matcher(content);
-            int last = 0;
-            while (m.find()) {
-                if (m.start() > last) out.add(Segment.text(content.substring(last, m.start())));
-                String eid = m.group(1);
-                String name = m.group(2);
-                out.add(Segment.emote("https://files.kick.com/emotes/" + eid + "/fullsize", ":" + name + ":"));
-                last = m.end();
-            }
-            if (last < content.length()) out.add(Segment.text(content.substring(last)));
-            if (out.isEmpty()) out.add(Segment.text(content));
-            return out;
         }
 
         // ---------- Zero-Render Headless DOM Extractor (YouTube / Kick fallback / Generic) ----------
         @SuppressLint("SetJavaScriptEnabled")
         void startExtractorOnMain(String url, int gen) {
-            destroyExtractorOnMain();
             if (destroyed || transportGen != gen) return;
+            destroyExtractorOnMain();
             Context ctx = ObsHost.getActiveActivity();
             if (ctx == null) ctx = ObsHost.getAppContext();
             if (ctx == null) return;
 
-            WebView wv = new WebView(ctx);
-            WebSettings ws = wv.getSettings();
-            ws.setJavaScriptEnabled(true);
-            ws.setDomStorageEnabled(true);
-            ws.setDatabaseEnabled(true);
-            ws.setMediaPlaybackRequiresUserGesture(true);
-            String ua = ws.getUserAgentString();
-            if (ua != null) {
-                ws.setUserAgentString(ua.replace("Mobile ", "").replace("; wv", ""));
-            }
-            try {
-                CookieManager cm = CookieManager.getInstance();
-                cm.setAcceptCookie(true);
-                cm.setAcceptThirdPartyCookies(wv, true);
-            } catch (Throwable ignored) {}
-
+            FirefoxPage wv = new FirefoxPage(ctx);
             final int myGen = gen;
-            wv.addJavascriptInterface(new Object() {
-                @JavascriptInterface
-                public void onMessage(String json) {
-                    if (destroyed || transportGen != myGen || json == null) return;
-                    parseExtractedJson(json);
-                }
-
-                @JavascriptInterface
-                public void onStatus(String text) {
-                    if (destroyed || transportGen != myGen || text == null || text.isEmpty()) return;
-                    setStatus(text);
-                }
-            }, "ObsNativeChat");
-
-            wv.setWebViewClient(new WebViewClient() {
-                @Override
-                public void onPageFinished(WebView view, String loadedUrl) {
-                    super.onPageFinished(view, loadedUrl);
+            wv.chat = json -> {
+                if (!destroyed && transportGen == myGen) { extractorRetries = 0; parseExtractedJson(json, myGen); }
+            };
+            wv.status = text -> {
+                if (!destroyed && transportGen == myGen && !text.isEmpty()) setStatus(text);
+            };
+            wv.finished = () -> {
                     if (destroyed || transportGen != myGen) return;
-                    view.evaluateJavascript(DOM_EXTRACTOR_JS, null);
-                    // Re-ensure observer after SPA hydration
-                    sMain.postDelayed(() -> {
-                        if (!destroyed && transportGen == myGen && extractorWebView == view) {
-                            view.evaluateJavascript(DOM_EXTRACTOR_JS, null);
-                        }
-                    }, 2200);
-                }
-            });
-
+                    extractorMainFrameError = false;
+                    setStatus("Página cargada; esperando mensajes…");
+                    wv.startChat();
+            };
+            wv.failed = () -> retryExtractor(wv, url, myGen);
             extractorWebView = wv;
             wv.loadUrl(url);
         }
 
+        void retryExtractor(FirefoxPage view, String url, int generation) {
+            if (destroyed || transportGen != generation || extractorWebView != view) return;
+            extractorMainFrameError = true;
+            setStatus("Reconectando al chat web…");
+            if (extractorRetry != null) sMain.removeCallbacks(extractorRetry);
+            long delay = Math.min(15000L, 1500L << Math.min(4, extractorRetries++));
+            extractorRetry = () -> {
+                if (!destroyed && transportGen == generation && extractorWebView == view) view.loadUrl(url);
+            };
+            sMain.postDelayed(extractorRetry, delay);
+        }
+
         void destroyExtractorOnMain() {
+            if (extractorRetry != null) { sMain.removeCallbacks(extractorRetry); extractorRetry = null; }
             if (interactDialog != null && interactDialog.isShowing()) {
                 try { interactDialog.dismiss(); } catch (Throwable ignored) {}
                 interactDialog = null;
@@ -761,7 +1039,7 @@ public final class NativeChatManager {
                 if (extractorWebView != null) {
                     ViewGroup cp = (ViewGroup) extractorWebView.getParent();
                     if (cp != null) cp.removeView(extractorWebView);
-                    extractorWebView.evaluateJavascript(DOM_EXTRACTOR_JS, null);
+                    extractorWebView.startChat();
                 }
                 ObsHost.reapplyImmersiveMode(act);
             });
@@ -776,7 +1054,7 @@ public final class NativeChatManager {
             dlg.show();
         }
 
-        private void parseExtractedJson(String json) {
+        private void parseExtractedJson(String json, int generation) {
             try {
                 JSONObject o = new JSONObject(json);
                 String msgId = o.optString("id", "dom-" + SystemClock.uptimeMillis());
@@ -804,7 +1082,7 @@ public final class NativeChatManager {
                     if (plain.isEmpty()) return;
                     segs.add(Segment.text(plain));
                 }
-                pushMessage(new ChatMessage(msgId, author, color, badge, avatar, segs, SystemClock.uptimeMillis(), false));
+                pushMessage(new ChatMessage(msgId, author, color, badge, avatar, segs, SystemClock.uptimeMillis(), false), generation);
             } catch (Throwable ignored) {}
         }
     }
@@ -836,7 +1114,47 @@ public final class NativeChatManager {
 
     // ==================== URL Normalizers ====================
 
+    private static boolean hostIs(String url, String domain) {
+        String host = Uri.parse(url).getHost();
+        return host != null && (host.equalsIgnoreCase(domain) || host.toLowerCase(Locale.US).endsWith("." + domain));
+    }
+
+    private static String platformForUrl(String url) {
+        if (hostIs(url, "youtube.com") || hostIs(url, "youtu.be")) return "youtube";
+        if (hostIs(url, "twitch.tv")) return "twitch";
+        if (hostIs(url, "kick.com")) return "kick";
+        return "web";
+    }
+
+    private static String platformLabel(String platform) {
+        switch (platform) {
+            case "youtube": return "YouTube";
+            case "twitch": return "Twitch";
+            case "kick": return "Kick";
+            default: return "Chat web";
+        }
+    }
+
+    private static String channelLabel(String url) {
+        String twitch = extractTwitchChannel(url);
+        if (twitch != null) return "#" + twitch;
+        String kick = extractKickChannel(url);
+        if (kick != null) return kick;
+        Uri parsed = Uri.parse(normalizeYoutubeChatUrl(url));
+        String video = parsed.getQueryParameter("v");
+        if (video != null && !video.isEmpty()) return video;
+        String path = parsed.getLastPathSegment();
+        return path != null && !path.isEmpty() ? path : parsed.getHost();
+    }
+
+    private static String canonicalChannel(String url) {
+        String platform = platformForUrl(url);
+        if (!"web".equals(platform)) return platform + ":" + channelLabel(url);
+        return "web:" + url;
+    }
+
     private static String extractTwitchChannel(String url) {
+        if (!hostIs(url, "twitch.tv")) return null;
         String lower = url.toLowerCase(Locale.US);
         int idx = lower.indexOf("twitch.tv/");
         if (idx < 0) return null;
@@ -861,6 +1179,7 @@ public final class NativeChatManager {
     }
 
     private static String extractKickChannel(String url) {
+        if (!hostIs(url, "kick.com")) return null;
         String lower = url.toLowerCase(Locale.US);
         int idx = lower.indexOf("kick.com/");
         if (idx < 0) return null;
@@ -903,108 +1222,6 @@ public final class NativeChatManager {
 
     // ==================== Headless DOM Extractor Script ====================
 
-    private static final String DOM_EXTRACTOR_JS =
-        "(function(){"
-        + "if(window.__obsNativeChatInstalled) return;"
-        + "window.__obsNativeChatInstalled = true;"
-        + "var seen = new Set();"
-        + "function extractSegments(root){"
-        + "  var segs = [];"
-        + "  if(!root) return segs;"
-        + "  function walk(n){"
-        + "    if(n.nodeType === 3){"
-        + "      var t = n.nodeValue;"
-        + "      if(t && t.length) segs.push({text: t});"
-        + "    } else if(n.nodeType === 1){"
-        + "      if(n.tagName === 'IMG'){"
-        + "        var src = n.currentSrc || n.src || n.getAttribute('src') || '';"
-        + "        var alt = n.getAttribute('alt') || '';"
-        + "        if(src && src.indexOf('http') === 0) segs.push({emote: src, text: alt});"
-        + "        else if(alt) segs.push({text: alt});"
-        + "      } else {"
-        + "        var kids = n.childNodes;"
-        + "        for(var i=0;i<kids.length;i++) walk(kids[i]);"
-        + "      }"
-        + "    }"
-        + "  }"
-        + "  walk(root);"
-        + "  return segs;"
-        + "}"
-        + "function sendMsg(id, author, color, badge, avatar, segs){"
-        + "  if(!author || !segs || !segs.length) return;"
-        + "  if(seen.has(id)) return;"
-        + "  seen.add(id);"
-        + "  if(seen.size > 500) seen.clear();"
-        + "  try{ ObsNativeChat.onMessage(JSON.stringify({id:id, author:author, color:color||'', badge:badge||'', avatar:avatar||'', segments:segs})); }catch(e){}"
-        + "}"
-        + "function inspectYouTube(el){"
-        + "  var id = el.id || ('yt-' + (el.getAttribute('id')||'') + '-' + (el.textContent||'').slice(0,32));"
-        + "  var authEl = el.querySelector('#author-name');"
-        + "  var msgEl = el.querySelector('#message');"
-        + "  if(!authEl) return;"
-        + "  var author = (authEl.textContent||'').trim();"
-        + "  var badge = '';"
-        + "  var atype = authEl.getAttribute('type') || '';"
-        + "  if(atype === 'owner') badge = 'HOST';"
-        + "  else if(atype === 'moderator') badge = 'MOD';"
-        + "  else if(atype === 'member') badge = 'SUB';"
-        + "  else if(el.querySelector('yt-live-chat-author-badge-renderer[type=moderator]')) badge = 'MOD';"
-        + "  else if(el.querySelector('yt-live-chat-author-badge-renderer[type=owner]')) badge = 'HOST';"
-        + "  else if(el.querySelector('yt-live-chat-author-badge-renderer[type=member]')) badge = 'SUB';"
-        + "  var img = el.querySelector('#author-photo img');"
-        + "  var avatar = img ? (img.currentSrc || img.src || '') : '';"
-        + "  var segs = [];"
-        + "  var amt = el.querySelector('#purchase-amount');"
-        + "  if(amt && amt.textContent) segs.push({text: '[' + amt.textContent.trim() + '] '});"
-        + "  var bodySegs = extractSegments(msgEl);"
-        + "  for(var i=0;i<bodySegs.length;i++) segs.push(bodySegs[i]);"
-        + "  if(segs.length) sendMsg(id, author, '', badge, avatar, segs);"
-        + "}"
-        + "function inspectGeneric(el){"
-        + "  var authEl = el.querySelector('.chat-author__display-name,.chat-entry-username,button[title],.username,.author,[data-a-target=chat-message-username]');"
-        + "  if(!authEl) return;"
-        + "  var author = (authEl.textContent||'').trim();"
-        + "  var msgEl = el.querySelector('[data-a-target=chat-line-message-body],.chat-entry-content,.message,.text-fragment');"
-        + "  var segs = msgEl ? extractSegments(msgEl) : [];"
-        + "  if(!segs.length){"
-        + "    var full = (el.textContent||'').trim();"
-        + "    var idx = full.indexOf(author);"
-        + "    var rest = idx >= 0 ? full.slice(idx + author.length).replace(/^[:\\s]+/,'') : full;"
-        + "    if(rest) segs = [{text: rest}];"
-        + "  }"
-        + "  var col = '';"
-        + "  try{ col = getComputedStyle(authEl).color || ''; }catch(e){}"
-        + "  var id = el.getAttribute('data-index') || el.getAttribute('data-message-id') || ('g-' + author + '-' + (el.textContent||'').slice(0,40));"
-        + "  sendMsg(id, author, col, '', '', segs);"
-        + "}"
-        + "function scan(root){"
-        + "  if(!root || !root.querySelectorAll) return;"
-        + "  var yts = root.querySelectorAll('yt-live-chat-text-message-renderer,yt-live-chat-paid-message-renderer');"
-        + "  if(yts.length){"
-        + "    try{ ObsNativeChat.onStatus('Conectado a YouTube Live Chat — esperando mensajes...'); }catch(e){}"
-        + "    for(var i=Math.max(0,yts.length-15);i<yts.length;i++) inspectYouTube(yts[i]);"
-        + "    return;"
-        + "  }"
-        + "  var gens = root.querySelectorAll('.chat-line__message,.chat-entry,.message-row,.chat-message,[data-index]');"
-        + "  for(var j=Math.max(0,gens.length-15);j<gens.length;j++) inspectGeneric(gens[j]);"
-        + "}"
-        + "scan(document);"
-        + "var mo = new MutationObserver(function(muts){"
-        + "  for(var i=0;i<muts.length;i++){"
-        + "    var added = muts[i].addedNodes;"
-        + "    for(var j=0;j<added.length;j++){"
-        + "      var n = added[j];"
-        + "      if(n.nodeType !== 1) continue;"
-        + "      var tag = n.tagName ? n.tagName.toLowerCase() : '';"
-        + "      if(tag === 'yt-live-chat-text-message-renderer' || tag === 'yt-live-chat-paid-message-renderer') inspectYouTube(n);"
-        + "      else scan(n);"
-        + "    }"
-        + "  }"
-        + "});"
-        + "if(document.body) mo.observe(document.body, {childList:true, subtree:true});"
-        + "setInterval(function(){ scan(document); }, 1000);"
-        + "})();";
-
     // ==================== Minimal RFC 6455 TLS WebSocket Client ====================
 
     private static final class SimpleWebSocket {
@@ -1019,9 +1236,16 @@ public final class NativeChatManager {
             this.out = socket.getOutputStream();
         }
 
-        static SimpleWebSocket connect(String host, int port, String path) throws IOException {
-            SSLSocket sock = (SSLSocket) SSLSocketFactory.getDefault().createSocket(host, port);
-            sock.setSoTimeout(70000);
+        static SimpleWebSocket connect(String host, int port, String path, ChatInstance owner, int generation) throws IOException {
+            SSLSocket sock = (SSLSocket) SSLSocketFactory.getDefault().createSocket();
+            owner.pendingSocket = sock;
+            try {
+            if (owner.destroyed || owner.transportGen != generation) throw new IOException("Chat connection cancelled");
+            sock.connect(new java.net.InetSocketAddress(host, port), 8000);
+            sock.setSoTimeout(15000);
+            javax.net.ssl.SSLParameters parameters = sock.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            sock.setSSLParameters(parameters);
             sock.startHandshake();
             SimpleWebSocket ws = new SimpleWebSocket(sock);
 
@@ -1034,6 +1258,7 @@ public final class NativeChatManager {
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + key + "\r\n"
                 + "Sec-WebSocket-Version: 13\r\n"
+                + (host.endsWith(".platform.kick.com") ? "Origin: https://kick.com\r\n" : "")
                 + "User-Agent: OBS-Android/1.0\r\n\r\n";
             ws.out.write(req.getBytes(StandardCharsets.US_ASCII));
             ws.out.flush();
@@ -1047,7 +1272,13 @@ public final class NativeChatManager {
             while ((hdr = readHttpLine(ws.in)) != null && !hdr.isEmpty()) {
                 // consume response headers
             }
+            sock.setSoTimeout(70000);
             return ws;
+            } catch (IOException | RuntimeException error) {
+                try { sock.close(); } catch (IOException ignored) { }
+                if (owner.pendingSocket == sock) owner.pendingSocket = null;
+                throw error;
+            }
         }
 
         private static String readHttpLine(InputStream in) throws IOException {

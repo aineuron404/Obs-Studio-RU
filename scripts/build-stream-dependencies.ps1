@@ -23,8 +23,15 @@ $prefix = Join-Path $ProjectRoot 'out/deps/arm64-v8a'
 $configure = @('-S', $source, '-B', $build, '-G', 'Ninja',
     "-DCMAKE_MAKE_PROGRAM=$SdkRoot/cmake/3.22.1/bin/ninja.exe", "-DCMAKE_TOOLCHAIN_FILE=$SdkRoot/ndk/$($lock.ndk)/build/cmake/android.toolchain.cmake",
     '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-29', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
-    "-DCMAKE_INSTALL_PREFIX=$prefix", '-DENABLE_PROGRAMS=OFF', '-DENABLE_TESTING=OFF', '-DGEN_FILES=OFF', '-DMBEDTLS_FATAL_WARNINGS=OFF')
+    "-DCMAKE_INSTALL_PREFIX=$prefix", '-DENABLE_PROGRAMS=OFF', '-DENABLE_TESTING=OFF', '-DGEN_FILES=OFF', '-DMBEDTLS_FATAL_WARNINGS=OFF',
+    '-DCMAKE_C_FLAGS=-DMBEDTLS_SSL_DTLS_SRTP')
 foreach ($step in @(@{args=$configure; log='configure'}, @{args=@('--build',$build,'--parallel','6');log='build'}, @{args=@('--install',$build);log='install'})) {
     $result = Invoke-Recorded $cmake $step.args (Join-Path $ProjectRoot "out/phase5/logs/mbedtls-$($step.log).log")
     if ($result.exitCode) { throw "MbedTLS failed: $($result.log)" }
+}
+$installedCfg = Join-Path $prefix 'include/mbedtls/mbedtls_config.h'
+if (Test-Path -LiteralPath $installedCfg) {
+    $raw = Get-Content -LiteralPath $installedCfg -Raw
+    $raw = $raw -replace '//#define MBEDTLS_SSL_DTLS_SRTP', '#define MBEDTLS_SSL_DTLS_SRTP'
+    Set-Content -LiteralPath $installedCfg -Value $raw -NoNewline
 }

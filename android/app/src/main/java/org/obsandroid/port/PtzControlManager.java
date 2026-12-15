@@ -3,7 +3,6 @@ package org.obsandroid.port;
 
 import android.content.Context;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
@@ -50,13 +49,7 @@ import org.json.JSONObject;
  */
 public final class PtzControlManager {
     private static final String TAG = "ObsPtzControl";
-    private static final HandlerThread sNetThread = new HandlerThread("OBS-PTZ");
-    private static final Handler sNet;
-
-    static {
-        sNetThread.start();
-        sNet = new Handler(sNetThread.getLooper());
-    }
+    private static final IdleWorkers sNet = new IdleWorkers("OBS-PTZ");
 
     private static final Object sLock = new Object();
     private static volatile Context sAppCtx;

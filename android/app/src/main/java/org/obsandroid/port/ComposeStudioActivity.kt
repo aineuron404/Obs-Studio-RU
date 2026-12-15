@@ -3,6 +3,7 @@ package org.obsandroid.port
 
 import android.app.Dialog
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -28,6 +29,8 @@ import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -65,8 +68,13 @@ class ComposeStudioActivity : ComponentActivity() {
     private val engineExec = Executors.newSingleThreadExecutor { r -> Thread(r, "OBS-KmpEngine") }
     private val meterExec = Executors.newSingleThreadExecutor { r -> Thread(r, "OBS-KmpMeter") }
     private val importExec = Executors.newSingleThreadExecutor { r -> Thread(r, "OBS-KmpImport") }
+    private val pcRemoteExec = Executors.newFixedThreadPool(2) { r -> Thread(r, "OBS-PcRemote") }
+    private val pcShotExec = Executors.newFixedThreadPool(2) { r -> Thread(r, "OBS-PcShot") }
     private val engineDispatcher = engineExec.asCoroutineDispatcher()
     private val meterDispatcher = meterExec.asCoroutineDispatcher()
+    private val pcRemoteDispatcher = pcRemoteExec.asCoroutineDispatcher()
+    private val pcShotDispatcher = pcShotExec.asCoroutineDispatcher()
+    @Volatile private var cachedLocalFilterIds: Set<String>? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var editorBackCallback: androidx.activity.OnBackPressedCallback? = null
     private val foregroundState = mutableStateOf(true)
@@ -178,39 +186,75 @@ class ComposeStudioActivity : ComponentActivity() {
     )
 
     private val bridge = object : ObsStudioBridge {
-        override suspend fun getState(): ObsStudioState = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext ObsStudioState(connected = false)
-            val raw = try { NativeBridge.flutterGetState() } catch (_: Throwable) { "" }
-            parseState(raw)
+        override suspend fun getState(): ObsStudioState {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                val localIds = loadLocalFilterIds()
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getUnifiedStudioStateJson(localIds) } catch (_: Throwable) { "" }
+                    parseState(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext ObsStudioState(connected = false)
+                val raw = try { NativeBridge.flutterGetState() } catch (_: Throwable) { "" }
+                parseState(raw)
+            }
         }
 
-        override suspend fun getCollections(): ObsSceneCollections = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext ObsSceneCollections()
-            val data = JSONObject(NativeBridge.flutterGetCollections())
-            val entries = data.optJSONArray("collections")
-            val collections = (0 until (entries?.length() ?: 0)).mapNotNull { index ->
-                val entry = entries?.optJSONObject(index) ?: return@mapNotNull null
-                ObsSceneCollection(entry.optString("id"), entry.optString("name"))
+        override suspend fun getCollections(): ObsSceneCollections {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getCollectionsJson() } catch (_: Throwable) { "{}" }
+                    val data = JSONObject(raw)
+                    val entries = data.optJSONArray("collections")
+                    val collections = (0 until (entries?.length() ?: 0)).mapNotNull { index ->
+                        val entry = entries?.optJSONObject(index) ?: return@mapNotNull null
+                        ObsSceneCollection(entry.optString("id"), entry.optString("name"))
+                    }
+                    ObsSceneCollections(data.optString("current"), collections, emptyList())
+                }
             }
-            val templates = data.optJSONArray("templates")
-            val catalog = (0 until (templates?.length() ?: 0)).mapNotNull { index ->
-                val entry = templates?.optJSONObject(index) ?: return@mapNotNull null
-                val id = entry.optString("id")
-                val name = entry.optString("name")
-                if (id.isBlank() || name.isBlank()) return@mapNotNull null
-                ObsSceneTemplate(id, name, entry.optString("description"))
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext ObsSceneCollections()
+                val data = JSONObject(NativeBridge.flutterGetCollections())
+                val entries = data.optJSONArray("collections")
+                val collections = (0 until (entries?.length() ?: 0)).mapNotNull { index ->
+                    val entry = entries?.optJSONObject(index) ?: return@mapNotNull null
+                    ObsSceneCollection(entry.optString("id"), entry.optString("name"))
+                }
+                val templates = data.optJSONArray("templates")
+                val catalog = (0 until (templates?.length() ?: 0)).mapNotNull { index ->
+                    val entry = templates?.optJSONObject(index) ?: return@mapNotNull null
+                    val id = entry.optString("id")
+                    val name = entry.optString("name")
+                    if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                    ObsSceneTemplate(id, name, entry.optString("description"))
+                }
+                ObsSceneCollections(data.optString("current"), collections, catalog)
             }
-            ObsSceneCollections(data.optString("current"), collections, catalog)
         }
 
         override suspend fun getAudioLevels(): Map<String, ObsAudioLevel> = withContext(meterDispatcher) {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                val raw = try { ObsPcRemoteClient.get().getAudioLevelsJson() } catch (_: Throwable) { "{}" }
+                return@withContext parseAudioLevels(raw)
+            }
             if (!engineReady || switchingMode) return@withContext emptyMap()
             val raw = try { NativeBridge.flutterGetAudioLevels() } catch (_: Throwable) { "" }
             parseAudioLevels(raw)
         }
 
-        override suspend fun executeAction(action: String, params: Map<String, Any?>): ObsActionResult =
-            withContext(engineDispatcher) {
+        override suspend fun executeAction(action: String, params: Map<String, Any?>): ObsActionResult {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val payload = mapToJson(params + ("action" to action)).toString()
+                    val raw = try { ObsPcRemoteClient.get().executeActionJson(payload) } catch (t: Throwable) {
+                        return@withContext ObsActionResult(false, t.message ?: "Error")
+                    }
+                    parseActionResult(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
                 if (!engineReady || switchingMode) return@withContext ObsActionResult(false, "Motor no listo")
                 val payload = mapToJson(params + ("action" to action)).toString()
                 val raw = try { NativeBridge.flutterExecuteAction(payload) } catch (t: Throwable) {
@@ -218,9 +262,19 @@ class ComposeStudioActivity : ComponentActivity() {
                 }
                 parseActionResult(raw)
             }
+        }
 
-        override suspend fun sceneSourceAction(action: String, params: Map<String, Any?>): ObsActionResult =
-            withContext(engineDispatcher) {
+        override suspend fun sceneSourceAction(action: String, params: Map<String, Any?>): ObsActionResult {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val payload = mapToJson(params + ("action" to action)).toString()
+                    val raw = try { ObsPcRemoteClient.get().sceneSourceActionJson(payload) } catch (t: Throwable) {
+                        return@withContext ObsActionResult(false, t.message ?: "Error")
+                    }
+                    parseActionResult(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
                 if (!engineReady || switchingMode) return@withContext ObsActionResult(false, "Motor no listo")
                 val payload = mapToJson(params + ("action" to action)).toString()
                 val raw = try { NativeBridge.flutterSceneSourceAction(payload) } catch (t: Throwable) {
@@ -228,71 +282,134 @@ class ComposeStudioActivity : ComponentActivity() {
                 }
                 parseActionResult(raw)
             }
-
-        override suspend fun getCatalog(): ObsCatalog = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext ObsCatalog()
-            val raw = try { NativeBridge.flutterGetCatalog() } catch (_: Throwable) { "" }
-            parseCatalog(raw)
         }
 
-        override suspend fun getProperties(sourceName: String, filterName: String): List<ObsProperty> =
-            withContext(engineDispatcher) {
+        override suspend fun getCatalog(): ObsCatalog {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                val localIds = loadLocalFilterIds()
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getCatalogJson(localIds) } catch (_: Throwable) { "" }
+                    parseCatalog(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext ObsCatalog()
+                val raw = try { NativeBridge.flutterGetCatalog() } catch (_: Throwable) { "" }
+                parseCatalog(raw)
+            }
+        }
+
+        override suspend fun getProperties(sourceName: String, filterName: String): List<ObsProperty> {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getPropertiesJson(sourceName, filterName) } catch (_: Throwable) { "" }
+                    parseProperties(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
                 if (!engineReady || switchingMode) return@withContext emptyList()
                 val raw = try { NativeBridge.flutterGetProperties(sourceName, filterName) } catch (_: Throwable) { "" }
                 parseProperties(raw)
             }
+        }
 
         override suspend fun updateProperties(
             sourceName: String,
             values: Map<String, Any?>,
             filterName: String,
-        ): List<ObsProperty>? = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext null
-            val raw = try {
-                NativeBridge.flutterUpdateProperties(sourceName, filterName, mapToJson(values).toString())
-            } catch (_: Throwable) { "" }
-            if (raw.isNullOrEmpty()) return@withContext null
-            val obj = try { JSONObject(raw) } catch (_: Throwable) { return@withContext null }
-            if (!obj.optBoolean("ok", false)) return@withContext null
-            parsePropertiesArray(obj.optJSONArray("properties"))
+        ): List<ObsProperty>? {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try {
+                        ObsPcRemoteClient.get().updatePropertiesJson(sourceName, filterName, mapToJson(values).toString())
+                    } catch (_: Throwable) { "" }
+                    if (raw.isNullOrEmpty()) return@withContext null
+                    val obj = try { JSONObject(raw) } catch (_: Throwable) { return@withContext null }
+                    if (!obj.optBoolean("ok", false)) return@withContext null
+                    parsePropertiesArray(obj.optJSONArray("properties"))
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext null
+                val raw = try {
+                    NativeBridge.flutterUpdateProperties(sourceName, filterName, mapToJson(values).toString())
+                } catch (_: Throwable) { "" }
+                if (raw.isNullOrEmpty()) return@withContext null
+                val obj = try { JSONObject(raw) } catch (_: Throwable) { return@withContext null }
+                if (!obj.optBoolean("ok", false)) return@withContext null
+                parsePropertiesArray(obj.optJSONArray("properties"))
+            }
         }
 
         override suspend fun clickPropertyButton(
             sourceName: String,
             propName: String,
             filterName: String,
-        ): List<ObsProperty>? = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext null
-            val raw = try {
-                NativeBridge.flutterClickPropertyButton(sourceName, filterName, propName)
-            } catch (_: Throwable) { "" }
-            if (raw.isNullOrEmpty()) return@withContext null
-            val obj = try { JSONObject(raw) } catch (_: Throwable) { return@withContext null }
-            parsePropertiesArray(obj.optJSONArray("properties"))
+        ): List<ObsProperty>? {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getPropertiesJson(sourceName, filterName) } catch (_: Throwable) { "" }
+                    if (raw.isNullOrEmpty()) return@withContext null
+                    val obj = try { JSONObject(raw) } catch (_: Throwable) { return@withContext null }
+                    parsePropertiesArray(obj.optJSONArray("properties"))
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext null
+                val raw = try {
+                    NativeBridge.flutterClickPropertyButton(sourceName, filterName, propName)
+                } catch (_: Throwable) { "" }
+                if (raw.isNullOrEmpty()) return@withContext null
+                val obj = try { JSONObject(raw) } catch (_: Throwable) { return@withContext null }
+                parsePropertiesArray(obj.optJSONArray("properties"))
+            }
         }
 
-        override suspend fun getFilters(sourceName: String): List<ObsFilterItem> = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext emptyList()
-            val raw = try { NativeBridge.flutterGetFilters(sourceName) } catch (_: Throwable) { "" }
-            parseFilters(raw)
+        override suspend fun getFilters(sourceName: String): List<ObsFilterItem> {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getFiltersArrayJson(sourceName) } catch (_: Throwable) { "" }
+                    parseFilters(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext emptyList()
+                val raw = try { NativeBridge.flutterGetFilters(sourceName) } catch (_: Throwable) { "" }
+                parseFilters(raw)
+            }
         }
 
-        override suspend fun filterAction(action: String, params: Map<String, Any?>): ObsActionResult =
-            withContext(engineDispatcher) {
+        override suspend fun filterAction(action: String, params: Map<String, Any?>): ObsActionResult {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val payload = mapToJson(params + ("action" to action)).toString()
+                    val raw = try { ObsPcRemoteClient.get().filterActionJson(payload) } catch (_: Throwable) { "" }
+                    parseActionResult(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
                 if (!engineReady || switchingMode) return@withContext ObsActionResult(false)
                 val payload = mapToJson(params + ("action" to action)).toString()
                 val raw = try { NativeBridge.flutterFilterAction(payload) } catch (_: Throwable) { "" }
                 parseActionResult(raw)
             }
-
-        override suspend fun getSettings(): ObsDirectSettings = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext ObsDirectSettings()
-            val raw = try { NativeBridge.flutterGetSettings() } catch (_: Throwable) { "" }
-            parseSettings(raw)
         }
 
-        override suspend fun saveSettings(settings: ObsDirectSettings): Boolean = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext false
+        override suspend fun getSettings(): ObsDirectSettings {
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().getSettingsJson() } catch (_: Throwable) { "" }
+                    parseSettings(raw)
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext ObsDirectSettings()
+                val raw = try { NativeBridge.flutterGetSettings() } catch (_: Throwable) { "" }
+                parseSettings(raw)
+            }
+        }
+
+        override suspend fun saveSettings(settings: ObsDirectSettings): Boolean {
             val obj = JSONObject().apply {
                 put("platform", settings.platform)
                 put("server", settings.server)
@@ -308,9 +425,19 @@ class ComposeStudioActivity : ComponentActivity() {
                 put("outW", settings.outW)
                 put("outH", settings.outH)
                 put("fps", settings.fps)
+                if (settings.profile.isNotEmpty()) put("profile", settings.profile)
             }
-            val raw = try { NativeBridge.flutterSaveSettings(obj.toString()) } catch (_: Throwable) { "" }
-            try { JSONObject(raw).optBoolean("ok", false) } catch (_: Throwable) { false }
+            if (ObsPcRemoteClient.get().isConnected()) {
+                return withContext(pcRemoteDispatcher) {
+                    val raw = try { ObsPcRemoteClient.get().saveSettingsJson(obj.toString()) } catch (_: Throwable) { "" }
+                    try { JSONObject(raw).optBoolean("ok", false) } catch (_: Throwable) { false }
+                }
+            }
+            return withContext(engineDispatcher) {
+                if (!engineReady || switchingMode) return@withContext false
+                val raw = try { NativeBridge.flutterSaveSettings(obj.toString()) } catch (_: Throwable) { "" }
+                try { JSONObject(raw).optBoolean("ok", false) } catch (_: Throwable) { false }
+            }
         }
 
         // ---- Live Graphics (Lower Third, Bible, Timer, Scoreboard, Advanced Titles) ----
@@ -519,9 +646,147 @@ class ComposeStudioActivity : ComponentActivity() {
             mainHandler.post { FloatingSceneOverlay.toggleFromTools(this@ComposeStudioActivity) }
         }
 
+        override fun openPictureInPicture(mode: Int) {
+            mainHandler.post { ObsHost.openPictureInPicture(mode) }
+        }
+
         override fun openWebRemoteQr() {
             mainHandler.post { WebRemoteServer.showQrDialog(this@ComposeStudioActivity) }
         }
+
+        override suspend fun pcRemoteGetSavedConfig(): PcRemoteConfig = withContext(pcRemoteDispatcher) {
+            try {
+                val j = JSONObject(ObsPcRemoteClient.loadSavedConfigJson(this@ComposeStudioActivity))
+                val recArr = j.optJSONArray("recent")
+                val rec = mutableListOf<String>()
+                if (recArr != null) {
+                    for (i in 0 until recArr.length()) {
+                        val s = recArr.optString(i, "")
+                        if (s.isNotEmpty()) rec.add(s)
+                    }
+                }
+                PcRemoteConfig(
+                    host = j.optString("host", ""),
+                    port = j.optInt("port", 4455),
+                    password = j.optString("password", ""),
+                    recent = rec,
+                )
+            } catch (_: Throwable) {
+                PcRemoteConfig()
+            }
+        }
+
+        override suspend fun pcRemoteConnect(host: String, port: Int, password: String): PcRemoteState =
+            withContext(pcRemoteDispatcher) {
+                val raw = ObsPcRemoteClient.get().connect(host, port, password)
+                val parsed = parsePcRemoteState(raw)
+                if (parsed.connected) {
+                    ObsPcRemoteClient.saveConfig(this@ComposeStudioActivity, parsed.host.ifEmpty { host }, parsed.port, password)
+                }
+                parsed
+            }
+
+        override suspend fun pcRemoteDisconnect() = withContext(pcRemoteDispatcher) {
+            ObsPcRemoteClient.get().disconnect()
+            Unit
+        }
+
+        override suspend fun pcRemoteGetState(scene: String): PcRemoteState {
+            val localIds = loadLocalFilterIds()
+            return withContext(pcRemoteDispatcher) {
+                parsePcRemoteState(ObsPcRemoteClient.get().getStudioStateJson(scene, localIds))
+            }
+        }
+
+        override suspend fun pcRemoteGetScreenshot(sourceName: String, width: Int, height: Int, quality: Int): String? =
+            withContext(pcShotDispatcher) {
+                try {
+                    val j = JSONObject(ObsPcRemoteClient.get().getScreenshotJson(sourceName, width, height, quality))
+                    if (j.optBoolean("ok", false)) j.optString("imageBase64", "").ifEmpty { null } else null
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+        override suspend fun pcRemoteGetScreenshotImage(sourceName: String, width: Int, height: Int, quality: Int): ImageBitmap? =
+            withContext(pcShotDispatcher) {
+                try {
+                    val bytes = ObsPcRemoteClient.get().getScreenshotBytes(sourceName, width, height, quality)
+                    if (bytes == null || bytes.isEmpty()) return@withContext null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+        override suspend fun pcRemoteAction(action: String, params: Map<String, Any?>): ObsActionResult =
+            withContext(pcRemoteDispatcher) {
+                val body = mapToJsonObject(params + ("action" to action)).toString()
+                parsePcActionResult(ObsPcRemoteClient.get().executeActionJson(body))
+            }
+
+        override suspend fun pcRemoteGetFilters(sourceName: String): Pair<List<PcRemoteFilter>, List<PcRemoteFilterKind>> {
+            val localIds = loadLocalFilterIds()
+            return withContext(pcRemoteDispatcher) {
+                try {
+                    val j = JSONObject(ObsPcRemoteClient.get().getSourceFiltersJson(sourceName, localIds))
+                    val fList = mutableListOf<PcRemoteFilter>()
+                    val fArr = j.optJSONArray("filters")
+                    if (fArr != null) {
+                        for (i in 0 until fArr.length()) {
+                            val o = fArr.optJSONObject(i) ?: continue
+                            fList.add(
+                                PcRemoteFilter(
+                                    name = o.optString("name", ""),
+                                    kind = o.optString("kind", ""),
+                                    label = o.optString("label", ""),
+                                    category = o.optString("category", "video"),
+                                    common = o.optBoolean("common", false),
+                                    enabled = o.optBoolean("enabled", true),
+                                    index = o.optInt("index", i),
+                                ),
+                            )
+                        }
+                    }
+                    val kList = parsePcFilterKinds(j.optJSONArray("availableKinds"))
+                    Pair(fList, kList)
+                } catch (_: Throwable) {
+                    Pair(emptyList(), emptyList())
+                }
+            }
+        }
+
+        override suspend fun pcRemoteGetFilterDetail(sourceName: String, filterName: String, kind: String): PcRemoteFilterDetail? =
+            withContext(pcRemoteDispatcher) {
+                try {
+                    val j = JSONObject(ObsPcRemoteClient.get().getFilterDetailJson(sourceName, filterName, kind))
+                    if (!j.optBoolean("ok", false)) return@withContext null
+                    val merged = j.optJSONObject("merged") ?: JSONObject()
+                    val map = linkedMapOf<String, Any?>()
+                    val it = merged.keys()
+                    while (it.hasNext()) {
+                        val k = it.next()
+                        val v = merged.opt(k)
+                        if (v != null && v != JSONObject.NULL) map[k] = v
+                    }
+                    PcRemoteFilterDetail(
+                        source = sourceName,
+                        name = j.optString("name", filterName),
+                        kind = j.optString("kind", kind),
+                        label = j.optString("label", filterName),
+                        enabled = j.optBoolean("enabled", true),
+                        settings = map,
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+        override suspend fun pcRemoteFilterAction(action: String, params: Map<String, Any?>): ObsActionResult =
+            withContext(pcRemoteDispatcher) {
+                val body = mapToJsonObject(params + ("action" to action)).toString()
+                parsePcActionResult(ObsPcRemoteClient.get().filterActionJson(body))
+            }
 
         override fun openGraphicsDriverSettings(): Boolean {
             mainHandler.post { ObsHost.openGraphicsDriverSettings(this@ComposeStudioActivity) }
@@ -661,6 +926,7 @@ class ComposeStudioActivity : ComponentActivity() {
                 NativeBridge.registerChatHost(NativeChatManager::class.java)
                 NativeBridge.registerBrowserDockHost(CustomBrowserDockManager::class.java)
                 NativeBridge.registerNdiHost(ObsHost::class.java)
+                NativeBridge.registerPtpHost(UsbPtpController::class.java)
                 NativeBridge.registerVtuberHost(ObsHost::class.java)
                 NativeBridge.registerGraphicsHost(LiveGraphicsManager::class.java)
                 NativeBridge.registerBgSegmenterHost(BgSegmenterManager::class.java)
@@ -874,6 +1140,10 @@ class ComposeStudioActivity : ComponentActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == ScreenCaptureController.REQUEST_CODE) {
+            ScreenCaptureController.complete(this, resultCode, data)
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_PICK_BUG_MEDIA) {
             val def = pendingBugPick
@@ -987,6 +1257,8 @@ class ComposeStudioActivity : ComponentActivity() {
         engineExec.shutdown()
         meterExec.shutdown()
         importExec.shutdown()
+        pcRemoteExec.shutdownNow()
+        pcShotExec.shutdownNow()
         super.onDestroy()
     }
 
@@ -1043,6 +1315,7 @@ class ComposeStudioActivity : ComponentActivity() {
                     if (s.isNotEmpty()) scenes.add(s)
                 }
             }
+            val pcRemote = j.optBoolean("pcRemoteMode", j.optString("engineMode", "") == "pc_remote")
             val sources = mutableListOf<ObsSourceItem>()
             val srcArr = j.optJSONArray("sources")
             if (srcArr != null) {
@@ -1067,8 +1340,7 @@ class ComposeStudioActivity : ComponentActivity() {
                         ),
                     )
                 }
-                // obs_scene_enum_items returns bottom-to-top draw order; reverse so index 0 is topmost layer
-                // (matching OBS Desktop layer stack and top-down preview touch hit-testing).
+                // Both libobs and unified PC Remote return bottom-to-top draw order; reverse so index 0 is topmost layer.
                 sources.reverse()
             }
             val audio = mutableListOf<ObsAudioChannel>()
@@ -1122,8 +1394,13 @@ class ComposeStudioActivity : ComponentActivity() {
 
             val pss = health?.optInt("process_pss_mb", 0) ?: 0
             val fallbackRam = (health?.optInt("java_heap_mb", 0) ?: 0) + (health?.optInt("native_heap_mb", 0) ?: 0)
+            val directRam = j.optInt("ramMb", 0)
             ObsStudioState(
                 connected = true,
+                pcRemoteMode = pcRemote,
+                pcRemoteHost = j.optString("pcRemoteHost", j.optString("host", "")),
+                pcRemotePort = j.optInt("pcRemotePort", j.optInt("port", 4455)),
+                pcObsVersion = j.optString("pcObsVersion", j.optString("obsVersion", "")),
                 streaming = j.optBoolean("streaming", false),
                 recording = j.optBoolean("recording", false),
                 studioMode = j.optBoolean("studioMode", false),
@@ -1139,11 +1416,15 @@ class ComposeStudioActivity : ComponentActivity() {
                 tempC = health?.optDouble("temp_c", 0.0) ?: 0.0,
                 battery = health?.optInt("battery", -1) ?: -1,
                 charging = health?.optBoolean("charging", false) ?: false,
-                ramMb = if (pss > 0) pss else fallbackRam,
+                ramMb = when {
+                    pss > 0 -> pss
+                    fallbackRam > 0 -> fallbackRam
+                    else -> directRam
+                },
                 canUndo = j.optBoolean("canUndo", false),
                 canRedo = j.optBoolean("canRedo", false),
                 screenCaptureStatus = health?.optString("screen_capture", "stopped") ?: "stopped",
-                appVersion = health?.optString("app_version", "") ?: "",
+                appVersion = (health?.optString("app_version", "") ?: "").ifEmpty { j.optString("appVersion", "") },
                 activeScene = j.optString("activeScene", ""),
                 previewScene = j.optString("previewScene", ""),
                 scenes = scenes,
@@ -1408,6 +1689,13 @@ class ComposeStudioActivity : ComponentActivity() {
         if (raw.isNullOrEmpty()) return ObsDirectSettings()
         return try {
             val j = JSONObject(raw)
+            val profList = mutableListOf<String>()
+            j.optJSONArray("profiles")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "")
+                    if (p.isNotEmpty()) profList.add(p)
+                }
+            }
             ObsDirectSettings(
                 platform = j.optString("platform", "custom_rtmp"),
                 server = j.optString("server", ""),
@@ -1424,9 +1712,141 @@ class ComposeStudioActivity : ComponentActivity() {
                 outH = j.optInt("outH", 720),
                 fps = j.optInt("fps", 30),
                 graphicsRenderer = j.optString("graphicsRenderer", ""),
+                profile = j.optString("profile", ""),
+                profiles = profList,
             )
         } catch (_: Throwable) {
             ObsDirectSettings()
+        }
+    }
+
+    private suspend fun loadLocalFilterIds(): Set<String> {
+        cachedLocalFilterIds?.let { return it }
+        return withContext(engineDispatcher) {
+            if (!engineReady || switchingMode) return@withContext emptySet()
+            val raw = try { NativeBridge.flutterGetCatalog() } catch (_: Throwable) { "" }
+            val ids = ObsPcRemoteClient.parseLocalFilterIds(raw)
+            if (ids.isNotEmpty()) cachedLocalFilterIds = ids
+            ids
+        }
+    }
+
+    private fun mapToJsonObject(map: Map<*, *>): JSONObject {
+        val o = JSONObject()
+        for ((k, v) in map) {
+            val key = k?.toString() ?: continue
+            when (v) {
+                null -> Unit
+                is Map<*, *> -> o.put(key, mapToJsonObject(v))
+                is List<*> -> {
+                    val arr = JSONArray()
+                    v.forEach { item -> arr.put(if (item is Map<*, *>) mapToJsonObject(item) else item) }
+                    o.put(key, arr)
+                }
+                else -> o.put(key, v)
+            }
+        }
+        return o
+    }
+
+    private fun parsePcActionResult(raw: String?): ObsActionResult {
+        if (raw.isNullOrEmpty()) return ObsActionResult(false)
+        return try {
+            val j = JSONObject(raw)
+            ObsActionResult(
+                ok = j.optBoolean("ok", false),
+                error = j.optString("error", ""),
+                name = j.optString("name", ""),
+            )
+        } catch (_: Throwable) {
+            ObsActionResult(false)
+        }
+    }
+
+    private fun parsePcFilterKinds(arr: JSONArray?): List<PcRemoteFilterKind> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<PcRemoteFilterKind>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                PcRemoteFilterKind(
+                    id = o.optString("id", ""),
+                    label = o.optString("label", ""),
+                    category = o.optString("category", "video"),
+                    common = o.optBoolean("common", false),
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun parsePcRemoteState(raw: String?): PcRemoteState {
+        if (raw.isNullOrEmpty()) return PcRemoteState()
+        return try {
+            val j = JSONObject(raw)
+            val scenes = mutableListOf<String>()
+            val sArr = j.optJSONArray("scenes")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    val nm = sArr.optString(i, "")
+                    if (nm.isNotEmpty()) scenes.add(nm)
+                }
+            }
+            val sources = mutableListOf<PcRemoteSource>()
+            val srcArr = j.optJSONArray("sources")
+            if (srcArr != null) {
+                for (i in 0 until srcArr.length()) {
+                    val o = srcArr.optJSONObject(i) ?: continue
+                    sources.add(
+                        PcRemoteSource(
+                            id = o.optInt("id", -1),
+                            name = o.optString("name", ""),
+                            kind = o.optString("kind", ""),
+                            visible = o.optBoolean("visible", true),
+                            locked = o.optBoolean("locked", false),
+                            index = o.optInt("index", i),
+                        ),
+                    )
+                }
+            }
+            val audio = mutableListOf<PcRemoteAudio>()
+            val aArr = j.optJSONArray("audio")
+            if (aArr != null) {
+                for (i in 0 until aArr.length()) {
+                    val o = aArr.optJSONObject(i) ?: continue
+                    audio.add(
+                        PcRemoteAudio(
+                            name = o.optString("name", ""),
+                            kind = o.optString("kind", ""),
+                            muted = o.optBoolean("muted", false),
+                            volume = o.optDouble("volume", 1.0).toFloat(),
+                        ),
+                    )
+                }
+            }
+            PcRemoteState(
+                ok = j.optBoolean("ok", false),
+                connected = j.optBoolean("connected", false),
+                host = j.optString("host", ""),
+                port = j.optInt("port", 4455),
+                obsVersion = j.optString("obsVersion", ""),
+                obsWebSocketVersion = j.optString("obsWebSocketVersion", ""),
+                error = j.optString("error", ""),
+                studioMode = j.optBoolean("studioMode", false),
+                activeScene = j.optString("activeScene", ""),
+                previewScene = j.optString("previewScene", ""),
+                inspectedScene = j.optString("inspectedScene", ""),
+                streaming = j.optBoolean("streaming", false),
+                recording = j.optBoolean("recording", false),
+                fps = j.optDouble("fps", 0.0),
+                cpuUsage = j.optDouble("cpuUsage", 0.0),
+                scenes = scenes,
+                sources = sources,
+                audio = audio,
+                filterKinds = parsePcFilterKinds(j.optJSONArray("filterKinds")),
+            )
+        } catch (_: Throwable) {
+            PcRemoteState()
         }
     }
 }

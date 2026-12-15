@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,10 +40,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
@@ -57,8 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.time.TimeSource
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -100,6 +106,9 @@ fun ObsStudioApp(
         var extraLiveCount by remember { mutableStateOf(0) }
         var levels by remember { mutableStateOf<Map<String, ObsAudioLevel>>(emptyMap()) }
         var catalog by remember { mutableStateOf(ObsCatalog()) }
+        var catalogPcMode by remember { mutableStateOf<Boolean?>(null) }
+        var pcProgramBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+        var pcPreviewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
         var activeTab by remember { mutableStateOf(StudioTab.Sources) }
         var selectedSourceId by remember { mutableStateOf<Long?>(null) }
         var canvasDragging by remember { mutableStateOf(false) }
@@ -114,6 +123,7 @@ fun ObsStudioApp(
         var showAddScene by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
         var showMultistream by remember { mutableStateOf(false) }
+        var showPcRemote by remember { mutableStateOf(false) }
         var showUiSwitcher by remember { mutableStateOf(false) }
         var confirmSwitchTarget by remember { mutableStateOf<String?>(null) }
         var editingBugIndex by remember { mutableStateOf<Int?>(null) }
@@ -138,7 +148,7 @@ fun ObsStudioApp(
         }
 
         val anyModalOpen = showCollections || showVtuber || cropTarget != null || propsSource != null || filterTarget != null || showAddSource ||
-            showAddScene || showSettings || showMultistream || showUiSwitcher ||
+            showAddScene || showSettings || showMultistream || showPcRemote || showUiSwitcher ||
             confirmSwitchTarget != null || editingBugIndex != null || safeLockOpen
 
         fun executeUiSwitch(targetMode: String, stopOutputsFirst: Boolean) {
@@ -173,12 +183,48 @@ fun ObsStudioApp(
             val s = bridge.getState()
             state = s
             if (s.connected) {
-                if (includeMultistream) {
+                if (includeMultistream && !s.pcRemoteMode) {
                     extraLiveCount = bridge.getMultistream().extraActiveCount
+                } else if (s.pcRemoteMode) {
+                    extraLiveCount = 0
                 }
-                if (catalog.sources.isEmpty()) {
+                if (catalog.sources.isEmpty() || catalogPcMode != s.pcRemoteMode) {
                     catalog = bridge.getCatalog()
+                    catalogPcMode = s.pcRemoteMode
                 }
+            }
+            if (!s.pcRemoteMode) {
+                pcProgramBitmap = null
+                pcPreviewBitmap = null
+            }
+        }
+
+        // Continuous back-to-back HD PC OBS preview stream (parallel Preview+Program in Studio Mode)
+        LaunchedEffect(isForeground, state.pcRemoteMode, state.studioMode, state.activeScene, state.previewScene, safeLockOpen) {
+            if (!isForeground || !state.pcRemoteMode || safeLockOpen) return@LaunchedEffect
+            while (true) {
+                val mark = TimeSource.Monotonic.markNow()
+                val prog = state.activeScene
+                val studio = state.studioMode
+                val prev = if (studio) state.previewScene else ""
+                if (studio && prog.isNotEmpty() && prev.isNotEmpty() && prev != prog) {
+                    coroutineScope {
+                        val pDef = async { bridge.pcRemoteGetScreenshotImage(prog, width = 960, height = 0, quality = 84) }
+                        val vDef = async { bridge.pcRemoteGetScreenshotImage(prev, width = 960, height = 0, quality = 84) }
+                        pDef.await()?.let { pcProgramBitmap = it }
+                        vDef.await()?.let { pcPreviewBitmap = it }
+                    }
+                } else if (prog.isNotEmpty()) {
+                    bridge.pcRemoteGetScreenshotImage(prog, width = 1280, height = 0, quality = 88)?.let { bmp ->
+                        pcProgramBitmap = bmp
+                        if (prev.isNotEmpty()) pcPreviewBitmap = bmp
+                    }
+                } else {
+                    delay(120L)
+                    continue
+                }
+                val waitMs = (28L - mark.elapsedNow().inWholeMilliseconds).coerceIn(0L, 28L)
+                if (waitMs > 0L) delay(waitMs)
             }
         }
 
@@ -282,16 +328,34 @@ fun ObsStudioApp(
         if (showSettings) {
             SettingsDialog(
                 bridge = bridge,
+                pcRemoteMode = state.pcRemoteMode,
+                pcRemoteHost = state.pcRemoteHost,
                 onDismiss = { showSettings = false },
                 onSaved = {
                     showSettings = false
-                    toastMsg = "Ajustes guardados"
+                    toastMsg = if (state.pcRemoteMode) "Ajustes aplicados en OBS PC" else "Ajustes guardados"
                     scope.launch { refreshNow() }
                 },
                 onSwitchUi = { target ->
                     showSettings = false
                     requestUiSwitch(target)
                 },
+            )
+        }
+        if (showPcRemote) {
+            PcRemoteStudioDialog(
+                bridge = bridge,
+                state = state,
+                onConnectedChanged = { connectedPc ->
+                    catalogPcMode = null
+                    if (!connectedPc) {
+                        pcProgramBitmap = null
+                        pcPreviewBitmap = null
+                    }
+                    scope.launch { refreshNow() }
+                },
+                onDismiss = { showPcRemote = false },
+                onToast = { toastMsg = it },
             )
         }
         if (showUiSwitcher) {
@@ -431,7 +495,37 @@ fun ObsStudioApp(
                 }
 
                 @Composable
+                fun remoteImageSurface(bmp: ImageBitmap?): @Composable (Modifier) -> Unit = { mod ->
+                    Box(modifier = mod.background(Color.Black), contentAlignment = Alignment.Center) {
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "Vista previa OBS PC",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ObsColors.OkGreen,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Recibiendo vista previa de OBS PC...",
+                                    color = ObsColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                @Composable
                 fun PreviewArea(modifier: Modifier) {
+                    val activeProgramSlot = if (state.pcRemoteMode) remoteImageSurface(pcProgramBitmap) else programSurfaceSlot
+                    val activeStudioSlot = if (state.pcRemoteMode) remoteImageSurface(pcPreviewBitmap ?: pcProgramBitmap) else studioSurfaceSlot
                     if (state.studioMode) {
                         Row(
                             modifier = modifier,
@@ -444,7 +538,7 @@ fun ObsStudioApp(
                                 onTransformDelta = ::sendTransformDeltaSync,
                                 onDraggingChanged = { canvasDragging = it },
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                                surfaceContent = studioSurfaceSlot,
+                                surfaceContent = activeStudioSlot,
                                 badgePrefix = "PREV",
                                 badgeScene = state.previewScene.ifEmpty { state.activeScene },
                                 badgeAccent = ObsColors.RecAmber,
@@ -452,7 +546,7 @@ fun ObsStudioApp(
                             ProgramMonitorCard(
                                 state = state,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                                surfaceContent = programSurfaceSlot,
+                                surfaceContent = activeProgramSlot,
                             )
                         }
                     } else {
@@ -463,7 +557,7 @@ fun ObsStudioApp(
                             onTransformDelta = ::sendTransformDeltaSync,
                             onDraggingChanged = { canvasDragging = it },
                             modifier = modifier,
-                            surfaceContent = programSurfaceSlot,
+                            surfaceContent = activeProgramSlot,
                         )
                     }
                 }
@@ -475,6 +569,7 @@ fun ObsStudioApp(
                         onOpenUiSwitcher = { showUiSwitcher = true },
                         onOpenSafeLock = { safeLockOpen = true },
                         onOpenMultistream = { showMultistream = true },
+                        onOpenPcRemote = { showPcRemote = true },
                         onOpenDocks = { activeTab = StudioTab.Panels },
                         onOpenFloatingChat = { bridge.openFloatingChat() },
                         onOpenSettings = { showSettings = true },
@@ -552,7 +647,17 @@ fun ObsStudioApp(
                                 if (cropTarget == null) PrimaryControlsStrip(
                                     state = state,
                                     extraLiveCount = extraLiveCount,
-                                    onToggleStream = { showMultistream = true },
+                                    onToggleStream = {
+                                        if (state.pcRemoteMode) {
+                                            scope.launch {
+                                                val r = bridge.executeAction("toggle_stream")
+                                                if (!r.ok && r.error.isNotEmpty()) toastMsg = r.error
+                                                refreshNow()
+                                            }
+                                        } else {
+                                            showMultistream = true
+                                        }
+                                    },
                                     onToggleRecord = {
                                         scope.launch {
                                             val r = bridge.executeAction("toggle_record")
@@ -602,6 +707,7 @@ fun ObsStudioApp(
                                             onOpenSettings = { showSettings = true },
                                             onOpenSafeLock = { safeLockOpen = true },
                                             onOpenMultistream = { showMultistream = true },
+                                            onOpenPcRemote = { showPcRemote = true },
                                             onOpenDocks = { activeTab = StudioTab.Panels },
                                             onConfigureBug = { editingBugIndex = it.index },
                                             onSwitchUi = ::requestUiSwitch,
@@ -683,7 +789,17 @@ fun ObsStudioApp(
                             if (cropTarget == null) PrimaryControlsStrip(
                                 state = state,
                                 extraLiveCount = extraLiveCount,
-                                onToggleStream = { showMultistream = true },
+                                onToggleStream = {
+                                    if (state.pcRemoteMode) {
+                                        scope.launch {
+                                            val r = bridge.executeAction("toggle_stream")
+                                            if (!r.ok && r.error.isNotEmpty()) toastMsg = r.error
+                                            refreshNow()
+                                        }
+                                    } else {
+                                        showMultistream = true
+                                    }
+                                },
                                 onToggleRecord = {
                                     scope.launch {
                                         val r = bridge.executeAction("toggle_record")
@@ -731,6 +847,7 @@ fun ObsStudioApp(
                                             onOpenSettings = { showSettings = true },
                                             onOpenSafeLock = { safeLockOpen = true },
                                             onOpenMultistream = { showMultistream = true },
+                                            onOpenPcRemote = { showPcRemote = true },
                                             onOpenDocks = { activeTab = StudioTab.Panels },
                                             onConfigureBug = { editingBugIndex = it.index },
                                             onSwitchUi = ::requestUiSwitch,
@@ -789,6 +906,7 @@ private fun TopTelemetryBar(
     onOpenUiSwitcher: () -> Unit,
     onOpenSafeLock: () -> Unit,
     onOpenMultistream: () -> Unit,
+    onOpenPcRemote: () -> Unit,
     onOpenDocks: () -> Unit,
     onOpenFloatingChat: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -858,6 +976,14 @@ private fun TopTelemetryBar(
         }
         IconButton(onClick = onOpenMultistream, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.CellTower, contentDescription = "Multistream", tint = ObsColors.Purple, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onOpenPcRemote, modifier = Modifier.size(32.dp)) {
+            Icon(
+                Icons.Default.DesktopWindows,
+                contentDescription = "Controlar OBS de PC",
+                tint = if (state.pcRemoteMode) ObsColors.OkGreen else ObsColors.TextPrimary,
+                modifier = Modifier.size(18.dp),
+            )
         }
         IconButton(onClick = onOpenDocks, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Web, contentDescription = "Paneles Web", tint = ObsColors.OkGreen, modifier = Modifier.size(18.dp))
@@ -1541,8 +1667,14 @@ private fun SelectedSourceBar(
             Spacer(Modifier.width(4.dp))
             Text("Recortar")
         }
-        IconButton(onClick = { onUndo?.invoke() }, enabled = onUndo != null) { Icon(Icons.Default.Undo, "Deshacer edición") }
-        IconButton(onClick = { onRedo?.invoke() }, enabled = onRedo != null) { Icon(Icons.Default.Redo, "Rehacer edición") }
+        IconButton(
+            onClick = { onUndo?.invoke() }, enabled = onUndo != null,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(ObsColors.SurfaceElevated),
+        ) { Icon(Icons.Default.Undo, "Deshacer edición") }
+        IconButton(
+            onClick = { onRedo?.invoke() }, enabled = onRedo != null,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(ObsColors.SurfaceElevated),
+        ) { Icon(Icons.Default.Redo, "Rehacer edición") }
         SmallChip("Subir", Icons.Default.ArrowUpward) { onMoveOrder("up") }
         SmallChip("Bajar", Icons.Default.ArrowDownward) { onMoveOrder("down") }
         SmallChip(if (source.locked) "Desbloquear" else "Bloquear", if (source.locked) Icons.Default.Lock else Icons.Default.LockOpen, onToggleLock)
@@ -1703,6 +1835,7 @@ private fun DockContent(
     onOpenSettings: () -> Unit,
     onOpenSafeLock: () -> Unit,
     onOpenMultistream: () -> Unit,
+    onOpenPcRemote: () -> Unit,
     onOpenDocks: () -> Unit,
     onConfigureBug: (ObsBugSlot) -> Unit,
     onSwitchUi: (String) -> Unit,
@@ -1954,6 +2087,10 @@ private fun DockContent(
                 ToolRow("Botón Flotante de Escenas", "Control rápido fuera de la app", Icons.Default.PictureInPictureAlt) {
                     bridge.toggleFloatingSceneOverlay()
                 }
+                ToolRow("Vista Flotante PiP (Programa / Cámara)", "Monitor flotante nativo sobre juegos o apps", Icons.Default.PictureInPicture) {
+                    bridge.openPictureInPicture(0)
+                }
+                ToolRow("Controlar OBS Studio de PC", "Escenas, fuentes, vista previa y filtros del PC por Wi-Fi", Icons.Default.DesktopWindows, onOpenPcRemote)
                 ToolRow("Control Remoto Web (QR)", "Controla OBS desde otro celular o PC", Icons.Default.QrCode2) {
                     bridge.openWebRemoteQr()
                 }
@@ -2407,6 +2544,8 @@ private fun AddSceneDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
 @Composable
 private fun SettingsDialog(
     bridge: ObsStudioBridge,
+    pcRemoteMode: Boolean = false,
+    pcRemoteHost: String = "",
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
     onSwitchUi: (String) -> Unit,
@@ -2435,15 +2574,19 @@ private fun SettingsDialog(
                     var key by remember { mutableStateOf(s.key) }
                     var obscureKey by remember { mutableStateOf(true) }
                     var encoder by remember { mutableStateOf(s.encoder) }
+                    var recFormat by remember { mutableStateOf(s.recFormat) }
                     var bitrate by remember { mutableStateOf(s.vBitrate.toFloat()) }
                     var fps by remember { mutableStateOf(s.fps) }
                     var resPreset by remember { mutableStateOf("${s.baseW}x${s.baseH}") }
+                    var recPath by remember { mutableStateOf(s.recPath) }
+                    var profile by remember { mutableStateOf(s.profile) }
                     var defaultUiMode by remember { mutableStateOf(bridge.getDefaultUiMode()) }
                     var ecoMode by remember { mutableStateOf(bridge.isEcoMode()) }
 
                     val encoders = listOf(
                         "android_mediacodec_h264" to "MediaCodec H.264 (GPU)",
                         "android_mediacodec_hevc" to "MediaCodec HEVC / H.265 (GPU)",
+                        "android_mediacodec_av1" to "MediaCodec AV1 (GPU)",
                         "android_cpu_h264" to "Android CPU H.264 (Software)",
                         "obs_x264" to "x264 (CPU nativo ARM64)",
                     )
@@ -2459,7 +2602,12 @@ private fun SettingsDialog(
                         ) {
                             Icon(Icons.Default.Settings, contentDescription = null, tint = ObsColors.Accent)
                             Spacer(Modifier.width(10.dp))
-                            Text("Ajustes de OBS Studio", color = ObsColors.TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(
+                                if (pcRemoteMode) "Ajustes OBS PC ($pcRemoteHost)" else "Ajustes de OBS Studio",
+                                color = ObsColors.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
                             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = ObsColors.TextSecondary) }
                         }
 
@@ -2467,7 +2615,31 @@ private fun SettingsDialog(
                             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Transmisión Principal (RTMP / SRT)", color = ObsColors.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            if (pcRemoteMode && s.profiles.isNotEmpty()) {
+                                Text("Perfil activo en OBS Studio de PC", color = ObsColors.OkGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    s.profiles.forEach { prof ->
+                                        FilterChip(
+                                            selected = profile == prof,
+                                            onClick = { profile = prof },
+                                            label = { Text(prof, fontSize = 11.5.sp) },
+                                        )
+                                    }
+                                }
+                            }
+                            if (pcRemoteMode) {
+                                OutlinedTextField(
+                                    value = recPath,
+                                    onValueChange = { recPath = it },
+                                    label = { Text("Carpeta de grabaciones en PC") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Text("Transmisión Principal (RTMP / SRT / RIST / WHIP)", color = ObsColors.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2483,7 +2655,7 @@ private fun SettingsDialog(
                                     )
                                 }
                             }
-                            OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("Servidor RTMP / RTMPS / SRT") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("Servidor RTMP / RTMPS / SRT / RIST / WHIP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(
                                 value = key,
                                 onValueChange = { key = it },
@@ -2539,6 +2711,22 @@ private fun SettingsDialog(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(30, 60).forEach { f ->
                                 FilterChip(selected = fps == f, onClick = { fps = f }, label = { Text("$f FPS") })
+                            }
+                        }
+
+                        if (!pcRemoteMode) {
+                            Text("Formato de grabación", color = ObsColors.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf("mp4" to "MP4", "mkv" to "MKV", "ts" to "TS", "mov" to "MOV", "flv" to "FLV").forEach { (fmt, label) ->
+                                    FilterChip(
+                                        selected = recFormat == fmt,
+                                        onClick = { recFormat = fmt },
+                                        label = { Text(label, fontSize = 11.5.sp) },
+                                    )
+                                }
                             }
                         }
 
@@ -2661,12 +2849,15 @@ private fun SettingsDialog(
                                         server = server.trim(),
                                         key = key.trim(),
                                         encoder = encoder,
+                                        recFormat = recFormat,
                                         vBitrate = bitrate.roundToInt(),
                                         baseW = w,
                                         baseH = h,
                                         outW = w,
                                         outH = h,
                                         fps = fps,
+                                        recPath = recPath.trim(),
+                                        profile = profile,
                                     ),
                                 )
                                 bridge.setDefaultUiMode(defaultUiMode)

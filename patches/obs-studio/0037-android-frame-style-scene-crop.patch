@@ -1,0 +1,98 @@
+--- a/libobs/obs-scene.c
++++ b/libobs/obs-scene.c
+@@ -21,6 +21,58 @@
+ #include "graphics/math-defs.h"
+ #include "obs-scene.h"
+ #include "obs-internal.h"
++#ifdef __ANDROID__
++#include "util/platform-android.h"
++
++struct android_render_crop_entry {
++	const void *source;
++	int left;
++	int right;
++	int top;
++	int bottom;
++};
++
++static _Thread_local struct android_render_crop_entry g_android_crop_stack[16];
++static _Thread_local int g_android_crop_depth = 0;
++
++static inline bool android_push_render_crop(const void *source, int left, int right, int top, int bottom)
++{
++	if (g_android_crop_depth >= 16)
++		return false;
++	g_android_crop_stack[g_android_crop_depth++] = (struct android_render_crop_entry){
++		.source = source,
++		.left = left,
++		.right = right,
++		.top = top,
++		.bottom = bottom,
++	};
++	return true;
++}
++
++static inline void android_pop_render_crop(bool pushed)
++{
++	if (pushed && g_android_crop_depth > 0)
++		g_android_crop_depth--;
++}
++
++bool obs_android_get_active_render_crop(const void *source, int *left, int *right, int *top, int *bottom)
++{
++	if (left) *left = 0;
++	if (right) *right = 0;
++	if (top) *top = 0;
++	if (bottom) *bottom = 0;
++	if (!source || g_android_crop_depth <= 0)
++		return false;
++	const struct android_render_crop_entry *e = &g_android_crop_stack[g_android_crop_depth - 1];
++	if (e->source != source)
++		return false;
++	if (left) *left = e->left;
++	if (right) *right = e->right;
++	if (top) *top = e->top;
++	if (bottom) *bottom = e->bottom;
++	return (e->left > 0 || e->right > 0 || e->top > 0 || e->bottom > 0);
++}
++#endif
+ 
+ const struct obs_source_info group_info;
+ 
+@@ -938,6 +990,14 @@
+ 			gs_matrix_translate3f(-(float)(item->crop.left + item->bounds_crop.left),
+ 					      -(float)(item->crop.top + item->bounds_crop.top), 0.0f);
+ 
++#ifdef __ANDROID__
++			const bool android_crop_pushed = android_push_render_crop(
++				item->source,
++				item->crop.left + item->bounds_crop.left,
++				item->crop.right + item->bounds_crop.right,
++				item->crop.top + item->bounds_crop.top,
++				item->crop.bottom + item->bounds_crop.bottom);
++#endif
+ 			if (item->user_visible && transition_active(item->show_transition)) {
+ 				const int cx = obs_source_get_width(item->source);
+ 				const int cy = obs_source_get_height(item->source);
+@@ -953,6 +1013,9 @@
+ 				obs_source_video_render(item->source);
+ 				obs_source_set_texcoords_centered(item->source, false);
+ 			}
++#ifdef __ANDROID__
++			android_pop_render_crop(android_crop_pushed);
++#endif
+ 
+ 			gs_texrender_end(item->item_render);
+ 		}
+--- a/libobs/util/platform-android.h
++++ b/libobs/util/platform-android.h
+@@ -25,6 +25,9 @@
+ EXPORT void obs_android_performance_frame(uint64_t work_ns, uint64_t target_ns, bool working);
+ EXPORT void obs_android_performance_thread_stop(void);
+ EXPORT bool obs_android_get_performance_hints_stats(char *dst, size_t capacity);
++/* Active scene-item crop during obs_scene render_item so source filters can
++ * conform their contour (rounded corners, border, shadow) to cropped bounds. */
++EXPORT bool obs_android_get_active_render_crop(const void *source, int *left, int *right, int *top, int *bottom);
+ #ifdef __cplusplus
+ }
+ #endif

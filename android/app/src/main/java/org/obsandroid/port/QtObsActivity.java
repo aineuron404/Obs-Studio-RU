@@ -118,30 +118,7 @@ public final class QtObsActivity extends QtActivity {
     }
 
     private void prepareObsAssets() {
-        File files = getFilesDir();
-        File data = new File(files, "obs-data");
-        File stamp = new File(files, ".obs-qt-assets-v4");
-        try {
-            // Native plugins and their locales can change without versionCode
-            // changing in debug builds. Refresh bundled assets after each APK
-            // update, without touching the user's OBS configuration directory.
-            String installedRevision = Long.toString(getPackageManager()
-                    .getPackageInfo(getPackageName(), 0).lastUpdateTime);
-            String extractedRevision = stamp.exists()
-                    ? new String(java.nio.file.Files.readAllBytes(stamp.toPath()),
-                            java.nio.charset.StandardCharsets.US_ASCII) : "";
-            if (!installedRevision.equals(extractedRevision)
-                    || !new File(data, "obs-studio/striped_line.effect").exists()) {
-                copyAssets("libobs", data);
-                copyAssets("obs-modules", new File(files, "obs-modules"));
-                copyAssets("obs-studio", new File(data, "obs-studio"));
-                try (FileOutputStream output = new FileOutputStream(stamp)) {
-                    output.write(installedRevision.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-                }
-            }
-        } catch (Exception e) {
-            Log.e("QtObsActivity", "Failed to extract OBS assets", e);
-        }
+        ObsHost.prepareObsAssets(this);
     }
 
     public static String resolveContentUri(String uri) { return ObsHost.resolveContentUri(uri); }
@@ -292,7 +269,9 @@ public final class QtObsActivity extends QtActivity {
             BrowserSourceManager.destroyAll();
             LiveGraphicsManager.destroyAll();
             PtzControlManager.shutdown();
+            NativeChatManager.destroyAll();
             CustomBrowserDockManager.destroyAll();
+            CustomBrowserDockManager.shutdownForQtExit();
             FaceTrackerManager.stopBackgroundFrontCamera();
             FaceTrackerManager.stopVmcReceiver();
             NdiDiscoveryManager.stopDiscovery();
@@ -337,6 +316,10 @@ public final class QtObsActivity extends QtActivity {
     public static void openFloatingChat() {
         QtObsActivity activity = sInstance;
         if (activity != null) FloatingChatOverlay.openConfig(activity);
+    }
+
+    public static void openPictureInPicture(int mode) {
+        ObsHost.openPictureInPicture(mode);
     }
 
     public static void vtuberCreateOrUpdate(long id, String configJson, int width, int height, int fps) {
@@ -657,14 +640,13 @@ public final class QtObsActivity extends QtActivity {
                     startService(micIntent);
                 }
             } else if (kind == 2 || kind == 3) {
-                boolean wantAudio = (kind == 3) || (exposure != 0);
                 if (kind == 2 && deviceId != null && !deviceId.isEmpty()) {
                     try {
                         int parsed = Integer.parseInt(deviceId);
                         if (parsed >= 720 && parsed <= 2560) pendingScreenMaxDim = parsed;
                     } catch (NumberFormatException ignored) {}
                 }
-                ScreenCaptureController.configure(this, kind, enabled, wantAudio, pendingScreenMaxDim);
+                ScreenCaptureController.configure(this, kind, enabled, exposure, pendingScreenMaxDim);
             } else if (kind == 4) {
                 if (!enabled && !CaptureService.isCapturing()) return;
                 startService(new Intent(this, CaptureService.class)
@@ -700,15 +682,12 @@ public final class QtObsActivity extends QtActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == ScreenCaptureController.REQUEST_CODE) {
+            ScreenCaptureController.complete(this, resultCode, data);
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode == 202 || requestCode == 203) && resultCode == RESULT_OK && data != null) {
-            CaptureService.startAction(this, new Intent(this, CaptureService.class)
-                .setAction(CaptureService.SCREEN)
-                .putExtra("resultCode", resultCode)
-                .putExtra("consent", data)
-                .putExtra("audio", requestCode == 203)
-                .putExtra("maxDim", pendingScreenMaxDim), true);
-        } else if (requestCode == 205) {
+        if (requestCode == 205) {
             if (pendingDirReqId != 0) {
                 launchDocumentTreePicker();
             }
@@ -842,6 +821,7 @@ public final class QtObsActivity extends QtActivity {
         NativeBridge.registerBrowserDockHost(CustomBrowserDockManager.class);
         ThermalController.start(this);
         NativeBridge.registerNdiHost(QtObsActivity.class);
+        NativeBridge.registerPtpHost(UsbPtpController.class);
         NativeBridge.registerVtuberHost(QtObsActivity.class);
         NativeBridge.registerGraphicsHost(LiveGraphicsManager.class);
         NativeBridge.registerBgSegmenterHost(BgSegmenterManager.class);
@@ -1054,6 +1034,7 @@ public final class QtObsActivity extends QtActivity {
             BrowserSourceManager.destroyAll();
             NativeChatManager.destroyAll();
             CustomBrowserDockManager.destroyAll();
+            CustomBrowserDockManager.shutdownForQtExit();
             ExternalDisplayManager.stop(this);
             ThermalController.stop();
         }
@@ -1286,5 +1267,17 @@ public final class QtObsActivity extends QtActivity {
             Log.e("QtObsActivity", "unzipToDirectory failed: " + t.getMessage());
             return false;
         }
+    }
+
+    public static boolean pcRemoteIsConnected() {
+        return ObsHost.pcRemoteIsConnected();
+    }
+
+    public static String pcRemoteCall(String op, String a1, String a2, String a3) {
+        return ObsHost.pcRemoteCall(op, a1, a2, a3);
+    }
+
+    public static byte[] pcRemoteGetScreenshotBytes(String source, int width, int height, int quality) {
+        return ObsHost.pcRemoteGetScreenshotBytes(source, width, height, quality);
     }
 }

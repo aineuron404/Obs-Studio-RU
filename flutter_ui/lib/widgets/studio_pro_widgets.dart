@@ -315,35 +315,56 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
     }
   }
 
+  bool _pendingSave = false;
+  Future<void>? _drainFuture;
+
   Future<void> _flushDelta({bool save = false}) async {
     final sel = _selected;
 
     if (sel == null || sel.locked) return;
 
-    if (_sending && !save) return;
+    if (save) _pendingSave = true;
 
-    final dx = _pendingDx;
-
-    final dy = _pendingDy;
-
-    final sf = _pendingScale;
-
-    if (!save && dx.abs() < 0.2 && dy.abs() < 0.2 && (sf - 1.0).abs() < 0.002) {
+    if (_sending) {
+      if (save && _drainFuture != null) {
+        await _drainFuture;
+      }
       return;
     }
 
-    _pendingDx = 0;
-
-    _pendingDy = 0;
-
-    _pendingScale = 1.0;
-
     _sending = true;
+    final completer = Completer<void>();
+    _drainFuture = completer.future;
 
     try {
-      await widget.onTransformDelta(sel.id, dx, dy, sf, save);
+      while (true) {
+        final dx = _pendingDx;
+        final dy = _pendingDy;
+        final sf = _pendingScale;
+        final doSave = _pendingSave;
+
+        _pendingDx = 0;
+        _pendingDy = 0;
+        _pendingScale = 1.0;
+        _pendingSave = false;
+
+        final hasDelta =
+            dx.abs() >= 0.2 || dy.abs() >= 0.2 || (sf - 1.0).abs() >= 0.002;
+        if (hasDelta || doSave) {
+          await widget.onTransformDelta(sel.id, dx, dy, sf, doSave);
+        }
+
+        final more =
+            _pendingDx.abs() >= 0.2 ||
+            _pendingDy.abs() >= 0.2 ||
+            (_pendingScale - 1.0).abs() >= 0.002 ||
+            _pendingSave;
+        if (!more) break;
+      }
     } finally {
       _sending = false;
+      _drainFuture = null;
+      completer.complete();
     }
   }
 
@@ -557,8 +578,16 @@ class CanvasTransformToolbar extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  IconButton(tooltip: 'Deshacer edición', onPressed: onUndo, icon: const Icon(Icons.undo)),
-                  IconButton(tooltip: 'Rehacer edición', onPressed: onRedo, icon: const Icon(Icons.redo)),
+                  _toolBtn(
+                    icon: Icons.undo_rounded,
+                    tip: 'Deshacer edición',
+                    onTap: onUndo,
+                  ),
+                  _toolBtn(
+                    icon: Icons.redo_rounded,
+                    tip: 'Rehacer edición',
+                    onTap: onRedo,
+                  ),
                   _toolBtn(
                     icon: source.locked
                         ? Icons.lock_open_rounded
@@ -627,24 +656,34 @@ class CanvasTransformToolbar extends StatelessWidget {
 
     required String tip,
 
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
     return Tooltip(
       message: tip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(4),
-        onTap: onTap,
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: palette.bgButton,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: palette.borderStrong),
+      child: Semantics(
+        button: true,
+        enabled: onTap != null,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(4),
+          onTap: onTap,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: palette.bgButton,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: palette.borderStrong),
+            ),
+            child: Icon(
+              icon,
+              size: 18,
+              color: onTap != null
+                  ? palette.text
+                  : palette.textMuted.withValues(alpha: 0.55),
+            ),
           ),
-          child: Icon(icon, size: 15, color: palette.text),
         ),
       ),
     );

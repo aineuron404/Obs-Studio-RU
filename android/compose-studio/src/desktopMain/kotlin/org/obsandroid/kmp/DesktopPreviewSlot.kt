@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 
 @Composable
 actual fun ObsVideoPreview(
@@ -19,3 +20,5 @@ actual fun ObsVideoPreview(
         Text("OBS Desktop Preview", color = ObsColors.TextSecondary)
     }
 }
+
+actual fun decodeJpegBase64ToImageBitmap(base64: String): ImageBitmap? = null

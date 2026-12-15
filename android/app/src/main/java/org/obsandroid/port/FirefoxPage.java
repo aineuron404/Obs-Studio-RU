@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package org.obsandroid.port;
+
+import android.app.Activity;
+import android.content.Context;
+import android.net.Uri;
+import android.util.Log;
+import org.json.JSONObject;
+import org.mozilla.geckoview.*;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+/** One Firefox session per source. Only this session receives its native bridge. */
+final class FirefoxPage extends GeckoView {
+    static final ConcurrentHashMap<String,byte[]> documents = new ConcurrentHashMap<>();
+    private static GeckoResult<WebExtension> extension;
+    private final GeckoSession session = new GeckoSession();
+    private WebExtension.Port port;
+    private boolean destroyed, ready, back, active = true, chatRequested;
+    private String pendingUrl, document, sourceCss, currentUrl;
+    private Consumer<String> measured;
+    private final java.util.ArrayDeque<String> pendingScripts = new java.util.ArrayDeque<>();
+    long sourceId;
+    String apiScript, audioScript;
+    Runnable finished, failed;
+    Consumer<String> chat, status;
+    BiConsumer<String,Consumer<String>> query;
+    interface Audio { void pcm(String data, int rate, int channels); }
+    Audio audio;
+
+    FirefoxPage(Context context) {
+        super(context);
+        setViewBackend(BACKEND_TEXTURE_VIEW);
+        for (int i=0; i<getChildCount(); i++)
+            if (getChildAt(i) instanceof android.view.TextureView)
+                ((android.view.TextureView)getChildAt(i)).setOpaque(false);
+        GeckoRuntime runtime = CustomBrowserDockManager.ensureRuntime(context);
+        if (runtime == null) throw new IllegalStateException("Firefox unavailable");
+        session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Override public void onCanGoBack(GeckoSession s, boolean enabled) { back = enabled; }
+        });
+        session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
+            @Override public void onPageStart(GeckoSession s, String url) { currentUrl = url; }
+            @Override public void onPageStop(GeckoSession s, boolean ok) {
+                if (destroyed) return;
+                if ("about:blank".equals(currentUrl) && !"about:blank".equals(pendingUrl)) return;
+                Runnable callback = ok ? finished : failed;
+                if (callback != null) callback.run();
+            }
+        });
+        session.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
+            @Override public void onAndroidPermissionsRequest(GeckoSession s, String[] perms, Callback cb) {
+                for (String p : perms) if (context.checkSelfPermission(p) != 0) { cb.reject(); return; }
+                cb.grant();
+            }
+            @Override public void onMediaPermissionRequest(GeckoSession s, String uri, MediaSource[] video,
+                                                           MediaSource[] mic, MediaCallback cb) {
+                Activity activity = ObsHost.getActiveActivity();
+                if (sourceId <= 0 || destroyed || activity == null || activity.isFinishing() || currentUrl == null
+                        || !BrowserSourceManager.sameOrigin(Uri.parse(uri), Uri.parse(currentUrl))) {
+                    cb.reject(); return;
+                }
+                new android.app.AlertDialog.Builder(activity).setTitle("Fuente Navegador " + sourceId)
+                    .setMessage(Uri.parse(uri).getHost() + " solicita cámara o micrófono.")
+                    .setPositiveButton("Permitir", (d,i) -> {
+                        if (destroyed || !BrowserSourceManager.sameOrigin(Uri.parse(uri),Uri.parse(currentUrl))) cb.reject();
+                        else cb.grant(video == null || video.length == 0 ? null : video[0],
+                                      mic == null || mic.length == 0 ? null : mic[0]);
+                    }).setNegativeButton("Cancelar",(d,i) -> cb.reject()).setOnCancelListener(d -> cb.reject()).show();
+            }
+        });
+        if (extension == null) extension = runtime.getWebExtensionController().ensureBuiltIn(
+            "resource://android/assets/obs-gecko/", "sources@obsandroid.local");
+        extension.accept(ext -> {
+            if (destroyed) return;
+            session.getWebExtensionController().setMessageDelegate(ext, new WebExtension.MessageDelegate() {
+                @Override public void onConnect(WebExtension.Port p) { connect(p); }
+            }, "obs_source");
+            session.open(runtime);
+            setSession(session);
+            session.getCompositorController().setClearColor(android.graphics.Color.TRANSPARENT);
+            session.setActive(active);
+            ready = true;
+            if (pendingUrl != null) session.loadUri(pendingUrl);
+        }, error -> {
+            extension = null;
+            Log.e("ObsFirefox", "Source bridge unavailable", error);
+            if (!destroyed && failed != null) failed.run();
+        });
+    }
+
+    private void connect(WebExtension.Port p) {
+        if (destroyed || !p.sender.isTopLevel()) { p.disconnect(); return; }
+        port = p;
+        p.setDelegate(new WebExtension.PortDelegate() {
+            @Override public void onDisconnect(WebExtension.Port old) { if (port == old) port = null; }
+            @Override public void onPortMessage(Object raw, WebExtension.Port from) {
+                if (destroyed || from != port || !(raw instanceof JSONObject)) return;
+                JSONObject m = (JSONObject)raw;
+                String data = m.optString("data");
+                if (data.length() > 262144) return;
+                switch (m.optString("type")) {
+                    case "chat": if (chat != null) chat.accept(data); break;
+                    case "retry": if (chat != null && failed != null) failed.run(); break;
+                    case "status": if (status != null) status.accept(data); break;
+                    case "query": if (query != null) query.accept(data, reply -> {
+                        if (from == port) send("reply",reply);
+                    }); break;
+                    case "pcm": if (audio != null && audioScript != null)
+                        audio.pcm(data,m.optInt("rate"),m.optInt("channels")); break;
+                    case "size": if (measured != null) { Consumer<String> cb = measured; measured = null; cb.accept(data); } break;
+                }
+            }
+        });
+        try {
+            p.postMessage(new JSONObject().put("type","init").put("api",apiScript).put("audio",audioScript));
+        } catch (Exception e) { Log.w("ObsFirefox","Bridge initialization failed",e); }
+        if (sourceCss != null) css(sourceCss);
+        if (chatRequested) startChat();
+        while (!pendingScripts.isEmpty()) send("script",pendingScripts.removeFirst());
+    }
+
+    private void send(String type, String data) {
+        if (port == null || destroyed) return;
+        try { port.postMessage(new JSONObject().put("type",type).put("data",data)); }
+        catch (Exception ignored) { }
+    }
+    void css(String value) { sourceCss = value; send("css",value); }
+    void startChat() { chatRequested = true; send("chat",""); }
+    void evaluateJavascript(String js, Consumer<String> callback) {
+        if (destroyed) return;
+        if (callback != null) { measured = callback; send("measure",""); return; }
+        if (port == null) {
+            if (pendingScripts.size() == 8) pendingScripts.removeFirst();
+            pendingScripts.addLast(js);
+        } else send("script",js);
+    }
+    void loadUrl(String url) {
+        if (destroyed) return;
+        if (document != null) { documents.remove(document); document = null; }
+        if (url.startsWith("file:///android_asset/chat/preview.html")) {
+            WebRemoteServer.ensureStarted(getContext());
+            url = WebRemoteServer.getLocalLoopbackBase() + url.substring("file:///android_asset".length());
+        }
+        pendingUrl = url;
+        port = null;
+        pendingScripts.clear();
+        if (ready) session.loadUri(url);
+    }
+    void loadDataWithBaseURL(String base, String html, String mime, String charset, String unused) {
+        WebRemoteServer.ensureStarted(getContext());
+        String key = "/obs-document/" + java.util.UUID.randomUUID();
+        String prefix = "<meta name=referrer content=no-referrer><base href='" + android.text.TextUtils.htmlEncode(base) + "'>";
+        documents.put(key,(prefix + html).getBytes(StandardCharsets.UTF_8));
+        loadUrl(WebRemoteServer.getLocalLoopbackBase() + key);
+        document = key;
+    }
+    void onPause() { active = false; if (ready) session.setActive(false); }
+    void onResume() { active = true; if (ready) session.setActive(true); }
+    void reload() { if (ready) session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE); }
+    boolean canGoBack() { return back; }
+    void goBack() { if (ready) session.goBack(); }
+    void stopLoading() { if (ready) session.stop(); }
+    void destroy() {
+        destroyed = true;
+        if (document != null) documents.remove(document);
+        if (port != null) port.disconnect();
+        port = null;
+        if (ready) { releaseSession(); session.close(); ready = false; }
+    }
+}

@@ -418,6 +418,16 @@ public final class WebRemoteServer {
             }
 
             // Local loopback-only static file server for VTuber offline WebGL engine (VRM / Live2D / PNG)
+            if (isLoopback && "GET".equals(method) && path.equals("/chat/preview.html")) {
+                if (!serveAsset("chat/preview.html", "text/html; charset=utf-8", out))
+                    sendResponse(out, 404, "text/plain", new byte[0]);
+                return;
+            }
+            if (isLoopback && "GET".equals(method) && path.startsWith("/obs-document/")) {
+                byte[] documentBytes = FirefoxPage.documents.get(path);
+                sendResponse(out, documentBytes == null ? 404 : 200, "text/html; charset=utf-8", documentBytes == null ? new byte[0] : documentBytes);
+                return;
+            }
             if (isLoopback && path.startsWith("/vtuber/")) {
                 serveVtuberAsset(path.substring(8), out);
                 return;

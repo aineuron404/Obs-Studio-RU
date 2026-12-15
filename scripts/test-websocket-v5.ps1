@@ -13,7 +13,10 @@ $classes = Join-Path $ProjectRoot 'out/p2-websocket/classes'
 New-Item -ItemType Directory -Force -Path $classes | Out-Null
 $sources = @(Get-ChildItem -LiteralPath $testSources -Recurse -Filter '*.java' | Select-Object -ExpandProperty FullName)
 $sources += Join-Path $ProjectRoot 'android/app/src/main/java/org/obsandroid/port/ObsWebSocketV5.java'
+$sources += Join-Path $ProjectRoot 'android/app/src/main/java/org/obsandroid/port/ObsPcRemoteClient.java'
 & "$jdk/bin/javac.exe" -encoding UTF-8 -cp $JsonJar -d $classes @sources
 if ($LASTEXITCODE) { throw 'WebSocket test compilation failed.' }
 & "$jdk/bin/java.exe" -cp "$classes;$JsonJar" org.obsandroid.port.WebSocketRegression
 if ($LASTEXITCODE) { throw 'WebSocket protocol regression failed.' }
+& "$jdk/bin/java.exe" -cp "$classes;$JsonJar" org.obsandroid.port.PcRemoteClientTest
+if ($LASTEXITCODE) { throw 'OBS PC Remote client regression failed.' }

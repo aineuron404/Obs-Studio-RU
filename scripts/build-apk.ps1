@@ -59,6 +59,8 @@ if (Test-Path -LiteralPath $strokeGlowShadowBinary) {
     Copy-Item -LiteralPath (Join-Path $strokeGlowShadowSource 'LICENSE') -Destination (Join-Path $strokeGlowShadowLicense 'LICENSE') -Force
 }
 foreach ($extraPlugin in @(
+    @{ Name = 'waveform'; Src = 'out/waveform-src'; Lic = 'waveform' },
+    @{ Name = 'html-source'; Src = 'out/html-source-src'; Lic = 'html-source' },
     @{ Name = 'obs-composite-blur'; Src = 'out/composite-blur-src'; Lic = 'composite-blur' },
     @{ Name = 'source-clone'; Src = 'out/source-clone-src'; Lic = 'source-clone' },
     @{ Name = 'downstream-keyer'; Src = 'out/downstream-keyer-src'; Lic = 'downstream-keyer' }
@@ -79,6 +81,12 @@ foreach ($extraPlugin in @(
             Copy-Item -LiteralPath $pLicFile -Destination (Join-Path $pLicDir 'LICENSE') -Force
         }
     }
+}
+$fftwLicense = Join-Path $ProjectRoot 'out/waveform-src/deps/fftw-3.3.11/COPYING'
+if (Test-Path -LiteralPath $fftwLicense) {
+    $waveformLicenses = Join-Path $ProjectRoot 'android/app/src/main/assets/licenses/waveform'
+    New-Item -ItemType Directory -Force -Path $waveformLicenses | Out-Null
+    Copy-Item -LiteralPath $fftwLicense -Destination (Join-Path $waveformLicenses 'FFTW-COPYING') -Force
 }
 $libvlcBin = Join-Path $ProjectRoot 'out/deps/libvlc/extracted/jni/arm64-v8a/libvlc.so'
 if (Test-Path -LiteralPath $libvlcBin) {
@@ -106,6 +114,17 @@ if ($x264Bin) {
     New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-x264') | Out-Null
     if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data')) {
         Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-x264') -Recurse -Force
+    }
+}
+$webrtcBin = @(
+    (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-webrtc/libobs-webrtc.so'),
+    (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-webrtc/obs-webrtc.so')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($webrtcBin) {
+    Copy-Item -LiteralPath $webrtcBin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libobs-webrtc.so') -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-webrtc') | Out-Null
+    if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-webrtc/data')) {
+        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-webrtc/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-webrtc') -Recurse -Force
     }
 }
 $assetRoot = Join-Path $ProjectRoot 'android/app/src/main/assets'
@@ -138,6 +157,21 @@ if (Test-Path -LiteralPath $frontendLib) {
     New-Item -ItemType Directory -Force -Path "$assetRoot/obs-studio/authors" | Out-Null
     Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/data/*') -Destination "$assetRoot/obs-studio" -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/AUTHORS') -Destination "$assetRoot/obs-studio/authors/AUTHORS" -Force
+    # Lua scripting (LuaJIT VM + obs-scripting + SWIG obslua module) and Qt frontend-tools (Tools -> Scripts)
+    $luajitSo = Join-Path $ProjectRoot 'out/deps/arm64-v8a/lib/libluajit-5.1.so'
+    if (Test-Path -LiteralPath $luajitSo) { Copy-Item -LiteralPath $luajitSo -Destination $jniDest -Force }
+    foreach ($pair in @(
+        @{ Src = @('shared/obs-scripting/libobs-scripting.so', 'plugins/frontend-tools/shared/obs-scripting/libobs-scripting.so', 'shared/obs-scripting/obs-scripting.so'); Dst = 'libobs-scripting.so' },
+        @{ Src = @('shared/obs-scripting/obslua/libobslua.so', 'shared/obs-scripting/obslua/obslua.so', 'plugins/frontend-tools/shared/obs-scripting/obslua/libobslua.so'); Dst = 'libobslua.so' },
+        @{ Src = @('plugins/frontend-tools/libfrontend-tools.so', 'plugins/frontend-tools/frontend-tools.so'); Dst = 'libfrontend-tools.so' }
+    )) {
+        $found = $pair.Src | ForEach-Object { Join-Path $ProjectRoot "out/libobs-arm64/$_" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($found) { Copy-Item -LiteralPath $found -Destination (Join-Path $jniDest $pair.Dst) -Force }
+    }
+    if (Test-Path -LiteralPath (Join-Path $jniDest 'libfrontend-tools.so')) {
+        New-Item -ItemType Directory -Force -Path "$assetRoot/obs-modules/core/frontend-tools" | Out-Null
+        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/frontend-tools/data/*') -Destination "$assetRoot/obs-modules/core/frontend-tools" -Recurse -Force
+    }
 }
 @("sdk.dir=$sdk", "cmake.dir=$cmakeDir") | Set-Content -LiteralPath (Join-Path $ProjectRoot 'android/local.properties') -Encoding ascii
 $flutterDir = Join-Path $ProjectRoot 'flutter_ui'
@@ -178,6 +212,11 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
 $buildIdentityFiles = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'android/app/src'), (Join-Path $ProjectRoot 'android/compose-studio/src'), (Join-Path $ProjectRoot 'flutter_ui/lib') -Recurse -File |
     Where-Object { $_.Extension -in '.cpp', '.h', '.java', '.kt', '.dart' })
 $buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-tools.cpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-touch-crop.hpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/widgets/OBSBasic_SceneCollections.cpp')
+$buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'dependencies-lock.json')
+foreach ($visualModule in @('waveform', 'html-source')) {
+    $visualBinary = Join-Path $ProjectRoot "out/libobs-arm64/plugins/$visualModule/lib$visualModule.so"
+    if (Test-Path -LiteralPath $visualBinary) { $buildIdentityFiles += Get-Item -LiteralPath $visualBinary }
+}
 $buildIdentityText = (($buildIdentityFiles | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join '')
 $buildIdentityHasher = [System.Security.Cryptography.SHA256]::Create()
 try { $buildRevision = [BitConverter]::ToString($buildIdentityHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($buildIdentityText))).Replace('-', '').Substring(0, 12).ToLowerInvariant() }

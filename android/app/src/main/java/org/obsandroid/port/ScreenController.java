@@ -34,6 +34,8 @@ final class ScreenController {
     private ImageReader reader;
     private AudioCaptureController audio;
     private int audioGeneration;
+    private volatile boolean videoEnabled = true;
+    private volatile boolean audioEnabled;
     private volatile boolean stopped;
     private volatile int maxDimension = 1920;
     private int lastRawWidth = 0;
@@ -50,6 +52,7 @@ final class ScreenController {
     }
     void start(int resultCode, Intent permission, boolean captureAudio, int maxDim) {
         this.maxDimension = (maxDim >= 720 && maxDim <= 2560) ? maxDim : 1920;
+        audioEnabled = captureAudio;
         thread.start(); handler = new Handler(thread.getLooper());
         EngineRuntime.EXECUTOR.execute(() -> {
             if (stopped) return;
@@ -88,7 +91,7 @@ final class ScreenController {
                     }
                     int[] dims = queryScreenDimensions();
                     resize(dims[0], dims[1]);
-                    if (captureAudio) updatePlaybackAudio(true);
+                    if (audioEnabled) updatePlaybackAudio(true);
                     Log.i("ObsScreen", "MediaProjection started with new user consent; playbackAudio=" + captureAudio);
                 } catch (Exception error) { Log.e("ObsScreen", "Projection start failed", error); stoppedCallback.run(); }
             });
@@ -110,6 +113,7 @@ final class ScreenController {
         if (stopped || projection == null || width <= 0 || height <= 0) return;
         lastRawWidth = width;
         lastRawHeight = height;
+        if (!videoEnabled && display != null) return;
         ImageReader next = null;
         try {
             float scale = Math.min(1f, floatMaxDim() / Math.max(width, height));
@@ -137,6 +141,7 @@ final class ScreenController {
             ImageReader previous = reader;
             reader = next;
             next = null;
+            if (!videoEnabled) detachVideo();
             if (previous != null) previous.close();
             Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + (android.os.Build.VERSION.SDK_INT >= 29));
         } catch (Exception error) {
@@ -146,8 +151,30 @@ final class ScreenController {
             if (next != null) next.close();
         }
     }
+    void setVideoEnabled(boolean enabled) {
+        if (stopped || handler == null || videoEnabled == enabled) return;
+        videoEnabled = enabled;
+        handler.post(() -> {
+            if (stopped || display == null || enabled != videoEnabled) return;
+            if (enabled) resize(lastRawWidth, lastRawHeight);
+            else detachVideo();
+        });
+    }
+
+    private void detachVideo() {
+        try {
+            display.setSurface(null);
+            if (reader != null) reader.close();
+            reader = null;
+            Log.i("ObsScreen", "Video paused, projection retained");
+        } catch (RuntimeException error) {
+            Log.w("ObsScreen", "Could not detach projection surface", error);
+            stoppedCallback.run();
+        }
+    }
+
     private void frame(ImageReader source) {
-        if (source != reader || stopped) return;
+        if (source != reader || stopped || !videoEnabled) return;
         final long now = System.nanoTime();
         if (now - lastFpsCheck > 2_000_000_000L) {
             lastFpsCheck = now;
@@ -179,12 +206,13 @@ final class ScreenController {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
+                    boolean deliveredZeroCopy;
                     try {
-                        lease.submitted(NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now, lease.allowAsync()));
+                        deliveredZeroCopy = lease.submitted(NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now, lease.allowAsync()));
                     } finally {
                         hb.close();
                     }
-                    return;
+                    if (deliveredZeroCopy) return;
                 }
             }
             Image.Plane plane = image.getPlanes()[0];
@@ -224,7 +252,8 @@ final class ScreenController {
     }
     void setAudioEnabled(boolean enableAudio) {
         if (stopped || handler == null) return;
-        handler.post(() -> updatePlaybackAudio(enableAudio));
+        audioEnabled = enableAudio;
+        handler.post(() -> updatePlaybackAudio(audioEnabled));
     }
 
     private void updatePlaybackAudio(boolean enable) {

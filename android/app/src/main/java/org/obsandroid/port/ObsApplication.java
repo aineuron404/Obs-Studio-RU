@@ -23,5 +23,21 @@ public final class ObsApplication extends org.qtproject.qt.android.bindings.QtAp
         }
         super.onCreate();
         ObsTrustStore.prepare(this);
+        if (getPackageName().equals(getProcessName())) {
+            registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+                private int started;
+                public void onActivityStarted(android.app.Activity a) {
+                    if (++started == 1) CaptureService.studioVisible(true);
+                }
+                public void onActivityStopped(android.app.Activity a) {
+                    if (--started == 0) CaptureService.studioVisible(false);
+                }
+                public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
+                public void onActivityDestroyed(android.app.Activity a) {}
+                public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
+                public void onActivityResumed(android.app.Activity a) {}
+                public void onActivityPaused(android.app.Activity a) {}
+            });
+        }
     }
 }

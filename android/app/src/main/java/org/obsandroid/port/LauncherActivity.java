@@ -24,7 +24,9 @@ public final class LauncherActivity extends Activity {
         else if ("flutter".equals(mode)) target = FlutterStudioActivity.class;
         else target = ComposeStudioActivity.class;
         Intent intent = new Intent(this, target);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        // The editor activities are singleTask. Reuse a background studio when
+        // launched from the icon or capture notification, including live outputs.
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
         finish();
     }

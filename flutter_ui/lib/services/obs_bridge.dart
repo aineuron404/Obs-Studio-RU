@@ -144,6 +144,8 @@ class ObsDirectSettings {
   String channels;
   String theme;
   final String graphicsRenderer;
+  String profile;
+  final List<String> profiles;
 
   ObsDirectSettings({
     this.platform = 'custom_rtmp',
@@ -165,6 +167,8 @@ class ObsDirectSettings {
     this.channels = 'Stereo',
     this.theme = 'com.obsproject.Yami.Default',
     this.graphicsRenderer = '',
+    this.profile = '',
+    this.profiles = const [],
   });
 
   factory ObsDirectSettings.fromJson(Map<String, dynamic> j) =>
@@ -190,6 +194,11 @@ class ObsDirectSettings {
         channels: (j['channels'] as String?) ?? 'Stereo',
         theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
         graphicsRenderer: (j['graphicsRenderer'] as String?) ?? '',
+        profile: (j['profile'] as String?) ?? '',
+        profiles: ((j['profiles'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -211,6 +220,7 @@ class ObsDirectSettings {
     'sampleRate': sampleRate,
     'channels': channels,
     'theme': theme,
+    if (profile.isNotEmpty) 'profile': profile,
   };
 }
 
@@ -325,6 +335,12 @@ class ObsStudioState {
   final int transitionDuration;
   final String stingerPath;
   final int stingerPointMs;
+  final bool pcRemoteMode;
+  final String pcRemoteHost;
+  final int pcRemotePort;
+  final String pcObsVersion;
+  final int? extraActiveCount;
+  final String _sceneDetailsKey;
 
   const ObsStudioState({
     this.connected = false,
@@ -380,32 +396,92 @@ class ObsStudioState {
     this.transitionDuration = 300,
     this.stingerPath = '',
     this.stingerPointMs = 300,
+    this.pcRemoteMode = false,
+    this.pcRemoteHost = '',
+    this.pcRemotePort = 4455,
+    this.pcObsVersion = '',
+    this.extraActiveCount,
+    this._sceneDetailsKey = '',
   });
 
-  factory ObsStudioState.fromJson(Map<String, dynamic> j) {
+  // Live counters and device telemetry are displayed independently from the
+  // editor so incoming samples do not rebuild the scene and source widgets.
+  Object get editorState => (
+    connected,
+    engineMode,
+    streaming,
+    recording,
+    reconnecting,
+    replayActive,
+    studioMode,
+    hasStreamConfig,
+    platform,
+    server,
+    streamError,
+    recError,
+    baseW,
+    baseH,
+    sceneCollection,
+    activeScene,
+    previewScene,
+    canUndo,
+    canRedo,
+    screenCaptureStatus,
+    theme,
+    transitionId,
+    transitionName,
+    transitionDuration,
+    stingerPath,
+    stingerPointMs,
+    pcRemoteMode,
+    pcRemoteHost,
+    pcRemotePort,
+    pcObsVersion,
+    _sceneDetailsKey,
+  );
+
+  Object get sceneSelection => (
+    sceneCollection,
+    activeScene,
+    previewScene,
+    studioMode,
+    baseW,
+    baseH,
+    pcRemoteMode,
+  );
+
+  factory ObsStudioState.fromJson(
+    Map<String, dynamic> j, {
+    ObsStudioState? previous,
+  }) {
     final health = (j['health'] is Map<String, dynamic>)
         ? j['health'] as Map<String, dynamic>
         : const <String, dynamic>{};
 
-    final List<String> parsedScenes = [];
-    if (j['scenes'] is List) {
-      for (final e in (j['scenes'] as List)) {
-        if (e is String && e.isNotEmpty) parsedScenes.add(e);
-      }
-    } else if (j['sceneObjs'] is List) {
-      for (final e in (j['sceneObjs'] as List)) {
-        if (e is Map &&
-            e['name'] is String &&
-            (e['name'] as String).isNotEmpty) {
-          parsedScenes.add(e['name'] as String);
-        }
-      }
+    const detailFields = [
+      'scenes', 'sceneObjs', 'sources', 'audio', 'bugs', 'allVideoSources',
+    ];
+    final hasDetails = detailFields.any(j.containsKey);
+    final detailsKey = hasDetails
+        ? jsonEncode(detailFields.map((key) => j[key]).toList())
+        : previous?._sceneDetailsKey ?? '';
+    final cached = previous?._sceneDetailsKey == detailsKey ? previous : null;
+
+    List<String> parseScenes() {
+      final names = j['scenes'];
+      if (names is List) return names.whereType<String>().where((s) => s.isNotEmpty).toList();
+      final objects = j['sceneObjs'];
+      if (objects is! List) return const [];
+      return objects.whereType<Map>().map((e) => e['name'])
+          .whereType<String>().where((s) => s.isNotEmpty).toList();
     }
 
-    final sourcesRaw = (j['sources'] as List<dynamic>?) ?? const [];
-    final audioRaw = (j['audio'] as List<dynamic>?) ?? const [];
-    final bugsRaw = (j['bugs'] as List<dynamic>?) ?? const [];
-    final vidRaw = (j['allVideoSources'] as List<dynamic>?) ?? const [];
+    List<T> parseList<T>(String key, T Function(Map<String, dynamic>) parse) {
+      final values = j[key];
+      return values is List
+          ? values.whereType<Map<String, dynamic>>().map(parse).toList()
+          : <T>[];
+    }
 
     return ObsStudioState(
       connected: true,
@@ -439,6 +515,7 @@ class ObsStudioState {
       charging: (health['charging'] as bool?) ?? false,
       ramMb:
           (health['process_pss_mb'] as num?)?.toInt() ??
+          (j['ramMb'] as num?)?.toInt() ??
           ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
               ((health['native_heap_mb'] as num?)?.toInt() ?? 0),
       systemRamTotalMb: (health['system_ram_total_mb'] as num?)?.toInt() ?? 0,
@@ -451,32 +528,30 @@ class ObsStudioState {
       canRedo: (j['canRedo'] as bool?) ?? false,
       lowMemory: (health['low_memory'] as bool?) ?? false,
       screenCaptureStatus: (health['screen_capture'] as String?) ?? 'stopped',
-      appVersion: (health['app_version'] as String?) ?? '',
+      appVersion:
+          (health['app_version'] as String?) ?? (j['appVersion'] as String?) ?? '',
       activeScene: (j['activeScene'] as String?) ?? '',
       previewScene: (j['previewScene'] as String?) ?? '',
-      scenes: parsedScenes,
-      sources: sourcesRaw
-          .whereType<Map<String, dynamic>>()
-          .map(ObsSourceItem.fromJson)
-          .toList(),
-      audio: audioRaw
-          .whereType<Map<String, dynamic>>()
-          .map(ObsAudioChannel.fromJson)
-          .toList(),
-      bugs: bugsRaw
-          .whereType<Map<String, dynamic>>()
-          .map(ObsBugSlot.fromJson)
-          .toList(),
-      allVideoSources: vidRaw
-          .whereType<Map<String, dynamic>>()
-          .map(ObsVideoSourceRef.fromJson)
-          .toList(),
+      scenes: cached?.scenes ?? parseScenes(),
+      sources: cached?.sources ?? parseList('sources', ObsSourceItem.fromJson),
+      audio: cached?.audio ?? parseList('audio', ObsAudioChannel.fromJson),
+      bugs: cached?.bugs ?? parseList('bugs', ObsBugSlot.fromJson),
+      allVideoSources: cached?.allVideoSources ??
+          parseList('allVideoSources', ObsVideoSourceRef.fromJson),
       theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
       transitionId: (j['transitionId'] as String?) ?? 'fade_transition',
       transitionName: (j['transitionName'] as String?) ?? 'Fundido',
       transitionDuration: (j['transitionDuration'] as num?)?.toInt() ?? 300,
       stingerPath: (j['stingerPath'] as String?) ?? '',
       stingerPointMs: (j['stingerPointMs'] as num?)?.toInt() ?? 300,
+      pcRemoteMode:
+          (j['pcRemoteMode'] as bool?) ?? (j['engineMode'] == 'pc_remote'),
+      pcRemoteHost: (j['pcRemoteHost'] as String?) ?? (j['host'] as String?) ?? '',
+      pcRemotePort: (j['pcRemotePort'] as num?)?.toInt() ?? (j['port'] as num?)?.toInt() ?? 4455,
+      pcObsVersion:
+          (j['pcObsVersion'] as String?) ?? (j['obsVersion'] as String?) ?? '',
+      extraActiveCount: (j['extraActiveCount'] as num?)?.toInt(),
+      sceneDetailsKey: detailsKey,
     );
   }
 }
@@ -674,15 +749,33 @@ class ObsBridge {
     'org.obsandroid.port/studio',
   );
 
-  Future<ObsStudioState> getState() async {
+  Future<ObsStudioState> getState({
+    bool includeSceneDetails = true,
+    ObsStudioState? previous,
+  }) async {
     try {
-      final raw = await _channel.invokeMethod<String>('getState');
+      final raw = await _channel.invokeMethod<String>('getState', {
+        'includeSceneDetails': includeSceneDetails,
+      });
       if (raw == null || raw.isEmpty) {
         return const ObsStudioState(connected: false);
       }
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
-        return ObsStudioState.fromJson(decoded);
+        final next = ObsStudioState.fromJson(
+          decoded,
+          previous: includeSceneDetails && !decoded.containsKey('sources')
+              ? null
+              : previous,
+        );
+        // A remote action can select a different scene between full snapshots.
+        // Fetch its source geometry before publishing the new selection.
+        if (!includeSceneDetails &&
+            (previous == null || next.sceneSelection != previous.sceneSelection)
+            && !decoded.containsKey('sources')) {
+          return getState(previous: previous);
+        }
+        return next;
       }
     } catch (_) {}
     return const ObsStudioState(connected: false);
@@ -928,6 +1021,12 @@ class ObsBridge {
     } catch (_) {}
   }
 
+  Future<void> openPictureInPicture({int mode = 0}) async {
+    try {
+      await _channel.invokeMethod<void>('openPictureInPicture', {'mode': mode});
+    } catch (_) {}
+  }
+
   Future<({String path, bool isVideo})?> pickBugMedia() async {
     try {
       final raw = await _channel.invokeMethod<dynamic>('pickBugMedia');
@@ -989,7 +1088,7 @@ class ObsBridge {
     } catch (_) {}
   }
 
-  Future<void> browserDockBounds(
+  Future<bool> browserDockBounds(
     int id,
     int x,
     int y,
@@ -1006,7 +1105,10 @@ class ObsBridge {
         'h': h,
         'visible': visible,
       });
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> browserDockNavigate(int id, int action) async {
@@ -1305,5 +1407,174 @@ class ObsBridge {
       }
     } catch (_) {}
     return (current: '', collections: <ObsSceneCollection>[], templates: <ObsSceneTemplate>[]);
+  }
+
+  // ============================================================================
+  // OBS PC REMOTE CONTROL (obs-websocket v5 client)
+  // ============================================================================
+
+  Future<Map<String, dynamic>> pcRemoteGetSavedConfig() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteGetSavedConfig');
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return {'host': '', 'port': 4455, 'password': '', 'recent': <dynamic>[]};
+  }
+
+  Future<Map<String, dynamic>> pcRemoteConnect({
+    required String host,
+    int port = 4455,
+    String password = '',
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteConnect', {
+        'host': host,
+        'port': port,
+        'password': password,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (e) {
+      return {'ok': false, 'connected': false, 'error': '$e'};
+    }
+    return {'ok': false, 'connected': false, 'error': 'Sin respuesta del cliente PC'};
+  }
+
+  Future<void> pcRemoteDisconnect() async {
+    try {
+      await _channel.invokeMethod<String>('pcRemoteDisconnect');
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> pcRemoteGetState({String scene = ''}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteGetState', {
+        'scene': scene,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (e) {
+      return {'ok': false, 'connected': false, 'error': '$e'};
+    }
+    return {'ok': false, 'connected': false};
+  }
+
+  Future<Uint8List?> pcRemoteGetScreenshotBytes(
+    String sourceName, {
+    int width = 1280,
+    int height = 0,
+    int quality = 88,
+  }) async {
+    try {
+      return await _channel.invokeMethod<Uint8List>(
+        'pcRemoteGetScreenshotBytes',
+        {
+          'source': sourceName,
+          'width': width,
+          'height': height,
+          'quality': quality,
+        },
+      );
+    } catch (_) {}
+    return null;
+  }
+
+  Future<String?> pcRemoteGetScreenshot(
+    String sourceName, {
+    int width = 1280,
+    int height = 0,
+    int quality = 88,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteGetScreenshot', {
+        'source': sourceName,
+        'width': width,
+        'height': height,
+        'quality': quality,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic> && d['ok'] == true) {
+          final b64 = d['imageBase64'];
+          if (b64 is String && b64.isNotEmpty) return b64;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>> pcRemoteAction(Map<String, dynamic> payload) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteAction', {
+        'json': jsonEncode(payload),
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (e) {
+      return {'ok': false, 'error': '$e'};
+    }
+    return {'ok': false, 'error': 'Error de acción PC'};
+  }
+
+  Future<Map<String, dynamic>> pcRemoteGetFilters(String sourceName) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteGetFilters', {
+        'source': sourceName,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (e) {
+      return {'ok': false, 'error': '$e'};
+    }
+    return {'ok': false, 'filters': <dynamic>[], 'availableKinds': <dynamic>[]};
+  }
+
+  Future<Map<String, dynamic>> pcRemoteGetFilterDetail(
+    String sourceName,
+    String filterName, {
+    String kind = '',
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteGetFilterDetail', {
+        'source': sourceName,
+        'filter': filterName,
+        'kind': kind,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (e) {
+      return {'ok': false, 'error': '$e'};
+    }
+    return {'ok': false};
+  }
+
+  Future<Map<String, dynamic>> pcRemoteFilterAction(
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('pcRemoteFilterAction', {
+        'json': jsonEncode(payload),
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (e) {
+      return {'ok': false, 'error': '$e'};
+    }
+    return {'ok': false};
   }
 }

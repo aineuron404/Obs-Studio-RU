@@ -43,7 +43,7 @@ public final class FloatingSceneOverlay {
     private static final String KEY_Y = "floating_overlay_y";
     private static final Handler sMain = new Handler(Looper.getMainLooper());
     private static final java.util.concurrent.ExecutorService sBg =
-        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        IdleWorkers.pool(1, r -> {
             Thread t = new Thread(r, "OBS-FloatBg");
             t.setDaemon(true);
             return t;
@@ -71,6 +71,7 @@ public final class FloatingSceneOverlay {
     private static int sPanelWidthPx = 0;
 
     private static boolean sExpanded = false;
+    static boolean isExpanded() { return sShowing && sExpanded; }
     private static volatile boolean sShowing = false;
     private static Context sAppCtx;
 

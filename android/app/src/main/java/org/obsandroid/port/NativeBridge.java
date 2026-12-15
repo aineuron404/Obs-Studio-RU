@@ -10,6 +10,7 @@ final class NativeBridge {
     static native void registerBrowserDockHost(Class<?> hostClass);
     static native void setPreviewFpsLimit(int fps);
     static native boolean attachPipPreview(android.view.Surface surface, int width, int height);
+    static native void setPipPreviewMode(int mode);
     static native void detachPipPreview();
     static native void setAppForeground(boolean foreground);
     static native void setPerformanceHintsEnabled(boolean enabled);
@@ -41,7 +42,8 @@ final class NativeBridge {
     static native void onNativeTextInputResult(long requestId, boolean accepted, String text);
     static native void onDirectoryPicked(long requestId, String path);
     static native void pushBrowserAudio(long id, byte[] pcm, int channels, int sampleRate, long timestamp);
-    static native boolean pushBrowserBitmap(long instanceId, android.graphics.Bitmap bitmap);
+    static native boolean pushBrowserBitmap(long instanceId, android.graphics.Bitmap bitmap, boolean paired, boolean transparent);
+    static native void setBrowserContentSize(long instanceId, int width, int height);
     static native float getBrowserCaptureScale(long instanceId);
     static native int pushBrowserHardwareBuffer(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, boolean allowAsync);
     static native boolean pushVtuberArray(long id, byte[] bytes, int offset, int width, int height, boolean flip);
@@ -50,6 +52,9 @@ final class NativeBridge {
     static native void pushBrowserFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
     static native boolean startUvcCapture(int fd, byte[] rawDescriptors, int targetHeight);
     static native void stopUvcCapture();
+    static native void registerPtpHost(Class<?> hostClass);
+    static native boolean startPtpCapture(int fd, int vendorId, int epIn, int epOut, int maxPkt);
+    static native void stopPtpCapture();
     static native String inspectCore(String files, String data, String libraries);
     static native boolean attachExternalDisplay(android.view.Surface surface, int width, int height);
     static native void detachExternalDisplay();
@@ -63,6 +68,7 @@ final class NativeBridge {
     static native boolean flutterStartEngine(String files, String data, String libraries);
     static native void flutterStopEngine();
     static native String flutterGetState();
+    static native String flutterGetStateCompact();
     static native String flutterExecuteAction(String actionJson);
     static native String flutterGetSettings();
     static native String flutterSaveSettings(String settingsJson);

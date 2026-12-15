@@ -22,9 +22,22 @@ public final class ModeSwitchActivity extends Activity {
     static final String EXTRA_READY = "shutdown_ready";
     static final String EXTRA_UI_HANDOFF = "ui_handoff";
 
+    private static int instances;
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        --instances;
+        if (isFinishing() && getPackageName().concat(":switch").equals(android.app.Application.getProcessName())) {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (instances == 0) Process.killProcess(Process.myPid());
+            }, 500);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ++instances;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0A0E17);
         ProgressBar spinner = new ProgressBar(this);

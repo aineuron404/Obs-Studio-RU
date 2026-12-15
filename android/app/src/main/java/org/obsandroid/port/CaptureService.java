@@ -48,6 +48,69 @@ public final class CaptureService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable cameraRetryRunnable = this::attemptCameraReconnect;
 
+    private static boolean visibleStudio = true;
+    private boolean sleeping;
+    private final java.util.LinkedHashSet<String> sleepingMics = new java.util.LinkedHashSet<>();
+    private final Runnable idleCheck = this::checkIdle;
+
+    static void studioVisible(boolean visible) {
+        visibleStudio = visible;
+        if (visible) setStudioIdle(false);
+        CaptureService service = instance;
+        if (service == null) return;
+        service.main.removeCallbacks(service.idleCheck);
+        if (visible) service.wakeInputs();
+        else service.main.postDelayed(service.idleCheck, 30000);
+    }
+
+    static boolean outputBusy() {
+        if (qtBroadcastActive || screenActive || uvcActive || nativeShutdownRequested) return true;
+        try { return NativeBridge.hasActiveVideoOutputs(); }
+        catch (Throwable unavailable) { return true; }
+    }
+
+    private static void setStudioIdle(boolean idle) {
+        NativeChatManager.setStudioIdle(idle && !FloatingChatOverlay.isShowing());
+        LiveGraphicsManager.setStudioIdle(idle);
+    }
+
+    private void checkIdle() {
+        if (instance != this || visibleStudio || nativeShutdownRequested) return;
+        boolean busy = outputBusy() || FloatingSceneOverlay.isExpanded();
+        setStudioIdle(!busy);
+        if (busy) {
+            wakeInputs();
+        } else if (!sleeping && (cameraDesired || microphoneActive)) {
+            // Keep FGS permissions and desired source configuration for background starts.
+            sleeping = true;
+            main.removeCallbacks(cameraRetryRunnable);
+            if (routedCameraMode) cameraGroup.suspend();
+            CameraController old = camera;
+            camera = null;
+            stopCameraAsync(old);
+            sleepingMics.addAll(microphones.keySet());
+            for (AudioCaptureController mic : microphones.values()) stopMicAsync(mic,false);
+            microphones.clear();
+            foreground();
+            Log.i("ObsCaptureService","Idle preview suspended");
+        }
+        // Also catch outputs started by plugins without a broadcast callback.
+        main.postDelayed(idleCheck, sleeping ? 3000 : 15000);
+    }
+
+    private void wakeInputs() {
+        if (!sleeping || nativeShutdownRequested || instance != this) return;
+        sleeping = false;
+        foreground();
+        if (cameraDesired) {
+            if (routedCameraMode) cameraGroup.reopen();
+            else attemptCameraReconnect();
+        }
+        if (microphoneActive) for (String spec : sleepingMics) startMicSpec(spec, null);
+        sleepingMics.clear();
+        Log.i("ObsCaptureService","Preview inputs resumed");
+    }
+
     static void prepareForNativeShutdown() {
         nativeShutdownRequested = true;
         CaptureService service = instance;
@@ -94,7 +157,7 @@ public final class CaptureService extends Service {
             + ", screen=" + (oldScreen != null) + ")");
     }
     private static final java.util.concurrent.ExecutorService STOP_EXECUTOR =
-        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        IdleWorkers.pool(1, r -> {
             Thread t = new Thread(r, "OBS-CaptureStop");
             t.setDaemon(true);
             return t;
@@ -115,7 +178,9 @@ public final class CaptureService extends Service {
     }
     private void restartMicSpec(String spec) {
         if (!microphoneActive || !microphones.containsKey(spec)) return;
-        AudioCaptureController oldMic = microphones.remove(spec);
+        startMicSpec(spec, microphones.remove(spec));
+    }
+    private void startMicSpec(String spec, AudioCaptureController oldMic) {
         final AudioCaptureController[] ref = new AudioCaptureController[1];
         AudioCaptureController nextMic = new AudioCaptureController(
             CaptureService.this, null, spec, () -> failed("microphone", ref[0]));
@@ -134,6 +199,29 @@ public final class CaptureService extends Service {
     private static void stopUvcAsync(UsbUvcController u) {
         if (u != null) STOP_EXECUTOR.execute(() -> { try { u.stop(); } catch (Throwable ignored) {} });
     }
+    // Called only on the main looper. Never start a service just to update
+    // a projection that Android may already have revoked.
+    static void updateProjection(boolean video, boolean audio, int maxDim, boolean keep) {
+        CaptureService svc = instance;
+        if (svc == null || svc.screen == null || !screenActive || nativeShutdownRequested) return;
+        if (!video && !audio && !keep) {
+            svc.endProjection();
+            return;
+        }
+        svc.screen.setVideoEnabled(video);
+        svc.screen.setAudioEnabled(audio);
+        svc.screen.setMaxDimension(maxDim);
+    }
+
+    private void endProjection() {
+        ScreenController previous = screen;
+        screen = null;
+        screenActive = false;
+        stopScreenAsync(previous);
+        ScreenCaptureController.captureStopped(false);
+        foreground();
+    }
+
     static boolean isCapturing() { return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive || sessionBgActive; }
     static boolean hasHardwareOrBroadcastForeground() {
         return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive;
@@ -164,7 +252,8 @@ public final class CaptureService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
-        cameraGroup = new CameraGroup(this, main, STOP_EXECUTOR, () -> !nativeShutdownRequested && routedCameraMode,
+        if (!visibleStudio) main.postDelayed(idleCheck, 30000);
+        cameraGroup = new CameraGroup(this, main, STOP_EXECUTOR, () -> !nativeShutdownRequested && !sleeping && routedCameraMode,
             active -> {
                 if (!routedCameraMode || nativeShutdownRequested) return;
                 // Retain cameraActive (and FOREGROUND_SERVICE_TYPE_CAMERA) while cameraDesired is true
@@ -263,7 +352,7 @@ public final class CaptureService extends Service {
     }
 
     private void attemptCameraReconnect() {
-        if (!cameraDesired || nativeShutdownRequested) return;
+        if (sleeping || !cameraDesired || nativeShutdownRequested) return;
         if (camera != null && cameraActive) return;
         Log.i("ObsCaptureService", "Reconnecting camera (attempt=" + cameraRetryAttempt + ", dev=" + currentCameraId + ")");
         cameraActive = true;
@@ -295,7 +384,7 @@ public final class CaptureService extends Service {
             specialFlag;
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, LauncherActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CaptureService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String statusText = (qtBroadcastActive)
+        String statusText = sleeping ? "Vista previa en reposo" : (qtBroadcastActive)
             ? "Transmisión / grabación OBS activa"
             : (cameraActive || microphoneActive || screenActive || uvcActive)
                 ? "Captura activa · cámara, micrófono, USB o pantalla"
@@ -309,6 +398,12 @@ public final class CaptureService extends Service {
             .setContentIntent(open);
         if (cameraActive || microphoneActive || screenActive || uvcActive) {
             nb.addAction(android.R.drawable.ic_media_pause, "Detener captura", stop);
+        }
+        if (screenActive) {
+            PendingIntent end = PendingIntent.getService(this, 2,
+                new Intent(this, CaptureService.class).setAction(STOP_SCREEN),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            nb.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Detener pantalla", end);
         }
         Notification notification = nb.build();
         // If already foreground with the exact same FGS types, just update the notification without
@@ -353,7 +448,7 @@ public final class CaptureService extends Service {
                 }
             }
         }
-        if (wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive)) {
+        if (!sleeping && wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive)) {
             try { if (!wakeLock.isHeld()) wakeLock.acquire(); } catch (Throwable ignored) {}
         } else if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Throwable ignored) {}
@@ -420,6 +515,8 @@ public final class CaptureService extends Service {
             }
             if (STREAM_KEEPALIVE.equals(action)) {
                 qtBroadcastActive = intent.getBooleanExtra("active", false);
+                if (qtBroadcastActive) { setStudioIdle(false); wakeInputs(); }
+                else if (!visibleStudio) studioVisible(false);
                 foreground();
                 return START_NOT_STICKY;
             }
@@ -428,6 +525,11 @@ public final class CaptureService extends Service {
                 foreground();
                 return START_NOT_STICKY;
             }
+            if (sleeping) {
+                if (CAMERA_RECOVER.equals(action) && !outputBusy()) return START_NOT_STICKY;
+                wakeInputs();
+            }
+            if (!visibleStudio && !main.hasCallbacks(idleCheck)) main.postDelayed(idleCheck, 30000);
             if (CAMERA_RECOVER.equals(action)) {
                 if (routedCameraMode) {
                     if (cameraDesired && !cameraActive) {
@@ -613,12 +715,7 @@ public final class CaptureService extends Service {
                     if (maxDim >= 720) screen.setMaxDimension(maxDim);
                 }
             } else if (STOP_SCREEN.equals(action)) {
-                ScreenController previous = screen;
-                screen = null;
-                screenActive = false;
-                stopScreenAsync(previous);
-                ScreenCaptureController.captureStopped(false);
-                foreground();
+                endProjection();
             } else if (SCREEN.equals(action) && !screenActive) {
                 Intent consent = intent.getParcelableExtra("consent");
                 if (consent == null) throw new IllegalArgumentException("A fresh MediaProjection consent is required");
@@ -631,6 +728,7 @@ public final class CaptureService extends Service {
                     screen.start(intent.getIntExtra("resultCode", 0), consent,
                                  intent.getBooleanExtra("audio", false),
                                  intent.getIntExtra("maxDim", 1920));
+                    ScreenCaptureController.started();
                 } catch (RuntimeException error) {
                     ScreenController previous = screen;
                     screen = null;
@@ -680,6 +778,7 @@ public final class CaptureService extends Service {
         }
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) != 0 && screenActive) {
             screenActive = false;
+            ScreenCaptureController.captureStopped(false);
             ScreenController oldSc = screen; screen = null;
             stopScreenAsync(oldSc);
         }
@@ -693,6 +792,7 @@ public final class CaptureService extends Service {
         }
     }
     @Override public void onDestroy() {
+        main.removeCallbacks(idleCheck);
         main.removeCallbacks(cameraRetryRunnable);
         if (routedCameraMode) {
             routedCameraMode = false;
@@ -719,7 +819,7 @@ public final class CaptureService extends Service {
         try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         // The Qt and Flutter controllers own libobs lifecycle; capture service never shuts it down.
-        if (instance == this) instance = null;
+        if (instance == this) { ScreenCaptureController.captureStopped(false); instance = null; }
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }

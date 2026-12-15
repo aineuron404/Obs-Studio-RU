@@ -619,8 +619,7 @@ final class CameraController {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     try {
-                        lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, lease.allowAsync(), routedId));
-                        deliveredZeroCopy = true;
+                        deliveredZeroCopy = lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, lease.allowAsync(), routedId));
                     } finally {
                         hb.close();
                     }

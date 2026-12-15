@@ -41,14 +41,46 @@ data class StreamPlatformPreset(
 )
 
 val kStreamPlatformPresets: List<StreamPlatformPreset> = listOf(
-    StreamPlatformPreset("youtube", "YouTube Live", "rtmps://a.rtmp.youtube.com/live2", Color(0xFFFF0000)),
+    StreamPlatformPreset("youtube", "YouTube Live", "rtmps://a.rtmps.youtube.com:443/live2", Color(0xFFFF0000)),
     StreamPlatformPreset("facebook", "Facebook Live", "rtmps://live-api-s.facebook.com:443/rtmp/", Color(0xFF1877F2)),
-    StreamPlatformPreset("twitch", "Twitch", "rtmps://live.twitch.tv/app", Color(0xFF9146FF)),
-    StreamPlatformPreset("kick", "Kick", "rtmps://fa723fc1b171.global-contribute.live-video.net/app", Color(0xFF53FC18)),
-    StreamPlatformPreset("tiktok", "TikTok Live", "rtmps://push-rtmp-l11-us.tiktokv.com/game", Color(0xFFFE2C55)),
+    StreamPlatformPreset("twitch", "Twitch", "rtmps://live.twitch.tv:443/app", Color(0xFF9146FF)),
+    StreamPlatformPreset("kick", "Kick", "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app", Color(0xFF53FC18)),
+    StreamPlatformPreset("tiktok", "TikTok Live", "", Color(0xFFFE2C55)),
     StreamPlatformPreset("custom_rtmp", "RTMP / RTMPS", "rtmp://", Color(0xFF38BDF8)),
     StreamPlatformPreset("srt", "SRT", "srt://", Color(0xFFF59E0B)),
+    StreamPlatformPreset("rist", "RIST", "rist://", Color(0xFF10B981)),
+    StreamPlatformPreset("whip", "WHIP (WebRTC)", "https://", Color(0xFF06B6D4)),
 )
+
+fun normalizeStreamServer(raw: String, platformId: String? = null): String {
+    val s = raw.trim()
+    if (s.isEmpty()) {
+        val preset = platformId?.let { id -> kStreamPlatformPresets.firstOrNull { it.id == id } }
+        if (preset != null && preset.defaultServer.isNotEmpty() &&
+            preset.defaultServer != "rtmp://" && preset.defaultServer != "srt://" &&
+            preset.defaultServer != "rist://" && preset.defaultServer != "https://"
+        ) {
+            return preset.defaultServer
+        }
+        return ""
+    }
+    val lower = s.lowercase()
+    return when {
+        lower == "rtmps://a.rtmp.youtube.com/live2" ||
+            lower == "rtmps://a.rtmp.youtube.com/live2/" ||
+            lower == "rtmps://a.rtmp.youtube.com:443/live2" ||
+            lower == "rtmps://a.rtmp.youtube.com:443/live2/" ||
+            lower == "rtmps://a.rtmps.youtube.com/live2" -> "rtmps://a.rtmps.youtube.com:443/live2"
+        lower.startsWith("rtmps://b.rtmp.youtube.com/") ->
+            "rtmps://b.rtmps.youtube.com:443/" + s.substring("rtmps://b.rtmp.youtube.com/".length)
+        lower == "rtmps://live.twitch.tv/app" || lower == "rtmps://live.twitch.tv/app/" ->
+            "rtmps://live.twitch.tv:443/app"
+        lower == "rtmps://fa723fc1b171.global-contribute.live-video.net/app" ||
+            lower == "rtmps://fa723fc1b171.global-contribute.live-video.net/app/" ->
+            "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app"
+        else -> s
+    }
+}
 
 fun friendlyPlatformLabel(id: String): String =
     kStreamPlatformPresets.firstOrNull { it.id == id }?.label ?: "RTMP"
@@ -252,7 +284,7 @@ fun MultistreamDialog(
                                                         "start_stream",
                                                         mapOf(
                                                             "platform" to cfg.platform,
-                                                            "server" to cfg.server,
+                                                            "server" to normalizeStreamServer(cfg.server, cfg.platform),
                                                             "key" to cfg.key,
                                                         ),
                                                     )
@@ -384,7 +416,7 @@ fun MultistreamDialog(
                                                         "start_stream",
                                                         mapOf(
                                                             "platform" to cfg.platform,
-                                                            "server" to cfg.server,
+                                                            "server" to normalizeStreamServer(cfg.server, cfg.platform),
                                                             "key" to cfg.key,
                                                         ),
                                                     )
@@ -635,7 +667,7 @@ private fun EditMainStreamForm(
     onSave: (ObsDirectSettings) -> Unit,
 ) {
     var platform by remember(initial) { mutableStateOf(initial.platform) }
-    var server by remember(initial) { mutableStateOf(initial.server) }
+    var server by remember(initial) { mutableStateOf(normalizeStreamServer(initial.server, initial.platform)) }
     var key by remember(initial) { mutableStateOf(initial.key) }
     var obscureKey by remember { mutableStateOf(true) }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -719,7 +751,7 @@ private fun EditMainStreamForm(
             TextButton(onClick = onBack) { Text("Cancelar") }
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
-                val cleanServer = server.trim()
+                val cleanServer = normalizeStreamServer(server, platform)
                 if (cleanServer.isEmpty()) {
                     localError = "Ingresá la URL del servidor RTMP/RTMPS/SRT."
                     return@Button
@@ -741,7 +773,12 @@ private fun EditExtraTargetForm(
     onSave: (id: String, name: String, server: String, key: String, bitrate: Int, vertical: Boolean) -> Unit,
 ) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "YouTube Live") }
-    var server by remember(existing) { mutableStateOf(existing?.server ?: "rtmps://a.rtmp.youtube.com/live2") }
+    var server by remember(existing) {
+        mutableStateOf(
+            if (existing != null) normalizeStreamServer(existing.server)
+            else "rtmps://a.rtmps.youtube.com:443/live2"
+        )
+    }
     var key by remember(existing) { mutableStateOf(existing?.key ?: "") }
     var bitrate by remember(existing) { mutableStateOf((existing?.bitrate ?: 4000).toFloat().coerceIn(1000f, 12000f)) }
     var vertical by remember(existing) { mutableStateOf(existing?.vertical ?: false) }
@@ -780,7 +817,7 @@ private fun EditExtraTargetForm(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                kStreamPlatformPresets.filter { it.id != "srt" }.forEach { p ->
+                kStreamPlatformPresets.filter { it.id != "srt" && it.id != "whip" }.forEach { p ->
                     val picked = server.trim() == p.defaultServer || name.equals(p.label, ignoreCase = true)
                     FilterChip(
                         selected = picked,
@@ -866,7 +903,7 @@ private fun EditExtraTargetForm(
             TextButton(onClick = onBack) { Text("Cancelar") }
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
-                val cleanServer = server.trim()
+                val cleanServer = normalizeStreamServer(server)
                 if (cleanServer.isEmpty()) {
                     localError = "Ingresá la URL del servidor RTMP/RTMPS."
                     return@Button
@@ -893,7 +930,7 @@ private fun EditVerticalStreamForm(
     onBack: () -> Unit,
     onSave: (server: String, key: String, bitrate: Int, res: Int, scene: String?) -> Unit,
 ) {
-    var server by remember(initial) { mutableStateOf(initial.server) }
+    var server by remember(initial) { mutableStateOf(normalizeStreamServer(initial.server)) }
     var key by remember(initial) { mutableStateOf(initial.key) }
     var bitrate by remember(initial) { mutableStateOf(initial.bitrate.toFloat().coerceIn(1000f, 10000f)) }
     var res by remember(initial) { mutableStateOf(if (initial.res == 1) 1 else 0) }
@@ -928,7 +965,7 @@ private fun EditVerticalStreamForm(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                kStreamPlatformPresets.filter { it.id != "srt" }.forEach { p ->
+                kStreamPlatformPresets.filter { it.id != "srt" && it.id != "whip" }.forEach { p ->
                     FilterChip(
                         selected = server.trim() == p.defaultServer,
                         onClick = {
@@ -1011,7 +1048,7 @@ private fun EditVerticalStreamForm(
             TextButton(onClick = onBack) { Text("Cancelar") }
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
-                val cleanServer = server.trim()
+                val cleanServer = normalizeStreamServer(server)
                 if (cleanServer.isEmpty()) {
                     localError = "Ingresá la URL del servidor RTMP/RTMPS."
                     return@Button

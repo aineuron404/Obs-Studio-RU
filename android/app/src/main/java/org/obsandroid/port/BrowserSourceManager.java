@@ -19,7 +19,6 @@ import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
@@ -32,18 +31,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.webkit.ConsoleMessage;
-import android.webkit.JavascriptInterface;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
-import androidx.webkit.WebMessageCompat;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -61,21 +48,26 @@ public final class BrowserSourceManager {
     private static final Map<Long, BrowserInstance> sInstances = new ConcurrentHashMap<>();
     private static volatile int sThermalFpsCap = 60;
     private static String audioScript;
-    private static final HandlerThread sCaptureThread0 = new HandlerThread("OBS-BrowserCap0");
-    private static final HandlerThread sCaptureThread1 = new HandlerThread("OBS-BrowserCap1");
-    private static final Handler[] sCapturePool;
-    static {
-        sCaptureThread0.start();
-        sCaptureThread1.start();
-        sCapturePool = new Handler[]{
-            new Handler(sCaptureThread0.getLooper()),
-            new Handler(sCaptureThread1.getLooper())
-        };
-    }
+    private static final IdleWorkers[] sCapturePool = {
+        new IdleWorkers("OBS-BrowserCap0"), new IdleWorkers("OBS-BrowserCap1")
+    };
 
     private static Handler captureHandlerFor(long id) {
-        return sCapturePool[(int) (Math.abs(id) & 1L)];
+        return sCapturePool[(int) (Math.abs(id) & 1L)].handler();
     }
+
+    private static final Runnable releaseUnusedWorkers = () -> {
+        for (int index = 0; index < sCapturePool.length; index++) {
+            boolean used = false;
+            for (BrowserInstance inst : sInstances.values()) {
+                if ((inst.id & 1L) == index && (inst.displayReader != null || inst.capturePending)) {
+                    used = true;
+                    break;
+                }
+            }
+            if (!used) sCapturePool[index].releaseHandler();
+        }
+    };
 
     private static int activeVisibleBrowserCount() {
         int n = 0;
@@ -91,7 +83,6 @@ public final class BrowserSourceManager {
             for (BrowserInstance inst : sInstances.values()) {
                 if (inst == null || inst.destroyed || inst.webView == null) continue;
                 try {
-                    inst.webView.clearCache(false);
                     if (critical && !inst.captureActive()) {
                         inst.webView.onPause();
                     }
@@ -103,7 +94,7 @@ public final class BrowserSourceManager {
     private static final class BrowserInstance {
         final long id;
         final Object frameLock = new Object();
-        WebView webView;
+        FirefoxPage webView;
         Bitmap bitmap;
         Presentation presentation;
         FrameLayout presentationRoot;
@@ -134,13 +125,80 @@ public final class BrowserSourceManager {
         boolean transparent = true;
         volatile boolean captureAudio;
         PageAudioBridge audioBridge;
-        androidx.webkit.ScriptHandler audioStartScript;
         volatile boolean visible = true;
         volatile boolean interacting = false;
         boolean pausePageWhenHidden;
         volatile boolean destroyed = false;
         Dialog interactDialog;
         Runnable onPageReady;
+        org.json.JSONObject inlineDocument;
+
+        void loadPage() {
+            inlineDocument = null;
+            if (!url.startsWith("obs-html:")) {
+                webView.loadUrl(url);
+                return;
+            }
+            try {
+                inlineDocument = new org.json.JSONObject(url.substring(9));
+                org.json.JSONObject font = inlineDocument.optJSONObject("font");
+                String css = "html,body{background:transparent;margin:0}body{";
+                if (font != null) {
+                    String family = font.optString("face", "sans-serif").replace("\\", "\\\\")
+                        .replace("'", "\\'").replace("\n", "").replace("\r", "");
+                    int flags = font.optInt("flags", 0);
+                    css += "font-family:'" + family + "';font-size:" + Math.max(1, Math.min(512, font.optInt("size", 32))) + "pt;"
+                        + ((flags & 1) != 0 ? "font-weight:bold;" : "")
+                        + ((flags & 2) != 0 ? "font-style:italic;" : "")
+                        + ((flags & 12) != 0 ? "text-decoration:" + ((flags & 4) != 0 ? "underline " : "")
+                            + ((flags & 8) != 0 ? "line-through" : "") + ";" : "");
+                }
+                if (inlineDocument.optBoolean("auto_size")) css += "display:inline-block;width:max-content;max-width:3840px;";
+                css += "}";
+                String base = inlineDocument.optString("base_url", "about:blank");
+                // HTML Source is a document renderer. Keep page scripts and the
+                // browser OBS-control API disabled while using native JS for sizing.
+                String prefix = "<meta name='viewport' content='width=" + width + ",initial-scale="
+                    + (1f / webView.getResources().getDisplayMetrics().density) + "'>"
+                    + "<meta http-equiv='Content-Security-Policy' content=\"script-src 'none';object-src 'none'\">"
+                    + "<style>" + css + "</style>";
+                // Gecko composites onto opaque white. Use two synchronized backgrounds
+                // for script-free HTML so the native consumer can reconstruct alpha.
+                String doc = "<base href='" + android.text.TextUtils.htmlEncode(base) + "'>"
+                    + prefix + inlineDocument.optString("html");
+                String escaped = android.text.TextUtils.htmlEncode(doc);
+                String pair = prefix + "<style>html,body{width:100%;height:100%;overflow:hidden}"
+                    + "iframe{display:block;width:100%;height:50%;border:0}</style>"
+                    + "<iframe style='background:black' srcdoc='" + escaped + "'></iframe>"
+                    + "<iframe style='background:white' srcdoc='" + escaped + "'></iframe>";
+                webView.loadDataWithBaseURL(base, pair, "text/html", "UTF-8", null);
+            } catch (org.json.JSONException error) {
+                Log.w(TAG, "Invalid HTML source configuration id=" + id);
+                webView.loadUrl("about:blank");
+            }
+        }
+
+        void measureInlineDocument() {
+            if (destroyed || webView == null || inlineDocument == null || !inlineDocument.optBoolean("auto_size")) return;
+            final FirefoxPage measuredView = webView;
+            final String measuredDocument = url;
+            measuredView.evaluateJavascript("(function(){var r=document.createRange();r.selectNodeContents(document.body);"
+                + "var b=r.getBoundingClientRect();return [Math.ceil(Math.max(1,b.right)),Math.ceil(Math.max(1,b.bottom))]})()", result -> {
+                    if (destroyed || webView != measuredView || !measuredDocument.equals(url)) return;
+                    try {
+                        org.json.JSONArray size = new org.json.JSONArray(result);
+                        int w = Math.max(64, Math.min(3840, size.getInt(0)));
+                        int h = Math.max(64, Math.min(2160, size.getInt(1)));
+                        if (w == width && h == height) return;
+                        width = w; height = h;
+                        NativeBridge.setBrowserContentSize(id, w, h);
+                        Activity activity = ObsHost.getActiveActivity();
+                        if (activity != null && !activity.isFinishing()) ensurePresentation(activity);
+                        layoutOffscreen();
+                        markFrameChanged();
+                    } catch (org.json.JSONException ignored) { }
+                });
+        }
 
         final Runnable tickRunnable = new Runnable() {
             @Override
@@ -196,9 +254,11 @@ public final class BrowserSourceManager {
                 + " frames=" + capturedFrames + " pageKept=" + !pausePageWhenHidden);
         }
 
+        boolean pairedHtml() { return id > 0 && url != null && url.startsWith("obs-html:"); }
+
         void ensureBuffers(int w, int h) {
             int cw = Math.max(64, Math.min(3840, w));
-            int ch = Math.max(64, Math.min(2160, h));
+            int ch = Math.max(64, Math.min(2160, h)) * (pairedHtml() ? 2 : 1);
             synchronized (frameLock) {
                 if (capturePending) return;
                 if (bitmap != null && !bitmap.isRecycled() && bitmap.getWidth() == cw && bitmap.getHeight() == ch) {
@@ -232,20 +292,22 @@ public final class BrowserSourceManager {
             displayReader = null;
         }
 
-        boolean wantsZeroCopy() {
-            return Build.VERSION.SDK_INT >= 29 && !interacting && ((id > 0 && !transparent) || (id < 0 && vtuberAlphaPack));
+        boolean wantsZeroCopy(Activity activity) {
+            if (Build.VERSION.SDK_INT < 29 || interacting) return false;
+            if (id < 0) return vtuberAlphaPack;
+            return !transparent && !pairedHtml();
         }
 
         void ensurePresentation(Activity activity) {
             if (interacting || destroyed) return;
-            boolean wantZc = wantsZeroCopy();
+            boolean wantZc = wantsZeroCopy(activity);
             int surfW = (id < 0 && vtuberAlphaPack && wantZc) ? Math.min(2560, width * 2) : width;
-            int surfH = height;
+            int surfH = pairedHtml() ? height * 2 : height;
             if (presentation != null && presentation.isShowing() &&
                     surfaceWidth == surfW && surfaceHeight == surfH && surfaceZeroCopy == wantZc) return;
             releasePresentation();
             try {
-                // Chromium's supported offscreen path: an actual accelerated window
+                // Firefox offscreen path: an actual accelerated window
                 // on a private display. For opaque sources (e.g. WebRTC video guests) and
                 // alpha-packed VTuber WebGL2, use HardwareBuffer zero-copy GPU textures.
                 ImageReader createdReader = null;
@@ -327,8 +389,8 @@ public final class BrowserSourceManager {
                 presentation.setCancelable(false);
                 Window window = presentation.getWindow();
                 if (window == null) throw new IllegalStateException("Ventana de navegador no disponible");
-                window.setBackgroundDrawable(new ColorDrawable(actualZc ? Color.BLACK : Color.TRANSPARENT));
-                window.setFormat(actualZc ? PixelFormat.RGBA_8888 : PixelFormat.TRANSLUCENT);
+                window.setBackgroundDrawable(new ColorDrawable((actualZc && !transparent) ? Color.BLACK : Color.TRANSPARENT));
+                window.setFormat((actualZc && !transparent) ? PixelFormat.RGBA_8888 : PixelFormat.TRANSLUCENT);
                 window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED |
                     WindowManager.LayoutParams.FLAG_FULLSCREEN | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
@@ -361,7 +423,7 @@ public final class BrowserSourceManager {
         void layoutOffscreen() {
             if (webView == null || interacting) return;
             int lw = (id < 0 && vtuberAlphaPack && surfaceZeroCopy) ? Math.min(2560, width * 2) : width;
-            int lh = height;
+            int lh = pairedHtml() ? height * 2 : height;
             ViewGroup.LayoutParams lp = webView.getLayoutParams();
             if (lp == null || lp.width != lw || lp.height != lh) {
                 webView.setLayoutParams(new FrameLayout.LayoutParams(lw, lh));
@@ -375,15 +437,9 @@ public final class BrowserSourceManager {
         void injectCustomCss() {
             if (webView == null || destroyed) return;
             String css = customCss != null ? customCss : "";
-            String b64 = Base64.encodeToString(css.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-            String js = "(function(){"
-                + "var id='obs-android-custom-css';"
-                + "var el=document.getElementById(id);"
-                + "if(!el){el=document.createElement('style');el.id=id;}"
-                + "(document.head||document.documentElement).appendChild(el);"
-                + "try{el.textContent=decodeURIComponent(escape(atob('" + b64 + "')));}catch(e){el.textContent=atob('" + b64 + "');}"
-                + "})();";
-            webView.evaluateJavascript(js, null);
+            if (transparent && !pairedHtml() && id > 0)
+                css += "\nhtml:root{background-color:#0102fd!important}";
+            webView.css(css);
         }
 
         void captureFrame() {
@@ -404,7 +460,7 @@ public final class BrowserSourceManager {
                     return;
                 }
                 final Bitmap frameBitmap;
-                // PixelCopy scales the result, while WebView keeps its original
+                // PixelCopy scales the result, while FirefoxPage keeps its original
                 // CSS viewport. Never scale VTuber's packed alpha or interaction.
                 long nowMs = SystemClock.uptimeMillis();
                 if (id > 0 && nowMs >= nextScaleQueryMs) {
@@ -442,7 +498,7 @@ public final class BrowserSourceManager {
                             if (!destroyed && captureActive() && result == PixelCopy.SUCCESS && !frameBitmap.isRecycled()) {
                                 long copyStartedNs = System.nanoTime();
                                 boolean accepted = id < 0 ? NativeBridge.pushVtuberBitmap(-id, frameBitmap)
-                                    : NativeBridge.pushBrowserBitmap(id, frameBitmap);
+                                    : NativeBridge.pushBrowserBitmap(id, frameBitmap, pairedHtml(), transparent);
                                 long completedNs = System.nanoTime();
                                 if (capturedFrames >= 3) workBudget.observe(completedNs - captureStartedNs, completedNs - copyStartedNs);
                                 if (accepted) {
@@ -494,9 +550,9 @@ public final class BrowserSourceManager {
     @SuppressLint({"SetJavaScriptEnabled", "deprecation"})
     private static String obsApiScript;
 
-    private static WebView createConfiguredWebView(Activity activity, BrowserInstance inst) {
-        WebView wv = new WebView(activity);
-        if (inst.id > 0) {
+    private static FirefoxPage createFirefoxPage(Activity activity, BrowserInstance inst) {
+        FirefoxPage wv = new FirefoxPage(activity);
+        if (inst.id > 0 && !inst.url.startsWith("obs-html:")) {
             if (obsApiScript == null) try (java.io.InputStream input = activity.getAssets().open("browser-obs-api.js")) {
                 java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
                 byte[] chunk = new byte[8192]; int count;
@@ -505,76 +561,17 @@ public final class BrowserSourceManager {
             } catch (java.io.IOException error) { Log.w(TAG, "OBS browser API unavailable", error); }
             BrowserObsApi.install(wv, () -> !inst.destroyed, obsApiScript);
         }
-        WebSettings settings = wv.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        // Avoid Chromium's 980px virtual desktop viewport on narrow sources (e.g. 460px chat)
-        // which causes lines to overflow past the right edge instead of wrapping to the next line.
-        settings.setUseWideViewPort(inst.id > 0 && inst.width >= 980);
-        settings.setLoadWithOverviewMode(false);
-        settings.setBuiltInZoomControls(false);
-        settings.setDisplayZoomControls(false);
-        settings.setTextZoom(100);
-        wv.setInitialScale(100);
-        String ua = settings.getUserAgentString();
-        if (ua != null) {
-            ua = ua.replace("Mobile ", "").replace("; wv", "") + " OBS/31.0";
-            settings.setUserAgentString(ua);
-        }
-        wv.setVerticalScrollBarEnabled(false);
-        wv.setHorizontalScrollBarEnabled(false);
-        wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         wv.setBackgroundColor(inst.transparent ? Color.TRANSPARENT : Color.BLACK);
-        if (inst.id > 0) {
-            try {
-                android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
-                cm.setAcceptCookie(true);
-                cm.setAcceptThirdPartyCookies(wv, true);
-            } catch (Throwable ignored) {}
-        }
+        wv.sourceId = inst.id;
         wv.getViewTreeObserver().addOnDrawListener(() -> {
             // The private display supplies frame notifications normally. During
-            // interaction WebView belongs to the main dialog's window instead.
+            // interaction FirefoxPage belongs to the main dialog's window instead.
             if (inst.interacting) inst.markFrameChanged();
         });
-        if (inst.id < 0 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-                && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
-            String origin = "http://127.0.0.1:" + WebRemoteServer.getPort();
-            WebViewCompat.addWebMessageListener(wv, "ObsVtuberFrames", java.util.Collections.singleton(origin),
-                (view, message, sourceOrigin, mainFrame, reply) -> {
-                    if (inst.destroyed || !inst.visible || !mainFrame || !origin.equals(sourceOrigin.toString())
-                            || message.getType() != WebMessageCompat.TYPE_ARRAY_BUFFER) { reply.postMessage("drop"); return; }
-                    byte[] bytes = message.getArrayBuffer();
-                    if (bytes.length >= 16 && bytes.length <= 1280 * 1280 * 4 + 16) {
-                        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(bytes, 0, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                        int magic = header.getInt(), w = header.getInt(), h = header.getInt(), flip = header.getInt();
-                        if (magic == 0x4f425352 && w > 0 && h > 0 && w <= 1280 && h <= 1280
-                                && bytes.length == w * h * 4 + 16) {
-                            NativeBridge.pushVtuberArray(-inst.id, bytes, 16, w, h, flip != 0);
-                        }
-                    }
-                    reply.postMessage("ok"); // One frame in flight, including the JNI handoff.
-                });
-        }
-        wv.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return false;
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                super.onPageFinished(view, url);
-                if (inst.id > 0 && obsApiScript != null) view.evaluateJavascript(obsApiScript, null);
+        wv.finished = () -> {
                 inst.injectCustomCss();
+                sMain.postDelayed(inst::measureInlineDocument, 100);
+                sMain.postDelayed(inst::measureInlineDocument, 500);
                 if (inst.customCss != null && !inst.customCss.isEmpty()) {
                     // Re-inject once after SPA chat frameworks (YouTube/Twitch/Kick) finish mounting late styles
                     sMain.postDelayed(() -> {
@@ -584,59 +581,11 @@ public final class BrowserSourceManager {
                         }
                     }, 1500);
                 }
-                if (inst.captureAudio && audioScript != null) view.evaluateJavascript(audioScript, null);
+
                 if (inst.onPageReady != null) inst.onPageReady.run();
                 inst.markFrameChanged();
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) Log.w(TAG, "Browser page error id=" + inst.id + " code=" + error.getErrorCode());
-            }
-
-            @Override
-            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
-                if (request.isForMainFrame()) Log.w(TAG, "Browser HTTP error id=" + inst.id + " status=" + response.getStatusCode());
-            }
-        });
-        wv.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onPermissionRequest(android.webkit.PermissionRequest request) {
-                if (request == null) return;
-                Uri origin = request.getOrigin();
-                Uri main = Uri.parse(wv.getUrl() == null ? "" : wv.getUrl());
-                if (!sameOrigin(origin, main)) { request.deny(); return; }
-                java.util.List<String> allowed = new java.util.ArrayList<>();
-                for (String resource : request.getResources()) {
-                    if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
-                            || android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) allowed.add(resource);
-                }
-                Activity activity = ObsHost.getActiveActivity();
-                if (allowed.isEmpty() || activity == null || activity.isFinishing() || inst.destroyed) {
-                    request.deny(); return;
-                }
-                new android.app.AlertDialog.Builder(activity)
-                    .setTitle("Permisos de la fuente Navegador " + inst.id)
-                    .setMessage(origin + " solicita cámara o micrófono. ¿Permitir en esta fuente?")
-                    .setPositiveButton("Permitir", (dialog, which) -> {
-                        Uri current = Uri.parse(wv.getUrl() == null ? "" : wv.getUrl());
-                        if (!inst.destroyed && sameOrigin(origin, current)) request.grant(allowed.toArray(new String[0]));
-                        else request.deny();
-                    })
-                    .setNegativeButton("Denegar", (dialog, which) -> request.deny())
-                    .setOnCancelListener(dialog -> request.deny())
-                    .show();
-            }
-
-            @Override
-            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
-                if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                    // URLs can contain room passwords or access tokens; never log the page text.
-                    Log.w(TAG, "Browser JavaScript error id=" + inst.id + " line=" + consoleMessage.lineNumber());
-                }
-                return true;
-            }
-        });
+        };
+        wv.failed = () -> Log.w(TAG, "Firefox load error id=" + inst.id);
         return wv;
     }
 
@@ -657,8 +606,8 @@ public final class BrowserSourceManager {
 
     private static void createOrUpdateInternal(long id, String url, int width, int height, int fps,
                                                boolean transparent, String customCss, boolean visible, boolean pausePageWhenHidden,
-                                               boolean captureAudio, boolean vtuberAlphaPack, java.util.function.Consumer<WebView> ready) {
-        sMain.post(() -> {
+                                               boolean captureAudio, boolean vtuberAlphaPack, java.util.function.Consumer<FirefoxPage> ready) {
+        Runnable update = () -> {
             android.app.Activity activity = ObsHost.getActiveActivity();
             if (activity == null || activity.isFinishing()) return;
             BrowserInstance inst = sInstances.get(id);
@@ -694,29 +643,19 @@ public final class BrowserSourceManager {
                     audioScript = scriptBytes.toString("UTF-8");
                 } catch (java.io.IOException error) { Log.w(TAG, "Browser audio script unavailable"); }
             }
+            // The explicit "shutdown when hidden" setting also defers initial load.
+            if (inst.webView == null && !visible && pausePageWhenHidden && id > 0) return;
             if (inst.webView == null) {
-                inst.webView = createConfiguredWebView(activity, inst);
+                urlChanged = true;
+                inst.webView = createFirefoxPage(activity, inst);
                 final PageAudioBridge audioBridge = new PageAudioBridge(inst);
                 inst.audioBridge = audioBridge;
-                inst.webView.addJavascriptInterface(audioBridge, "ObsPageAudio");
-                if (inst.captureAudio && audioScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
-                    inst.audioStartScript = WebViewCompat.addDocumentStartJavaScript(inst.webView, audioScript, java.util.Collections.singleton("*"));
-                if (inst.id > 0 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-                        && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
-                    WebViewCompat.addWebMessageListener(inst.webView, "ObsPageAudioBin",
-                        java.util.Collections.singleton("*"),
-                        (view, message, sourceOrigin, mainFrame, reply) -> {
-                            if (!mainFrame || message.getType() != WebMessageCompat.TYPE_ARRAY_BUFFER) return;
-                            audioBridge.pcmBinary(message.getArrayBuffer());
-                        });
-                }
+                inst.webView.audio = audioBridge::pcm;
+                inst.webView.audioScript = inst.captureAudio ? audioScript : null;
             } else {
                 inst.webView.setBackgroundColor(inst.transparent ? Color.TRANSPARENT : Color.BLACK);
-                inst.webView.getSettings().setUseWideViewPort(inst.id > 0 && inst.width >= 980);
                 if (audioChanged) {
-                    if (inst.audioStartScript != null) { inst.audioStartScript.remove(); inst.audioStartScript = null; }
-                    if (inst.captureAudio && audioScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
-                        inst.audioStartScript = WebViewCompat.addDocumentStartJavaScript(inst.webView, audioScript, java.util.Collections.singleton("*"));
+                    inst.webView.audioScript = inst.captureAudio ? audioScript : null;
                     inst.audioBridge.reset();
                     if (!urlChanged) inst.webView.reload();
                 }
@@ -728,18 +667,20 @@ public final class BrowserSourceManager {
             if (urlChanged) {
                 Log.i(TAG, "Loading browser source id=" + id + " (" + inst.width + "x" + inst.height + " @" + inst.fps + "fps) host=" + Uri.parse(targetUrl).getHost());
                 inst.audioBridge.reset();
-                inst.webView.loadUrl(targetUrl);
+                inst.loadPage();
             } else if (cssChanged) {
                 inst.injectCustomCss();
             }
 
             inst.updateVisibility();
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) update.run();
+        else sMain.post(update);
     }
 
     // Negative IDs reserve an independent namespace for the local VTuber renderer.
     static void createVtuber(long id, String url, int width, int height, int fps, boolean zeroCopyAlphaPack,
-                             java.util.function.Consumer<WebView> ready) {
+                             java.util.function.Consumer<FirefoxPage> ready) {
         createOrUpdateInternal(-id, url, width, height, fps, !zeroCopyAlphaPack, "", true, true, false, zeroCopyAlphaPack, ready);
     }
 
@@ -757,6 +698,11 @@ public final class BrowserSourceManager {
             BrowserInstance inst = sInstances.get(id);
             if (inst == null || inst.destroyed) return;
             inst.visible = visible;
+            if (visible && inst.webView == null && id > 0) {
+                createOrUpdate(id,inst.url,inst.width,inst.height,inst.fps,inst.transparent,
+                    inst.customCss,true,inst.pausePageWhenHidden,inst.captureAudio);
+                return;
+            }
             inst.updateVisibility();
         });
     }
@@ -794,11 +740,9 @@ public final class BrowserSourceManager {
         sMain.post(() -> {
             BrowserInstance inst = sInstances.get(id);
             if (inst == null || inst.destroyed || inst.webView == null) return;
-            if (noCache) {
-                inst.webView.clearCache(false);
-            }
+            if (noCache && !inst.pairedHtml()) { inst.webView.reload(); return; }
             if (inst.url != null && !inst.url.isEmpty()) {
-                inst.webView.loadUrl(inst.url);
+                inst.loadPage();
             } else {
                 inst.webView.reload();
             }
@@ -920,6 +864,8 @@ public final class BrowserSourceManager {
                 inst.destroyed = true;
             }
             inst.cancelTick();
+            sMain.removeCallbacks(releaseUnusedWorkers);
+            sMain.postDelayed(releaseUnusedWorkers, 30000);
             if (inst.interactDialog != null && inst.interactDialog.isShowing()) {
                 inst.interactDialog.dismiss();
                 inst.interactDialog = null;
@@ -970,7 +916,7 @@ public final class BrowserSourceManager {
             System.arraycopy(packet, 8, reusablePcm, 0, pcmLen);
             deliverPcm(reusablePcm, sampleRate, channels);
         }
-        @JavascriptInterface public synchronized void pcm(String encoded, int sampleRate, int channels) {
+        public synchronized void pcm(String encoded, int sampleRate, int channels) {
             if (!instance.captureAudio || instance.destroyed || !instance.captureActive() || instance.id <= 0
                     || encoded == null || encoded.length() > 12000 || sampleRate < 8000 || sampleRate > 96000
                     || channels < 1 || channels > 2) return;

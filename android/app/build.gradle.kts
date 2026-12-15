@@ -81,8 +81,7 @@ kotlin {
 tasks.named("preBuild") { dependsOn(distributableAssets) }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.14.0")
-    // Real Mozilla Firefox engine (GeckoView ARM64) for Custom Browser Docks (YouTube/Google login)
+    // Real Mozilla Firefox engine (GeckoView ARM64) for docks, sources and chats
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:148.0.20260309125808")
     implementation(files(
         "../../tools/qt6/6.9.3/android_arm64_v8a/jar/Qt6Android.jar",

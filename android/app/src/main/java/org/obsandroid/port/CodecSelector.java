@@ -16,6 +16,7 @@ final class CodecSelector {
             int bitrate = req.getInt("bitrate");
             int mode = req.getInt("mode");
             boolean wantHardware = req.optBoolean("hardware", true);
+            boolean wantHdr10 = req.optBoolean("hdr10", false);
             String requested = req.optString("codec", "");
             for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
                 if (!codec.isEncoder() || codec.isAlias()) continue;
@@ -33,13 +34,42 @@ final class CodecSelector {
                         if (!vc.isSizeSupported(w, h)) continue;
                     }
                     boolean surface = false;
-                    for (int cf : caps.colorFormats) if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surface = true;
+                    boolean supportsP010 = false;
+                    for (int cf : caps.colorFormats) {
+                        if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surface = true;
+                        if (cf == 0x36) supportsP010 = true; // COLOR_FormatYUVP010
+                    }
                     if (!surface) continue;
                     if (wantHardware && !caps.getEncoderCapabilities().isBitrateModeSupported(mode)) continue;
+                    int hdr10Profile = 0;
+                    if (wantHdr10 && caps.profileLevels != null) {
+                        for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                            if ("video/hevc".equals(mime)) {
+                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) {
+                                    hdr10Profile = pl.profile;
+                                    break;
+                                }
+                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) {
+                                    hdr10Profile = pl.profile;
+                                }
+                            } else if ("video/av01".equals(mime)) {
+                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10) {
+                                    hdr10Profile = pl.profile;
+                                    break;
+                                }
+                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10) {
+                                    hdr10Profile = pl.profile;
+                                }
+                            }
+                        }
+                        if (hdr10Profile == 0) continue;
+                    }
                     out.put("codec", codec.getName());
                     out.put("max_instances", Math.max(1, caps.getMaxSupportedInstances()));
                     out.put("max_bitrate", vc.getBitrateRange().getUpper());
                     out.put("hardware", codec.isHardwareAccelerated());
+                    if (hdr10Profile != 0) out.put("hdr10_profile", hdr10Profile);
+                    out.put("supports_p010", supportsP010);
                     return out.toString();
                 } catch (IllegalArgumentException ignored) { }
             }

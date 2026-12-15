@@ -118,6 +118,16 @@
       "url": "https://code.videolan.org/videolan/x264.git",
       "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee",
       "license": "GPL-2.0-or-later"
+    },
+    {
+      "name": "waveform",
+      "url": "https://github.com/phandasm/waveform.git",
+      "commit": "0af3367d5def951405264bcb71d14f2845c5e292"
+    },
+    {
+      "name": "html-source",
+      "url": "https://github.com/exeldro/obs-html-source.git",
+      "commit": "0e8101175e9bfab262b21061b1aab3a686304fa4"
     }
   ],
   "geckoview": {
