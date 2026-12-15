@@ -1,0 +1,25 @@
+diff --git a/frontend/components/VolumeMeter.cpp b/frontend/components/VolumeMeter.cpp
+--- a/frontend/components/VolumeMeter.cpp
++++ b/frontend/components/VolumeMeter.cpp
+@@ -4,6 +4,7 @@
+ #include <QEvent>
+ #ifdef __ANDROID__
+ #include <QGuiApplication>
++#include <util/platform-android.h>
+ #endif
+ #include <QMouseEvent>
+ #include <QPainter>
+@@ -345,7 +346,12 @@
+ 
+ 	connect(updateTimer, &QTimer::timeout, this, [this]() {
+ #ifdef __ANDROID__
+-		if (!isVisible() || QGuiApplication::applicationState() != Qt::ApplicationActive)
++		// One timer drives every meter. Only slow UI painting, never the audio callback.
++		const bool active = QGuiApplication::applicationState() == Qt::ApplicationActive;
++		const int interval = !active ? 500 : (obs_android_get_preview_fps() <= 6 ? 200 : 50);
++		if (updateTimer && updateTimer->interval() != interval)
++			updateTimer->setInterval(interval);
++		if (!isVisible() || !active)
+ 			return;
+ #endif
+ 		if (needLayoutChange()) {

@@ -21,7 +21,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Base64;
+import java.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -230,7 +230,28 @@ public final class BrowserSourceManager {
             tickQueued.set(false);
         }
 
+        // Retain the Firefox page but return offscreen graphics buffers when
+        // the user has explicitly chosen to pause this source while hidden.
+        final Runnable releaseHiddenDisplay = new Runnable() {
+            @Override public void run() {
+                if (destroyed || id <= 0 || visible || interacting || !pausePageWhenHidden) return;
+                if (capturePending) {
+                    sMain.postDelayed(this, 250);
+                    return;
+                }
+                releasePresentation();
+                releaseBuffers();
+            }
+        };
+
         void updateVisibility() {
+            sMain.removeCallbacks(releaseHiddenDisplay);
+            if (id > 0 && !visible && !interacting && pausePageWhenHidden) {
+                sMain.postDelayed(releaseHiddenDisplay, 10000);
+            } else if (visible && !interacting && presentation == null && webView != null) {
+                Activity activity = ObsHost.getActiveActivity();
+                if (activity != null && !activity.isFinishing()) ensurePresentation(activity);
+            }
             boolean active = visible || interacting;
             if (webView != null) {
                 if (active || !pausePageWhenHidden) webView.onResume();
@@ -249,16 +270,19 @@ public final class BrowserSourceManager {
                 markFrameChanged();
             } else {
                 cancelTick();
+                releaseBuffers();
             }
             Log.i(TAG, "Browser capture " + (active ? "active" : "paused") + " id=" + id
                 + " frames=" + capturedFrames + " pageKept=" + !pausePageWhenHidden);
         }
 
         boolean pairedHtml() { return id > 0 && url != null && url.startsWith("obs-html:"); }
+        boolean pairedWeb() { return id > 0 && transparent && !pairedHtml() && !interacting; }
+        boolean dualFrame() { return pairedHtml() || pairedWeb(); }
 
         void ensureBuffers(int w, int h) {
             int cw = Math.max(64, Math.min(3840, w));
-            int ch = Math.max(64, Math.min(2160, h)) * (pairedHtml() ? 2 : 1);
+            int ch = Math.max(64, Math.min(2160, h)) * (dualFrame() ? 2 : 1);
             synchronized (frameLock) {
                 if (capturePending) return;
                 if (bitmap != null && !bitmap.isRecycled() && bitmap.getWidth() == cw && bitmap.getHeight() == ch) {
@@ -274,6 +298,7 @@ public final class BrowserSourceManager {
 
         void releaseBuffers() {
             synchronized (frameLock) {
+                if (capturePending) return; // PixelCopy still owns this bitmap.
                 if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
                 bitmap = null;
             }
@@ -302,7 +327,7 @@ public final class BrowserSourceManager {
             if (interacting || destroyed) return;
             boolean wantZc = wantsZeroCopy(activity);
             int surfW = (id < 0 && vtuberAlphaPack && wantZc) ? Math.min(2560, width * 2) : width;
-            int surfH = pairedHtml() ? height * 2 : height;
+            int surfH = dualFrame() ? height * 2 : height;
             if (presentation != null && presentation.isShowing() &&
                     surfaceWidth == surfW && surfaceHeight == surfH && surfaceZeroCopy == wantZc) return;
             releasePresentation();
@@ -423,7 +448,7 @@ public final class BrowserSourceManager {
         void layoutOffscreen() {
             if (webView == null || interacting) return;
             int lw = (id < 0 && vtuberAlphaPack && surfaceZeroCopy) ? Math.min(2560, width * 2) : width;
-            int lh = pairedHtml() ? height * 2 : height;
+            int lh = dualFrame() ? height * 2 : height;
             ViewGroup.LayoutParams lp = webView.getLayoutParams();
             if (lp == null || lp.width != lw || lp.height != lh) {
                 webView.setLayoutParams(new FrameLayout.LayoutParams(lw, lh));
@@ -437,7 +462,10 @@ public final class BrowserSourceManager {
         void injectCustomCss() {
             if (webView == null || destroyed) return;
             String css = customCss != null ? customCss : "";
-            if (transparent && !pairedHtml() && id > 0)
+            if (pairedWeb()) css += "\nhtml:root{position:relative!important;height:50%!important;"
+                    + "overflow:hidden!important;background:black!important}"
+                    + "html:root>body{height:100%!important;filter:url(#obs-source-alpha)!important}";
+            else if (transparent && !pairedHtml() && id > 0)
                 css += "\nhtml:root{background-color:#0102fd!important}";
             webView.css(css);
         }
@@ -460,6 +488,7 @@ public final class BrowserSourceManager {
                     return;
                 }
                 final Bitmap frameBitmap;
+                final boolean dual = dualFrame();
                 // PixelCopy scales the result, while FirefoxPage keeps its original
                 // CSS viewport. Never scale VTuber's packed alpha or interaction.
                 long nowMs = SystemClock.uptimeMillis();
@@ -498,13 +527,13 @@ public final class BrowserSourceManager {
                             if (!destroyed && captureActive() && result == PixelCopy.SUCCESS && !frameBitmap.isRecycled()) {
                                 long copyStartedNs = System.nanoTime();
                                 boolean accepted = id < 0 ? NativeBridge.pushVtuberBitmap(-id, frameBitmap)
-                                    : NativeBridge.pushBrowserBitmap(id, frameBitmap, pairedHtml(), transparent);
+                                    : NativeBridge.pushBrowserBitmap(id, frameBitmap, dual, transparent);
                                 long completedNs = System.nanoTime();
                                 if (capturedFrames >= 3) workBudget.observe(completedNs - captureStartedNs, completedNs - copyStartedNs);
                                 if (accepted) {
                                     frameGate.delivered(copiedRevision);
                                     capturedWidth = frameBitmap.getWidth();
-                                    capturedHeight = frameBitmap.getHeight();
+                                    capturedHeight = frameBitmap.getHeight() / (dual ? 2 : 1);
                                     ++capturedFrames;
                                     long now = SystemClock.uptimeMillis();
                                     if (capturedFrames == 1 || now - lastCaptureReportMs >= 10000) {
@@ -523,7 +552,7 @@ public final class BrowserSourceManager {
                     } finally {
                         synchronized (frameLock) {
                             capturePending = false;
-                            if (destroyed) releaseBuffers();
+                            if (destroyed || !captureActive() || surfaceZeroCopy) releaseBuffers();
                         }
                         scheduleTick();
                     }
@@ -531,7 +560,7 @@ public final class BrowserSourceManager {
             } catch (Throwable t) {
                 synchronized (frameLock) {
                     capturePending = false;
-                    if (destroyed) releaseBuffers();
+                    if (destroyed || !captureActive() || surfaceZeroCopy) releaseBuffers();
                 }
                 nextCaptureAtMs = SystemClock.uptimeMillis() + 250;
                 warnCapture("Error de captura: " + t.getClass().getSimpleName());
@@ -626,6 +655,7 @@ public final class BrowserSourceManager {
             }
             boolean audioChanged = inst.captureAudio != captureAudio;
             inst.captureAudio = captureAudio;
+            boolean alphaChanged = inst.transparent != transparent;
             inst.transparent = transparent;
             inst.visible = visible;
             inst.pausePageWhenHidden = pausePageWhenHidden;
@@ -668,7 +698,7 @@ public final class BrowserSourceManager {
                 Log.i(TAG, "Loading browser source id=" + id + " (" + inst.width + "x" + inst.height + " @" + inst.fps + "fps) host=" + Uri.parse(targetUrl).getHost());
                 inst.audioBridge.reset();
                 inst.loadPage();
-            } else if (cssChanged) {
+            } else if (cssChanged || alphaChanged) {
                 inst.injectCustomCss();
             }
 
@@ -816,6 +846,7 @@ public final class BrowserSourceManager {
             ViewGroup parent = (ViewGroup) inst.webView.getParent();
             if (parent != null) parent.removeView(inst.webView);
             inst.interacting = true;
+            inst.injectCustomCss();
             if (inst.presentation != null) inst.presentation.hide();
             inst.webView.setFocusable(true);
             inst.webView.setFocusableInTouchMode(true);
@@ -839,6 +870,7 @@ public final class BrowserSourceManager {
                     inst.releasePresentation();
                     inst.ensurePresentation(activity);
                     inst.layoutOffscreen();
+                    inst.injectCustomCss();
                     inst.updateVisibility();
                 }
                 ObsHost.reapplyImmersiveMode(activity);
@@ -864,6 +896,7 @@ public final class BrowserSourceManager {
                 inst.destroyed = true;
             }
             inst.cancelTick();
+            sMain.removeCallbacks(inst.releaseHiddenDisplay);
             sMain.removeCallbacks(releaseUnusedWorkers);
             sMain.postDelayed(releaseUnusedWorkers, 30000);
             if (inst.interactDialog != null && inst.interactDialog.isShowing()) {
@@ -900,6 +933,7 @@ public final class BrowserSourceManager {
         long base, frames, lastDelivery, nextAllowed;
         int previousRate;
         byte[] reusablePcm;
+        byte[] encodedPcm;
         PageAudioBridge(BrowserInstance instance) { this.instance = instance; }
         synchronized void reset() { base = frames = lastDelivery = nextAllowed = 0; }
         synchronized void pcmBinary(byte[] packet) {
@@ -921,9 +955,21 @@ public final class BrowserSourceManager {
                     || encoded == null || encoded.length() > 12000 || sampleRate < 8000 || sampleRate > 96000
                     || channels < 1 || channels > 2) return;
             try {
-                byte[] pcm = Base64.decode(encoded, Base64.DEFAULT);
-                if (pcm.length < 128 || pcm.length > 8192 || pcm.length % (channels * 2) != 0) return;
-                deliverPcm(pcm, sampleRate, channels);
+                // The page bridge sends padded standard Base64. JNI consumes each
+                // block synchronously, so this source can reuse both arrays.
+                int n = encoded.length();
+                if (n < 4 || n % 4 != 0) return;
+                int bytes = n / 4 * 3 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
+                if (bytes < 128 || bytes > 8192 || bytes % (channels * 2) != 0) return;
+                if (encodedPcm == null || encodedPcm.length != n) encodedPcm = new byte[n];
+                for (int i = 0; i < n; ++i) {
+                    char c = encoded.charAt(i);
+                    if (c > 127) return;
+                    encodedPcm[i] = (byte)c;
+                }
+                if (reusablePcm == null || reusablePcm.length != bytes) reusablePcm = new byte[bytes];
+                if (Base64.getDecoder().decode(encodedPcm, reusablePcm) == bytes)
+                    deliverPcm(reusablePcm, sampleRate, channels);
             } catch (IllegalArgumentException ignored) { }
         }
         private void deliverPcm(byte[] pcm, int sampleRate, int channels) {

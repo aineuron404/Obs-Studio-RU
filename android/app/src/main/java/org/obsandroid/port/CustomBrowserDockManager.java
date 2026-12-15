@@ -88,7 +88,19 @@ public final class CustomBrowserDockManager {
         if (shuttingDown) return null;
         if (sRuntime != null) return sRuntime;
         try {
+            // GeckoView checks the engine autoplay policy as well as its session delegate.
+            java.io.File config = new java.io.File(ctx.getFilesDir(), "obs-gecko.yaml");
+            try (java.io.FileOutputStream output = new java.io.FileOutputStream(config)) {
+                // Gecko imports the packaged Remote Settings on a new profile.
+                // Release its worker soon after the last pending callback completes.
+                // Page workers, updates and media sessions remain independent.
+                String prefs = "prefs:\n  media.autoplay.default: 0\n  media.geckoview.autoplay.request: true\n"
+                        + "  javascript.options.mem.gc_allocation_threshold_mb: 12\n"
+                        + "  services.settings.worker_idle_max_milliseconds: 1500\n";
+                output.write(prefs.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
             GeckoRuntimeSettings settings = new GeckoRuntimeSettings.Builder()
+                .configFilePath(config.getAbsolutePath())
                 .javaScriptEnabled(true)
                 .webFontsEnabled(true)
                 .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
@@ -473,6 +485,16 @@ public final class CustomBrowserDockManager {
                 applyEffectiveVisibility(inst);
             }
         });
+    }
+
+    static void previewIdle(boolean idle) {
+        for (DockGeckoInstance inst : sDocks.values()) {
+            if (inst.destroyed || inst.session == null || inst.keepLoaded ||
+                    !Boolean.FALSE.equals(inst.reportedActive)) continue;
+            // Retain all streaming panels and the Gecko login profile.
+            sMain.removeCallbacks(inst.unload);
+            sMain.postDelayed(inst.unload, idle ? 15000 : 120000);
+        }
     }
 
     public static void onActivityPaused(boolean paused) {

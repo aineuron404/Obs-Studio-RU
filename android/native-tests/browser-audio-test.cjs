@@ -50,6 +50,16 @@ assert.equal(lastPcm.bytes.readInt16LE(0), -32768);
 assert.equal(lastPcm.bytes.readInt16LE(2), -32768);
 assert.equal(lastPcm.bytes.readInt16LE(8), 0);
 assert.equal(lastPcm.bytes.readInt16LE(16), 32767);
+const saved = lastPcm.bytes;
+for (const frames of [1024, 1024, 256, 1024]) {
+  const block = new Float32Array(frames);
+  block[frames - 1] = 1;
+  processor.onaudioprocess({inputBuffer: {numberOfChannels: 1, getChannelData: () => block}});
+  assert.equal(lastPcm.bytes.length, frames * 4);
+  assert.equal(lastPcm.bytes.readInt16LE(0), 0);
+  assert.equal(lastPcm.bytes.readInt16LE(frames * 4 - 2), 32767);
+}
+assert.equal(saved.readInt16LE(0), -32768);
 local.fire('emptied');
 local.src = local.currentSrc = 'https://studio.invalid/next.wav';
 events.get('playing')({target: local});

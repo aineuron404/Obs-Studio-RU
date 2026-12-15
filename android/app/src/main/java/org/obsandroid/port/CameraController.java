@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class CameraController {
     private static volatile CameraController sFaceCamera;
+    private static final int GPU_READER_MAX_IMAGES = 10;
     private final String routedId;
     private final boolean concurrent;
     private final CountDownLatch deviceClosed = new CountDownLatch(1);
@@ -58,6 +59,38 @@ final class CameraController {
     private int requestedHeight = 720;
     private int requestedFps = 30;
     private int activeFps = 30;
+    private Range<Integer> normalRate, idleRate;
+    private boolean slowed;
+
+    void pacePreview(boolean idle) {
+        Handler h = handler;
+        if (h == null || stopped) return;
+        h.post(() -> {
+            if (stopped || session == null || request == null || normalRate == null || idleRate == null) return;
+            boolean slow = idle && CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
+                    && !(front && VtuberSourceManager.isFaceTrackingNeeded())
+                    && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy();
+            if (slow == slowed) return;
+            Range<Integer> target = slow ? idleRate : normalRate;
+            try {
+                request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, target);
+                session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+                slowed = slow;
+                if (slow) h.postDelayed(() -> {
+                    if (!stopped && slowed && reader != null && CaptureService.cameraIdle()
+                            && !CaptureService.outputBusy()) {
+                        try { reader.discardFreeBuffers(); }
+                        catch (IllegalStateException closed) { /* Reader replaced during reconfiguration. */ }
+                    }
+                }, 2000);
+                Log.i("ObsCamera", "Preview AE range " + target + " idle=" + slow);
+            } catch (Exception error) {
+                request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slowed ? idleRate : normalRate);
+                Log.w("ObsCamera", "Could not change preview rate", error);
+                if (!slow && !stopped) h.postDelayed(() -> pacePreview(false), 250);
+            }
+        });
+    }
     private Integer templateAf;
     private Integer templateAe;
     private Integer templateAwb;
@@ -113,6 +146,7 @@ final class CameraController {
     private final AtomicInteger inFlightImages = new AtomicInteger();
     private int readerMaxImages = 8;
     private long lastBusyDropLogMs;
+    private long nextPreviewNs;
     private Runnable onOpenedCallback;
 
     void setOnOpenedCallback(Runnable callback) { this.onOpenedCallback = callback; }
@@ -509,7 +543,7 @@ final class CameraController {
                 long usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
                     | (cpuReadEnabled ? android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN : 0L);
                 try {
-                    readerMaxImages = 10;
+                    readerMaxImages = GPU_READER_MAX_IMAGES;
                     reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages, usage);
                 } catch (Exception ignored) {
                     reader = null;
@@ -572,6 +606,12 @@ final class CameraController {
                     });
             }
             activeFps = effectiveFps;
+            normalRate = request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
+            idleRate = ranges == null ? null : Arrays.stream(ranges)
+                    .filter(r -> r.getUpper() == 15)
+                    .max(Comparator.comparingInt(r -> r.getLower())).orElse(null);
+            slowed = false;
+            if (idleRate == null) Log.i("ObsCamera", "No 15 fps AE range, keeping normal rate");
             templateAf = request.get(CaptureRequest.CONTROL_AF_MODE);
             templateAe = request.get(CaptureRequest.CONTROL_AE_MODE);
             templateAwb = request.get(CaptureRequest.CONTROL_AWB_MODE);
@@ -583,6 +623,7 @@ final class CameraController {
                     try {
                         applyControls();
                         session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+                        if (CaptureService.cameraIdle()) pacePreview(true);
                         Runnable cb = onOpenedCallback;
                         if (cb != null) cb.run();
                     } catch (Exception error) { failed(error); }
@@ -610,6 +651,19 @@ final class CameraController {
                     }
                 }
                 return;
+            }
+            // Always acquire and close the ImageReader lease. Avoid importing or
+            // converting frames that a preview-only display cannot present.
+            if (CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
+                    && !(front && VtuberSourceManager.isFaceTrackingNeeded())
+                    && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy()) {
+                long now = System.nanoTime();
+                if (now < nextPreviewNs) return;
+                long period = 1_000_000_000L / StudioIdle.PREVIEW_FPS;
+                nextPreviewNs = (now - nextPreviewNs >= period ? now : nextPreviewNs) + period;
+            } else {
+                nextPreviewNs = 0;
+                if (slowed) pacePreview(false);
             }
             Image image = lease.image;
             long timestamp = realtime ? image.getTimestamp() + (System.nanoTime() - SystemClock.elapsedRealtimeNanos()) : System.nanoTime();

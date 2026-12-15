@@ -111,12 +111,15 @@ public final class PerformanceProbeActivity extends Activity {
                 if ("adaptive".equals(selectedMode)) {
                     report.put("prepare", new JSONObject(command("{\"action\":\"prepare\"}")));
                     Thread.sleep(2200);
-                    report.put("prepared_health", new JSONObject(ObsHost.getDeviceHealthJson()));
+                    // The health cache can be older than the 2.2 s preparation window.
+                    report.put("prepared_health", new JSONObject(ObsHost.getDeviceHealthJson())
+                        .put("production_work", new JSONObject(NativeBridge.getProductionPerformanceStats())));
                 }
                 report.put("run_id", System.currentTimeMillis());
                 String fixture = getIntent().getStringExtra("fixture_url");
                 if (fixture == null) fixture = new File(getFilesDir(), "performance-browser.html").getAbsolutePath();
                 JSONObject request = new JSONObject().put("action", "begin").put("mode", selectedMode)
+                    .put("test_hidden_display", "adaptive".equals(selectedMode) && duration >= 42)
                     .put("file", fixture)
                     .put("recording", new File(getFilesDir(), "performance-" + selectedMode + ".mp4").getAbsolutePath());
                 if ("screen_camera".equals(selectedMode) && !CaptureService.screenActive)
@@ -146,7 +149,8 @@ public final class PerformanceProbeActivity extends Activity {
                         if (second == 8) command("{\"action\":\"scale\",\"scale\":1}");
                         if (second == 14) command("{\"action\":\"scale\",\"scale\":0.5}");
                         if (second == 22) command("{\"action\":\"visibility\",\"visible\":false}");
-                        if (second == 25) command("{\"action\":\"visibility\",\"visible\":true}");
+                        if (second == (duration >= 42 ? 35 : 25))
+                            command("{\"action\":\"visibility\",\"visible\":true}");
                     }
                     if ("smoke".equals(selectedMode) && second == 7)
                         report.put("stop_first", new JSONObject(command("{\"action\":\"stop_first\"}")));

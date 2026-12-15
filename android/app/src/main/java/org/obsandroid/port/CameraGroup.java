@@ -130,6 +130,10 @@ final class CameraGroup {
         reconcile(true);
     }
 
+    void pacePreview(boolean idle) {
+        for (CameraController camera : controllers.values()) camera.pacePreview(idle);
+    }
+
     void suspend() {
         main.removeCallbacks(reconcileTask);
         waitingRetry = false;

@@ -54,7 +54,7 @@
     },
     {
       "path": "frontend/components/VolumeMeter.cpp",
-      "sha256Lf": "591685104cfca5079d9281c1095d43e7a8bf7a6ae93993f79dc985f9799df2b8"
+      "sha256Lf": "1596ff61e88447b77ab03a10778b2204a35a4e17a95cc36a393c91efb92a0791"
     },
     {
       "path": "frontend/data/locale/en-US.ini",

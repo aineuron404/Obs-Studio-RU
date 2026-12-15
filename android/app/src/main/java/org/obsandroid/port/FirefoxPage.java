@@ -51,6 +51,15 @@ final class FirefoxPage extends GeckoView {
             }
         });
         session.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
+            @Override public GeckoResult<Integer> onContentPermissionRequest(GeckoSession s, ContentPermission permission) {
+                if (permission.permission == PERMISSION_AUTOPLAY_AUDIBLE ||
+                        permission.permission == PERMISSION_AUTOPLAY_INAUDIBLE) {
+                    boolean allow = !destroyed && (permission.permission == PERMISSION_AUTOPLAY_INAUDIBLE ||
+                            (sourceId > 0 && audioScript != null));
+                    return GeckoResult.fromValue(allow ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                }
+                return null;
+            }
             @Override public void onAndroidPermissionsRequest(GeckoSession s, String[] perms, Callback cb) {
                 for (String p : perms) if (context.checkSelfPermission(p) != 0) { cb.reject(); return; }
                 cb.grant();
@@ -157,8 +166,8 @@ final class FirefoxPage extends GeckoView {
         loadUrl(WebRemoteServer.getLocalLoopbackBase() + key);
         document = key;
     }
-    void onPause() { active = false; if (ready) session.setActive(false); }
-    void onResume() { active = true; if (ready) session.setActive(true); }
+    void onPause() { if (active && ready) session.setActive(false); active = false; }
+    void onResume() { if (!active && ready) session.setActive(true); active = true; }
     void reload() { if (ready) session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE); }
     boolean canGoBack() { return back; }
     void goBack() { if (ready) session.goBack(); }

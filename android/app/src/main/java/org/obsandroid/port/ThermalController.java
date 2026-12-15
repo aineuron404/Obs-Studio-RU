@@ -104,6 +104,8 @@ final class ThermalController {
         }
     }
 
+    static void refreshPreview() { apply(Math.max(0, appliedStatus)); }
+
     private static void apply(int status) {
         appliedStatus = status;
         int effPreview = ThermalBudget.previewFps(status);
@@ -113,6 +115,10 @@ final class ThermalController {
             effPreview = Math.min(effPreview, 15);
             effBrowser = Math.min(effBrowser, 15);
             tier = Math.max(tier, 2);
+        }
+        if (StudioIdle.active()) {
+            effPreview = StudioIdle.PREVIEW_FPS;
+            effBrowser = Math.min(effBrowser, StudioIdle.PREVIEW_FPS);
         }
         previewLimit = effPreview;
         browserLimit = effBrowser;

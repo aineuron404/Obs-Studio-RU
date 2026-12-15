@@ -44,6 +44,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
         externalNativeBuild { cmake {
+            arguments += "-DOBS_ALPHA_SCALAR=" + if (providers.gradleProperty("obsAlphaScalar").orNull == "true") "ON" else "OFF"
+            arguments += "-DOBS_RUST_MEDIA=" + if (providers.gradleProperty("obsRustMedia").orNull == "true") "ON" else "OFF"
+            arguments += "-DOBS_RUST_LEVELS=" + if (providers.gradleProperty("obsRustLevels").orNull == "true") "ON" else "OFF"
             arguments += listOf("-DOBS_ANDROID_PGO_MODE=$obsPgoMode", "-DOBS_ANDROID_PGO_PROFILE=$obsPgoProfile")
         } }
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-uvc.h"
+#include "android-uvc-frame-rate.h"
 #include "android-uvc-clock.h"
 #include <android/log.h>
 #include <jni.h>
@@ -228,9 +229,14 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
                           : cur_pix_fmt;
                 f.width = rd16(desc + pos + 5);
                 f.height = rd16(desc + pos + 7);
-                f.max_frame_bytes = (subtype == VS_FRAME_FRAME_BASED || subtype == VS_FRAME_H264) ? 0 : rd32(desc + pos + 17);
-                f.frame_interval = (subtype == VS_FRAME_H264 && bLen >= 20) ? rd32(desc + pos + 15) : rd32(desc + pos + 21);
+                const bool frame_based = subtype == VS_FRAME_FRAME_BASED;
+                f.max_frame_bytes = (frame_based || subtype == VS_FRAME_H264) ? 0 : rd32(desc + pos + 17);
+                f.frame_interval = (subtype == VS_FRAME_H264 && bLen >= 20) ? rd32(desc + pos + 15)
+                                  : frame_based ? rd32(desc + pos + 17) : rd32(desc + pos + 21);
                 if (f.frame_interval == 0) f.frame_interval = 333333;
+                if (subtype != VS_FRAME_H264)
+                    f.frame_interval = android_uvc::select_frame_interval(desc + pos, bLen, frame_based,
+                                                                           f.frame_interval);
                 if (f.width >= 320 && f.height >= 240 && f.width <= 3840 && f.height <= 2160) {
                     candidates[cur_vs_if].frames.push_back(f);
                 }
@@ -319,10 +325,11 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
         return a.max_packet_size < b.max_packet_size;
     });
     cfg.valid = true;
-    UVC_LOGI("Parsed UVC bcd=0x%04x if=%d frames=%zu alts=%zu chosen fmt=%u(%s) frame=%u (%ux%u interval=%u)",
+    UVC_LOGI("Parsed UVC bcd=0x%04x if=%d frames=%zu alts=%zu chosen fmt=%u(%s) frame=%u (%ux%u interval=%u fps=%.1f)",
              cfg.bcd_uvc, cfg.vs_interface, cfg.all_frames.size(), cfg.alts.size(),
              cfg.frame.format_index, pix_fmt_name(cfg.frame.pix_fmt),
-             cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, cfg.frame.frame_interval);
+             cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, cfg.frame.frame_interval,
+             10000000.0 / std::max<uint32_t>(cfg.frame.frame_interval, 1));
     return cfg;
 }
 

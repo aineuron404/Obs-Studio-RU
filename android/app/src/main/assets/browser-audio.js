@@ -4,13 +4,15 @@
   if (window.__obsAudioCapture || (!window.ObsPageAudio && !window.ObsPageAudioBin)) return;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return;
-  const context = new AudioCtx({sampleRate: 48000});
+  // Use Gecko's native rate. The bridge sends the actual rate with every block.
+  const context = new AudioCtx();
   const mix = context.createGain();
   const hooked = new Map();
   const elementSources = new WeakMap();
   let processor;
   let binBuf = null;
   let binView = null;
+  let pcm, pcmView;
   function send(channels) {
     const n = channels[0].length;
     if (window.ObsPageAudioBin && typeof window.ObsPageAudioBin.postMessage === 'function') {
@@ -29,15 +31,18 @@
       return;
     }
     if (!window.ObsPageAudio) return;
-    const pcm = new Uint8Array(n * 4);
-    const view = new DataView(pcm.buffer);
+    if (!pcm || pcm.length !== n * 4) {
+      pcm = new Uint8Array(n * 4);
+      pcmView = new DataView(pcm.buffer);
+    }
     for (let i = 0; i < n; ++i) for (let ch = 0; ch < 2; ++ch) {
       const value = Math.max(-1, Math.min(1, channels[ch][i] || 0));
-      view.setInt16((i * 2 + ch) * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+      pcmView.setInt16((i * 2 + ch) * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
     }
-    let binary = '';
-    for (let i = 0; i < pcm.length; ++i) binary += String.fromCharCode(pcm[i]);
-    window.ObsPageAudio.pcm(btoa(binary), context.sampleRate, 2);
+    // Gecko delivers an immutable string. Reuse the backing bytes on the next block.
+    const encoded = typeof pcm.toBase64 === 'function'
+      ? pcm.toBase64() : btoa(String.fromCharCode.apply(null, pcm));
+    window.ObsPageAudio.pcm(encoded, context.sampleRate, 2);
   }
   // One mixed stream per page. Worklet output is silent; monitoring belongs to OBS.
   function fallbackProcessor() {

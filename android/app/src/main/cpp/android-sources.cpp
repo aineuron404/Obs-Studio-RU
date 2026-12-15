@@ -1,3 +1,4 @@
+#include "android-audio-simd.h"
 #include "android-ahb-sink.h"
 #include "android-gpu-sync.h"
 #include "android-jni-guard.h"
@@ -47,8 +48,8 @@ struct GpuCaptureState : AndroidAhbSink {
             old = pending_ahb;
             pending_ahb = nullptr;
             pending_w = pending_h = 0;
-            pending_rgba.clear();
-            recycled_rgba.clear();
+            std::vector<uint8_t>().swap(pending_rgba);
+            std::vector<uint8_t>().swap(recycled_rgba);
             cpu_w = cpu_h = 0;
             has_cpu_pending = false;
         }
@@ -995,8 +996,7 @@ int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vid
 void on_mixed_audio(void *, size_t, audio_data *audio)
 {
     const float *samples = reinterpret_cast<const float *>(audio->data[0]);
-    float peak = 0;
-    for (size_t i = 0; samples && i < size_t(audio->frames) * 2; ++i) peak = std::max(peak, std::fabs(samples[i]));
+    const float peak = samples ? android_mix_peak(samples, audio->frames) : 0.f;
     mixed_peak.store(peak, std::memory_order_relaxed);
     mixed_frames.fetch_add(audio->frames, std::memory_order_relaxed);
 }
@@ -1009,7 +1009,7 @@ void remove_capture(Capture &capture)
     capture.items.clear();
     if (capture.source) obs_source_release(capture.source);
     capture.source = nullptr;
-    capture.pixels.clear();
+    decltype(capture.pixels)().swap(capture.pixels);
     capture.width = capture.height = 0;
 }
 void fit(Capture &capture, int kind, int width, int height, int rotation, bool mirror)
@@ -1648,27 +1648,13 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
         int64_t(height / 2 - 1) * strides[1] + int64_t(width / 2 - 1) * pixel_strides[1] < capacities[1] &&
         int64_t(height / 2 - 1) * strides[2] + int64_t(width / 2 - 1) * pixel_strides[2] < capacities[2]) {
         auto rgba = acquire_cpu_rgba(*target_gpu, size_t(width) * size_t(height) * 4);
-        const float kr = rec709 ? 1.5748f : 1.402f;
-        const float kgu = rec709 ? 0.187324f : 0.344136f;
-        const float kgv = rec709 ? 0.468124f : 0.714136f;
-        const float kb = rec709 ? 1.8556f : 1.772f;
-        const float y_off = full_range ? 0.0f : 16.0f;
-        const float y_sc = full_range ? 1.0f : (255.0f / 219.0f);
-        const float uv_sc = full_range ? 1.0f : (255.0f / 224.0f);
+        const unsigned flags = (full_range ? 1u : 0u) | (rec709 ? 2u : 0u);
         for (int row = 0; row < height; ++row) {
             const uint8_t *yp = planes[0] + size_t(row) * strides[0];
             const uint8_t *up = planes[1] + size_t(row / 2) * strides[1];
             const uint8_t *vp = planes[2] + size_t(row / 2) * strides[2];
             uint8_t *dst = rgba.data() + size_t(row) * width * 4;
-            for (int col = 0; col < width; ++col) {
-                const float yv = (float(yp[col]) - y_off) * y_sc;
-                const float uv = (float(up[(col / 2) * pixel_strides[1]]) - 128.0f) * uv_sc;
-                const float vv = (float(vp[(col / 2) * pixel_strides[2]]) - 128.0f) * uv_sc;
-                dst[col * 4 + 0] = uint8_t(std::clamp(int(yv + kr * vv), 0, 255));
-                dst[col * 4 + 1] = uint8_t(std::clamp(int(yv - kgu * uv - kgv * vv), 0, 255));
-                dst[col * 4 + 2] = uint8_t(std::clamp(int(yv + kb * uv), 0, 255));
-                dst[col * 4 + 3] = 255;
-            }
+            android_camera_rgba(dst, yp, up, vp, width, pixel_strides[1], pixel_strides[2], flags);
         }
         auto &gpu = *target_gpu;
         queue_cpu_rgba(gpu, rgba, width, height);
@@ -1752,28 +1738,13 @@ Java_org_obsandroid_port_NativeBridge_audioFrame(JNIEnv *env, jclass, jint kind,
     audio.timestamp = frame.presentation_time_ns;
 
     const int total_samples = bytes / 2;
-    int max_abs = 0;
     const bool need_rms = (kind == 1) && android_vtuber_has_active();
+    const auto levels = android_audio_levels(samples, total_samples, need_rms);
     if (need_rms) {
-        double sum_sq = 0.0;
-        for (int i = 0; i < total_samples; ++i) {
-            const int s = samples[i];
-            const int as = s < 0 ? -s : s;
-            if (as > max_abs) max_abs = as;
-            const double v = double(s) * (1.0 / 32768.0);
-            sum_sq += v * v;
-        }
-        const float rms = total_samples > 0 ? float(std::sqrt(sum_sq / double(total_samples))) : 0.0f;
+        const float rms = total_samples > 0 ? float(std::sqrt(levels.energy / total_samples)) : 0.0f;
         g_mic_rms_level.store(rms, std::memory_order_relaxed);
-    } else {
-        // Fast integer peak scan when no VTuber/PNGTuber needs RMS lip-sync
-        for (int i = 0; i < total_samples; ++i) {
-            const int s = samples[i];
-            const int as = s < 0 ? -s : s;
-            if (as > max_abs) max_abs = as;
-        }
     }
-    const float peak = float(max_abs) * (1.0f / 32768.0f);
+    const float peak = float(levels.peak) * (1.0f / 32768.0f);
 
     std::vector<obs_source_t *> targets;
     {
@@ -1847,27 +1818,13 @@ Java_org_obsandroid_port_NativeBridge_audioFrameForDevice(
     audio.timestamp = frame.presentation_time_ns;
 
     const int total_samples = bytes / 2;
-    int max_abs = 0;
     const bool need_rms = android_vtuber_has_active();
+    const auto levels = android_audio_levels(samples, total_samples, need_rms);
     if (need_rms) {
-        double sum_sq = 0.0;
-        for (int i = 0; i < total_samples; ++i) {
-            const int s = samples[i];
-            const int as = s < 0 ? -s : s;
-            if (as > max_abs) max_abs = as;
-            const double v = double(s) * (1.0 / 32768.0);
-            sum_sq += v * v;
-        }
-        const float rms = total_samples > 0 ? float(std::sqrt(sum_sq / double(total_samples))) : 0.0f;
+        const float rms = total_samples > 0 ? float(std::sqrt(levels.energy / total_samples)) : 0.0f;
         g_mic_rms_level.store(rms, std::memory_order_relaxed);
-    } else {
-        for (int i = 0; i < total_samples; ++i) {
-            const int s = samples[i];
-            const int as = s < 0 ? -s : s;
-            if (as > max_abs) max_abs = as;
-        }
     }
-    const float peak = float(max_abs) * (1.0f / 32768.0f);
+    const float peak = float(levels.peak) * (1.0f / 32768.0f);
 
     std::vector<obs_source_t *> targets;
     {

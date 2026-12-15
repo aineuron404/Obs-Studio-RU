@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-vst2-filter.h"
+#include "android-audio-simd.h"
 
 #include <media-io/audio-io.h>
 #include <obs-module.h>
@@ -351,8 +352,7 @@ obs_audio_data *vst_filter_audio(void *data, obs_audio_data *audio) {
             reinterpret_cast<const float *>(audio->data[0]) + offset;
         const float *right =
             reinterpret_cast<const float *>(audio->data[1]) + offset;
-        for (uint32_t frame = 0; frame < frames; ++frame)
-          input[frame] = 0.5f * (left[frame] + right[frame]);
+        android_mix_mono(input, left, right, frames);
       } else if (channel < channels && audio->data[channel]) {
         const float *source =
             reinterpret_cast<const float *>(audio->data[channel]) + offset;

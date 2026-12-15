@@ -48,19 +48,39 @@ public final class CaptureService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable cameraRetryRunnable = this::attemptCameraReconnect;
 
-    private static boolean visibleStudio = true;
-    private boolean sleeping;
+    private static final long PREVIEW_GRACE_MS = 6000;
+    private static volatile boolean visibleStudio = true;
+    private static volatile boolean backgroundPreview;
+
+    static boolean cameraIdle() {
+        return StudioIdle.active() || backgroundPreview;
+    }
+
+    private static void backgroundPreview(boolean value) {
+        if (backgroundPreview == value) return;
+        backgroundPreview = value;
+        pacePreview(cameraIdle());
+    }
+    private volatile boolean sleeping;
     private final java.util.LinkedHashSet<String> sleepingMics = new java.util.LinkedHashSet<>();
     private final Runnable idleCheck = this::checkIdle;
 
     static void studioVisible(boolean visible) {
         visibleStudio = visible;
+        backgroundPreview(!visible && !outputBusy() && !FloatingSceneOverlay.isExpanded());
         if (visible) setStudioIdle(false);
         CaptureService service = instance;
         if (service == null) return;
         service.main.removeCallbacks(service.idleCheck);
         if (visible) service.wakeInputs();
-        else service.main.postDelayed(service.idleCheck, 30000);
+        else service.main.postDelayed(service.idleCheck, PREVIEW_GRACE_MS);
+    }
+
+    static void pacePreview(boolean idle) {
+        CaptureService service = instance;
+        if (service == null || service.sleeping || nativeShutdownRequested) return;
+        if (service.routedCameraMode && service.cameraGroup != null) service.cameraGroup.pacePreview(idle);
+        else if (service.camera != null) service.camera.pacePreview(idle);
     }
 
     static boolean outputBusy() {
@@ -77,6 +97,7 @@ public final class CaptureService extends Service {
     private void checkIdle() {
         if (instance != this || visibleStudio || nativeShutdownRequested) return;
         boolean busy = outputBusy() || FloatingSceneOverlay.isExpanded();
+        backgroundPreview(!busy);
         setStudioIdle(!busy);
         if (busy) {
             wakeInputs();
@@ -91,11 +112,15 @@ public final class CaptureService extends Service {
             sleepingMics.addAll(microphones.keySet());
             for (AudioCaptureController mic : microphones.values()) stopMicAsync(mic,false);
             microphones.clear();
+            // Queue behind input teardown, once per suspension. Never purge in a live session.
+            STOP_EXECUTOR.execute(() -> {
+                if (sleeping && !visibleStudio && !outputBusy()) NativeBridge.trimMemory(15);
+            });
             foreground();
             Log.i("ObsCaptureService","Idle preview suspended");
         }
         // Also catch outputs started by plugins without a broadcast callback.
-        main.postDelayed(idleCheck, sleeping ? 3000 : 15000);
+        main.postDelayed(idleCheck, sleeping ? 1000 : PREVIEW_GRACE_MS);
     }
 
     private void wakeInputs() {
@@ -113,6 +138,7 @@ public final class CaptureService extends Service {
 
     static void prepareForNativeShutdown() {
         nativeShutdownRequested = true;
+        backgroundPreview = false;
         CaptureService service = instance;
         if (service != null) service.stopAudioAndScreenSynchronously();
     }
@@ -252,7 +278,7 @@ public final class CaptureService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
-        if (!visibleStudio) main.postDelayed(idleCheck, 30000);
+        if (!visibleStudio) main.postDelayed(idleCheck, PREVIEW_GRACE_MS);
         cameraGroup = new CameraGroup(this, main, STOP_EXECUTOR, () -> !nativeShutdownRequested && !sleeping && routedCameraMode,
             active -> {
                 if (!routedCameraMode || nativeShutdownRequested) return;
@@ -515,7 +541,7 @@ public final class CaptureService extends Service {
             }
             if (STREAM_KEEPALIVE.equals(action)) {
                 qtBroadcastActive = intent.getBooleanExtra("active", false);
-                if (qtBroadcastActive) { setStudioIdle(false); wakeInputs(); }
+                if (qtBroadcastActive) { backgroundPreview(false); StudioIdle.outputStarting(); setStudioIdle(false); wakeInputs(); }
                 else if (!visibleStudio) studioVisible(false);
                 foreground();
                 return START_NOT_STICKY;
@@ -529,7 +555,7 @@ public final class CaptureService extends Service {
                 if (CAMERA_RECOVER.equals(action) && !outputBusy()) return START_NOT_STICKY;
                 wakeInputs();
             }
-            if (!visibleStudio && !main.hasCallbacks(idleCheck)) main.postDelayed(idleCheck, 30000);
+            if (!visibleStudio && !main.hasCallbacks(idleCheck)) main.postDelayed(idleCheck, PREVIEW_GRACE_MS);
             if (CAMERA_RECOVER.equals(action)) {
                 if (routedCameraMode) {
                     if (cameraDesired && !cameraActive) {

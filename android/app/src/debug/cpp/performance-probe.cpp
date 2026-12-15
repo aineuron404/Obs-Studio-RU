@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 extern "C" bool obs_android_encoder_stats(char *, size_t);
+extern "C" int obs_android_get_thermal_tier();
 extern "C" bool obs_android_rgba_stats(char *, size_t);
 extern "C" bool obs_android_multistream_target_stats(const char *, char *, size_t);
 namespace {
@@ -95,6 +96,7 @@ Java_org_obsandroid_port_PerformanceProbeActivity_command(JNIEnv *env, jclass, j
         else if (action == "stop_first") {
             result["ok"] = obs_android_multistream_stop_target("__perf_a");
         } else if (action == "prepare") {
+            result["thermal_tier"] = obs_android_get_thermal_tier();
             if (!obs_initialized() || obs_video_active() || running) throw std::runtime_error("Engine not idle");
             obs_data_t *settings = obs_data_create();
             obs_data_set_int(settings, "width", 640); obs_data_set_int(settings, "height", 360);
@@ -103,6 +105,7 @@ Java_org_obsandroid_port_PerformanceProbeActivity_command(JNIEnv *env, jclass, j
             if (!test_warmup) throw std::runtime_error("Warmup fixture unavailable");
             result["ok"] = true;
         } else if (action == "begin") {
+            result["thermal_tier"] = obs_android_get_thermal_tier();
             if (!obs_initialized()) throw std::runtime_error("OBS is still starting");
             if (running || obs_video_active())
                 return env->NewStringUTF("{\"ok\":false,\"error\":\"Stop existing outputs before running the local probe\"}");
@@ -165,6 +168,8 @@ Java_org_obsandroid_port_PerformanceProbeActivity_command(JNIEnv *env, jclass, j
                 obs_data_set_string(settings, "local_file", request.at("file").get<std::string>().c_str());
                 obs_data_set_int(settings, "width", 640); obs_data_set_int(settings, "height", 360);
                 const bool adaptive = request.value("mode", "smoke") == "adaptive";
+                if (adaptive && request.value("test_hidden_display", false))
+                    obs_data_set_bool(settings, "shutdown", true);
                 if (adaptive) { obs_data_set_int(settings, "width", vi.base_width); obs_data_set_int(settings, "height", vi.base_height); }
                 obs_data_set_bool(settings, "capture_audio", true);
                 const bool avatar = request.value("mode", "smoke") == "vtuber";

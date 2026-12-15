@@ -15,7 +15,13 @@ Los paneles Qt, Navegador, HTML Source, el chat web y flotante y el visor de ava
 
 La extensión integrada en `android/app/src/main/assets/obs-gecko` usa mensajes asociados a la sesión de cada fuente. Los paneles no reciben la API de OBS. Se conserva el perfil de Firefox. No se copian credenciales ni cookies desde Android WebView, por lo que algunas fuentes pueden requerir iniciar sesión de nuevo.
 
-HTML Source reconstruye alfa comparando el documento sobre fondos negro y blanco. Las páginas interactivas se ejecutan una sola vez y, con transparencia activada, reservan el color exacto `#0102fd` para el fondo. Ese color puede desaparecer de la imagen y puede haber bordes en elementos semitransparentes. Las políticas de cada sitio pueden limitar los scripts de audio y la API de la página.
+HTML Source reconstruye alfa comparando el documento sobre fondos negro y blanco. En una fuente Navegador transparente, Firefox dibuja dos copias de los píxeles con un filtro SVG. El documento, sus scripts y su audio se ejecutan una sola vez. La captura interna necesita el doble de altura. Las páginas que dependen de la altura de la ventana o aplican sus propios filtros al cuerpo pueden cambiar de aspecto. Durante la interacción directa se vuelve temporalmente al color reservado `#0102fd` para mantener el área táctil. En ese modo los bordes semitransparentes pueden verse distintos.
+
+Para enviar el sonido de una fuente al mezclador, activar **Capturar audio de esta página (Web Audio)**. El motor permite solicitar reproducción automática y la sesión de la fuente autoriza audio audible al habilitar su captura. El puente utiliza la frecuencia real del contexto de audio. Las restricciones de origen y las políticas de scripts de cada sitio siguen vigentes.
+
+## Prueba local del 15 de diciembre de 2026
+
+Se verificó la compilación aislada `0.6.0+web-20261215-c` en el Samsung SM-S931B. La prueba de 18 segundos mantuvo 30 FPS y generó una grabación MP4 y dos recepciones RTMP locales. Android decodificó los tres archivos sin errores. A los cuatro segundos, una segunda decodificación con FFmpeg dio RGB (254, 0, 0), (187, 0, 186) y (0, 0, 254) en los tres archivos. El tono de referencia de 440 Hz se midió entre 439 y 440 Hz por cruces de cero durante un segundo. Evidencia en `out/performance-checks/smoke-20261215-083038/decoded-check.json`. El ensayo usa contenido sintético local y no prueba emisiones a proveedores externos.
 
 ## Pruebas
 

@@ -241,6 +241,7 @@ public final class QtObsActivity extends QtActivity {
     }
 
     public static void setBroadcastKeepalive(boolean active) {
+        if (active) StudioIdle.outputStarting();
         Context ctx = sAppCtx != null ? sAppCtx : sInstance;
         if (ctx == null) return;
         if (!active && !CaptureService.isCapturing()) return;
@@ -955,6 +956,7 @@ public final class QtObsActivity extends QtActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        StudioIdle.visible(true);
         CustomBrowserDockManager.onActivityPaused(false);
         FloatingSceneOverlay.onAppForegrounded(this);
         if (CaptureService.sessionBgActive) {
@@ -974,6 +976,7 @@ public final class QtObsActivity extends QtActivity {
 
     @Override
     protected void onPause() {
+        StudioIdle.visible(false);
         CustomBrowserDockManager.onActivityPaused(true);
         try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
         LiveGraphicsManager.saveState();
@@ -1054,7 +1057,20 @@ public final class QtObsActivity extends QtActivity {
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        StudioIdle.interact();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        StudioIdle.interact();
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent ev) {
+        StudioIdle.interact();
         if (PtzControlManager.handleKeyEvent(ev)) {
             return true;
         }

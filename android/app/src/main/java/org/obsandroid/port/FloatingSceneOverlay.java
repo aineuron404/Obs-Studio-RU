@@ -70,7 +70,7 @@ public final class FloatingSceneOverlay {
     private static boolean sLastStreaming = false;
     private static int sPanelWidthPx = 0;
 
-    private static boolean sExpanded = false;
+    private static volatile boolean sExpanded = false;
     static boolean isExpanded() { return sShowing && sExpanded; }
     private static volatile boolean sShowing = false;
     private static Context sAppCtx;

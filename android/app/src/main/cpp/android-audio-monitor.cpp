@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-audio-monitor.h"
 #include "audio-buffer-policy.h"
+#include "android-audio-simd.h"
 #include <obs-module.h>
 #include <util/platform.h>
 #include <aaudio/AAudio.h>
@@ -20,8 +21,8 @@ std::atomic<uint64_t> monitor_callbacks{0}, monitor_starved_frames{0}, monitor_d
 std::atomic<uint64_t> monitor_peak_callback_ns{0};
 std::atomic<int> monitor_driver_xruns{0};
 
-constexpr uint32_t kRingFrames = 8192; // power of 2 (~170ms at 48kHz)
-constexpr uint32_t kRingMask = kRingFrames - 1;
+constexpr uint32_t kRingFrames = monitor_ring_frames; // power of 2 (~170ms at 48kHz)
+
 
 struct AudioMonitorFilter {
     obs_source_t *context{nullptr};
@@ -87,11 +88,7 @@ struct AudioMonitorFilter {
                             ? self->gain.load(std::memory_order_relaxed)
                             : 0.0f;
 
-        for (uint32_t i = 0; i < to_read; ++i) {
-            const uint32_t idx = ((r + i) & kRingMask) * 2;
-            out[i * 2] = std::clamp(self->ring[idx] * g, -1.0f, 1.0f);
-            out[i * 2 + 1] = std::clamp(self->ring[idx + 1] * g, -1.0f, 1.0f);
-        }
+        android_monitor_read(self->ring, out, r, to_read, g);
         if (to_read < want) {
             std::memset(out + to_read * 2, 0, size_t(want - to_read) * 2 * sizeof(float));
             monitor_starved_frames.fetch_add(want - to_read, std::memory_order_relaxed);
@@ -251,9 +248,9 @@ void monitor_update(void *data, obs_data_t *settings) {
 
 obs_properties_t *monitor_properties(void *) {
     obs_properties_t *props = obs_properties_create();
-    obs_properties_add_bool(props, "monitor_enabled", "Activar monitorización por auriculares (AAudio)");
+    obs_properties_add_bool(props, "monitor_enabled", "Activar monitorizaciÃ³n por auriculares (AAudio)");
     obs_property_t *vol = obs_properties_add_float_slider(
-        props, "monitor_volume", "Volumen de monitorización", 0.0, 200.0, 1.0);
+        props, "monitor_volume", "Volumen de monitorizaciÃ³n", 0.0, 200.0, 1.0);
     obs_property_float_set_suffix(vol, " %");
     return props;
 }
@@ -300,11 +297,7 @@ struct obs_audio_data *monitor_filter_audio(void *data, struct obs_audio_data *a
     const uint32_t free_frames = kRingFrames - (w - r);
     const uint32_t to_write = std::min<uint32_t>(audio->frames, free_frames);
     monitor_dropped_frames.fetch_add(audio->frames - to_write, std::memory_order_relaxed);
-    for (uint32_t i = 0; i < to_write; ++i) {
-        const uint32_t idx = ((w + i) & kRingMask) * 2;
-        f->ring[idx] = ch0[i];
-        f->ring[idx + 1] = ch1[i];
-    }
+    android_monitor_write(f->ring, ch0, ch1, w, to_write);
     f->write_pos.store(w + to_write, std::memory_order_release);
     return audio;
 }

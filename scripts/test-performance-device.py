@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import statistics
 import subprocess
 import time
 import urllib.request
@@ -99,6 +100,7 @@ def main():
             raise RuntimeError('Loopback receiver could not start; check ports 1935 and 18081 and receiver-errors.log')
         fixture = ROOT / 'android/test-assets/performance-browser.html'
         command('push', str(fixture), '/data/local/tmp/performance-browser.html')
+        command('shell', 'run-as', args.package, 'mkdir', '-p', 'files')
         command('shell', 'run-as', args.package, 'cp', '/data/local/tmp/performance-browser.html', 'files/performance-browser.html')
         command('reverse', 'tcp:1935', 'tcp:1935')
         command('reverse', 'tcp:18081', 'tcp:18081')
@@ -188,8 +190,21 @@ def main():
             assert work(12)['capture_width'] == width, 'Static page did not refresh after enlarging'
             assert work(20)['capture_width'] == width // 2, 'Capture did not shrink again'
             assert not samples[24]['health']['browser_work'], 'Hidden browser continued capturing'
-            assert samples[28]['health']['browser_work'], 'Browser did not resume'
-            assert report['prepared_health']['production_work']['warmup']['prepared'] > 0, 'Resources were not warmed'
+            if args.seconds >= 42:
+                assert not samples[34]['health']['browser_work'], 'Paused source captured while hidden'
+                assert samples[40]['health']['browser_work'], 'Browser did not resume after the long pause'
+                assert work(40)['frames'] > work(20)['frames'], 'Browser did not deliver fresh frames'
+            else:
+                assert samples[28]['health']['browser_work'], 'Browser did not resume'
+            warmup = report['prepared_health']['production_work']['warmup']
+            if report['prepare'].get('thermal_tier', 0) > 0 and report['begin'].get('thermal_tier', 0) > 0:
+                # android-scene-warmup.cpp defers pending sources while the tier is positive.
+                assert warmup['pending'] > 0, 'No warmup queued under thermal limits'
+                final_warmup = samples[-1]['health']['production_work']['warmup']
+                assert final_warmup['prepared'] == warmup['prepared'], 'Unexpected warmup during output'
+                print('LOCAL_WARMUP_DEFERRED_THERMAL', flush=True)
+            else:
+                assert warmup['prepared'] > 0, 'Resources were not warmed'
             assert samples[20]['health']['production_work']['audio_monitor']['callbacks'] > 0, 'AAudio did not run'
         if args.usb_reconnect_at:
             assert usb_reset is not None, 'The requested ADB reset did not run'
@@ -236,6 +251,9 @@ def main():
             decoded.append(data)
             if result.returncode or not data.get('pass'):
                 raise RuntimeError('Media decoding failed: ' + json.dumps(data))
+            if args.mode in ('smoke', 'resize', 'vertical') and not args.interrupt_at and not args.usb_reconnect_at:
+                if not data.get('audio_rms', 0) > 0.001:
+                    raise RuntimeError('Decoded browser tone is silent: ' + media.name)
         expected_streams = {'perf_a', 'perf_b'}
         if args.mode == 'vertical':
             expected_streams.update(('perf_d', 'perf_e'))
@@ -247,7 +265,13 @@ def main():
         if missing_streams:
             raise RuntimeError('No decoded RTMP media for: ' + ', '.join(sorted(missing_streams)))
         (run / 'decoded.json').write_text(json.dumps(decoded, indent=2), encoding='utf-8')
+        # Keep startup peaks separate from the second half of each run.
+        pss = [s['health'].get('process_pss_mb', 0) for s in samples]
+        late_pss = [value for value in pss[len(pss)//2:] if value > 0]
         summary = {'pass': True, 'mode': args.mode, 'seconds': len(samples), 'network_interrupted': interrupted,
+            'app_version': samples[-1]['health'].get('app_version'),
+            'process_pss_peak_mb': max(pss) if max(pss) > 0 else None,
+            'process_pss_second_half_median_mb': statistics.median(late_pss) if late_pss else None,
             'fps_min': min(s['fps'] for s in samples[2:]),
             'render_ms_max': max(s['render_ms'] for s in samples),
             'battery_temp_start': samples[0]['health']['temp_c'], 'battery_temp_end': samples[-1]['health']['temp_c'],

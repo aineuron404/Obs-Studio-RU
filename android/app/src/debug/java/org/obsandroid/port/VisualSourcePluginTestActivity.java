@@ -16,6 +16,7 @@ import org.json.JSONObject;
 /** Isolated test of the same source catalog and renderer used by both mobile UIs. */
 public final class VisualSourcePluginTestActivity extends Activity {
     private static native String runProbe(String files, String url);
+    private static native String measureAlpha(android.graphics.Bitmap bitmap, boolean paired);
     private static final AtomicBoolean magenta = new AtomicBoolean();
     public static void setWebFixtureColor(boolean value) { magenta.set(value); }
 
@@ -53,10 +54,20 @@ public final class VisualSourcePluginTestActivity extends Activity {
                 NativeBridge.registerBrowserHost(BrowserSourceManager.class);
                 started = NativeBridge.flutterStartEngine(isolated.getAbsolutePath(), new File(getFilesDir(), "obs-data").getAbsolutePath(), getApplicationInfo().nativeLibraryDir);
                 if (!started) throw new IllegalStateException("Engine did not start");
+                JSONObject timing = new JSONObject();
+                for (boolean paired : new boolean[]{false, true}) {
+                    android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(720, paired ? 2560 : 1280,
+                            android.graphics.Bitmap.Config.ARGB_8888);
+                    try {
+                        timing.put(paired ? "paired" : "live", new JSONObject(measureAlpha(bitmap, paired)));
+                    } finally { bitmap.recycle(); }
+                }
+                report.put("submit_720x1280_us", timing);
                 String catalog = NativeBridge.flutterGetCatalog();
                 if (!catalog.contains("phandasm_waveform_source") || !catalog.contains("html_source"))
                     throw new IllegalStateException("Sources missing from Flutter/Compose catalog: " + catalog);
                 report = new JSONObject(runProbe(isolated.getAbsolutePath(), "http://127.0.0.1:" + server.getLocalPort() + "/document"));
+                report.put("submit_720x1280_us", timing);
                 report.put("mobile_catalog", true);
                 String maps = new String(Files.readAllBytes(new File("/proc/self/maps").toPath()), StandardCharsets.UTF_8);
                 if (maps.contains("libQt6")) throw new IllegalStateException("Mobile source plugins loaded Qt");

@@ -15,6 +15,8 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+void android_apply_alpha(uint8_t *, uint32_t, uint32_t, uint32_t, bool);
+
 namespace {
 std::atomic<uint64_t> submitted{0}, gpu_imports{0}, upload_fallbacks{0}, busy_drops{0};
 constexpr const char *effect_source = R"(
@@ -170,7 +172,8 @@ bool AndroidRgbaFrame::submit(const uint8_t *pixels, uint32_t w, uint32_t h, uin
         for (uint32_t y = 0; y < h; ++y)
             std::memcpy(static_cast<uint8_t *>(destination) + size_t(y) * slot.desc.stride * 4, pixels + size_t(flip ? h - 1 - y : y) * stride, size_t(w) * 4);
         AHardwareBuffer_unlock(slot.buffer, nullptr);
-        slot.fallback.clear();
+        // Drop the old CPU backing store after hardware access recovers.
+        if (slot.fallback.capacity()) std::vector<uint8_t>().swap(slot.fallback);
     } else {
         slot.fallback.resize(size_t(w) * h * 4);
         for (uint32_t y = 0; y < h; ++y)
@@ -192,21 +195,7 @@ bool AndroidRgbaFrame::submitBitmap(JNIEnv *env, jobject bitmap, bool paired, bo
     if (paired || transparent) {
         // The bitmap is exclusively owned by the capture worker until submit returns.
         if (paired) info.height /= 2;
-        for (uint32_t y = 0; y < info.height; ++y) {
-            auto *row = static_cast<uint8_t *>(pixels) + size_t(y) * info.stride;
-            if (paired) {
-                const auto *white = row + size_t(info.height) * info.stride;
-                for (uint32_t x = 0; x < info.width * 4; x += 4) {
-                    const int delta = int(white[x]) - row[x] + int(white[x+1]) - row[x+1] + int(white[x+2]) - row[x+2];
-                    row[x+3] = uint8_t(255 - std::max(0, (delta + 1) / 3));
-                }
-            } else {
-                // Live pages cannot be duplicated without repeating network/JS actions.
-                auto *rgba = reinterpret_cast<uint32_t *>(row);
-                for (uint32_t x = 0; x < info.width; ++x)
-                    if (rgba[x] == 0xfffd0201u) rgba[x] = 0;
-            }
-        }
+        android_apply_alpha(static_cast<uint8_t *>(pixels), info.width, info.height, info.stride, paired);
     }
     const bool premultiplied = (info.flags & ANDROID_BITMAP_FLAGS_ALPHA_MASK) == ANDROID_BITMAP_FLAGS_ALPHA_PREMUL;
     bool accepted = submit(static_cast<const uint8_t *>(pixels), info.width, info.height, info.stride, premultiplied);

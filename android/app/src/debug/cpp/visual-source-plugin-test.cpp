@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <jni.h>
+#include "android-rgba-frame.h"
+#include <android/bitmap.h>
+#include <cstring>
 #include "../../main/cpp/android-multistream.h"
 #include <obs.h>
 #include <util/platform.h>
@@ -87,6 +90,34 @@ unsigned upper_pixels(obs_source_t *wave) {
         if (image[(y * 320 + x) * 4 + 3] > 100) ++lit;
     return lit;
 }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_VisualSourcePluginTestActivity_measureAlpha(JNIEnv *env, jclass, jobject bitmap, jboolean paired)
+{
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != 0) return nullptr;
+    AndroidRgbaFrame frame;
+    std::vector<uint32_t> seed(info.stride / 4 * info.height);
+    uint32_t rng = 97;
+    for (auto &pixel : seed) {
+        rng = 1664525u * rng + 1013904223u;
+        pixel = !paired && (rng >> 24) < 180 ? 0xfffd0201u : rng;
+    }
+    std::vector<double> samples;
+    for (int i = -8; i < 48; ++i) {
+        void *dst = nullptr;
+        if (AndroidBitmap_lockPixels(env, bitmap, &dst) != 0) return nullptr;
+        std::memcpy(dst, seed.data(), seed.size() * 4);
+        AndroidBitmap_unlockPixels(env, bitmap);
+        auto start = os_gettime_ns();
+        if (!frame.submitBitmap(env, bitmap, paired, true)) return nullptr;
+        auto elapsed = os_gettime_ns() - start;
+        if (i >= 0) samples.push_back(elapsed / 1000.0);
+    }
+    std::sort(samples.begin(), samples.end());
+    json stats{{"median", (samples[23]+samples[24])/2}, {"p95", samples[45]}, {"n", samples.size()}};
+    return env->NewStringUTF(stats.dump().c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
