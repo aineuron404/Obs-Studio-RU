@@ -8,6 +8,15 @@
 namespace android_uvc {
 
 constexpr uint32_t kTargetFrameInterval = 333333; // 30 fps in 100 ns units.
+constexpr int64_t kLowFrameRatePenaltyPerFps = 100000;
+
+inline int64_t low_frame_rate_penalty(uint32_t interval)
+{
+	if (!interval || interval <= kTargetFrameInterval)
+		return 0;
+	const uint32_t fps = 10000000 / interval;
+	return fps >= 30 ? 0 : int64_t(30 - fps) * kLowFrameRatePenaltyPerFps;
+}
 
 inline uint32_t read_le32(const uint8_t *data)
 {

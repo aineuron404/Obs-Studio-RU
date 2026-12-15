@@ -249,6 +249,7 @@ public final class CaptureService extends Service {
     }
 
     static boolean isCapturing() { return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive || sessionBgActive; }
+    static boolean hasActiveUvc() { return uvcActive; }
     static boolean hasHardwareOrBroadcastForeground() {
         return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive;
     }

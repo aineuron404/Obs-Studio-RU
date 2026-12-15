@@ -27,6 +27,13 @@ void expect(const char *name, uint32_t actual, uint32_t expected)
 
 int main()
 {
+	expect("30 fps mode has no penalty", uint32_t(android_uvc::low_frame_rate_penalty(333333)), 0);
+	expect("5 fps mode is penalized", uint32_t(android_uvc::low_frame_rate_penalty(2000000)), 2500000);
+	expect("10 fps mode is penalized", uint32_t(android_uvc::low_frame_rate_penalty(1000000)), 2000000);
+	const int64_t yuy2_1080p5_score = 30000 + android_uvc::low_frame_rate_penalty(2000000);
+	const int64_t mjpeg_1080p30_score = 60000 + android_uvc::low_frame_rate_penalty(333333);
+	expect("prefer 1080p MJPEG 30 over YUY2 5", uint32_t(yuy2_1080p5_score > mjpeg_1080p30_score), 1);
+
 	std::array<uint8_t, 38> mjpeg{};
 	mjpeg[25] = 3;
 	write_le32(mjpeg.data() + 26, 1000000); // 10 fps
@@ -66,6 +73,6 @@ int main()
 	expect("truncated descriptor fallback", android_uvc::select_frame_interval(truncated.data(),
 		truncated.size(), true, 500000), 500000);
 
-	std::puts("UVC frame interval selection: PASS (6 cases)");
+	std::puts("UVC frame interval and mode scoring: PASS (10 cases)");
 	return EXIT_SUCCESS;
 }

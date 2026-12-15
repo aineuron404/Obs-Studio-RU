@@ -314,7 +314,11 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
             uint64_t required = bytes_per_frame * 10000000ULL / std::max<uint32_t>(f.frame_interval, 1);
             if (required > capacity * 9 / 10) fmt_bonus += 1000000000000LL;
         }
-        return diff + aspect + over_1080 + fmt_bonus;
+        // Prefer a fluid camera mode when matching resolution. A 1080p mode at 5 FPS
+        // must not outrank an available 1080p MJPEG mode at 30 FPS just because YUY2
+        // avoids a decode step.
+        const long long fps_penalty = android_uvc::low_frame_rate_penalty(f.frame_interval);
+        return diff + aspect + over_1080 + fmt_bonus + fps_penalty;
     };
     cfg.frame = *std::min_element(cfg.all_frames.begin(), cfg.all_frames.end(),
                                   [&](const UvcFrameDesc &a, const UvcFrameDesc &b) { return score_frame(a) < score_frame(b); });
@@ -365,6 +369,8 @@ struct UvcSession {
     int sws_w{}, sws_h{}, sws_fmt{-1};
     uint64_t decoded_frames{0};
     uint64_t short_frames_logged{0};
+    uint64_t fps_window_start_ns{0};
+    uint64_t fps_window_frames{0};
     uint64_t frame_timestamp{};
     uint64_t last_frame_ns{0};
     AndroidUvcClock clock;
@@ -379,10 +385,28 @@ struct UvcSession {
         return std::max<size_t>(16 * 1024 * 1024, expected * 2);
     }
 
+    void note_delivered_frame()
+    {
+		const uint64_t now = now_ns();
+		if (!fps_window_start_ns)
+			fps_window_start_ns = now;
+		++fps_window_frames;
+		const uint64_t elapsed = now - fps_window_start_ns;
+		if (elapsed < 2000000000ULL)
+			return;
+		UVC_LOGI("UVC delivered rate %.1f fps (%llu frames / %.2f s) mode=%s %ux%u",
+			 double(fps_window_frames) * 1000000000.0 / double(elapsed),
+			 (unsigned long long)fps_window_frames, double(elapsed) / 1000000000.0,
+			 pix_fmt_name(cfg.frame.pix_fmt), cfg.frame.width, cfg.frame.height);
+		fps_window_start_ns = now;
+		fps_window_frames = 0;
+    }
+
     void deliver_nv12(const uint8_t *nv12, int w, int h, uint64_t ts) {
         last_frame_ns = now_ns();
         // Direct NV12 passthrough into libobs GPU shader (eliminates CPU sws_scale NV12->I420)
         android_uvc_deliver_nv12(nv12, nv12 + size_t(w) * h, uint32_t(w), uint32_t(w), uint32_t(h), ts);
+        note_delivered_frame();
         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
             UVC_LOGI("UVC delivered direct NV12 frame #%llu (%dx%d)", (unsigned long long)decoded_frames, w, h);
         }
@@ -465,9 +489,11 @@ struct UvcSession {
             android_uvc_deliver_i420(f->data[0], f->data[1], f->data[2],
                                      uint32_t(f->linesize[0]), uint32_t(f->linesize[1]),
                                      uint32_t(f->linesize[2]), uint32_t(w), uint32_t(h), ts);
+            note_delivered_frame();
         } else if (f->format == AV_PIX_FMT_NV12) {
             android_uvc_deliver_nv12(f->data[0], f->data[1], uint32_t(f->linesize[0]),
                                      uint32_t(w), uint32_t(h), ts);
+            note_delivered_frame();
         } else {
             if (!sws || sws_w != w || sws_h != h || sws_fmt != f->format) {
                 if (sws) sws_freeContext(sws);
@@ -486,6 +512,7 @@ struct UvcSession {
                 sws_scale(sws, f->data, f->linesize, 0, h, dst, dst_stride);
                 android_uvc_deliver_i420(dst[0], dst[1], dst[2], uint32_t(w), uint32_t(w / 2), uint32_t(w / 2),
                                          uint32_t(w), uint32_t(h), ts);
+                note_delivered_frame();
             }
         }
         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
@@ -532,6 +559,7 @@ struct UvcSession {
                         last_frame_ns = now_ns();
                         android_uvc_deliver_i420(y, u, v, uint32_t(stride), uint32_t(cs), uint32_t(cs),
                                                  uint32_t(hw_width), uint32_t(hw_height), ts);
+                        note_delivered_frame();
                         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                             UVC_LOGI("UVC HW %s delivered I420 frame #%llu (%dx%d)",
                                      is_hevc ? "HEVC" : "H264", (unsigned long long)decoded_frames, hw_width, hw_height);
@@ -541,6 +569,7 @@ struct UvcSession {
                         const uint8_t *uv = base + size_t(stride) * slice + size_t(hw_crop_top / 2) * stride + (hw_crop_left & ~1);
                         last_frame_ns = now_ns();
                         android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), ts);
+                        note_delivered_frame();
                         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                             UVC_LOGI("UVC HW %s delivered NV12 frame #%llu (%dx%d)",
                                      is_hevc ? "HEVC" : "H264", (unsigned long long)decoded_frames, hw_width, hw_height);
@@ -577,6 +606,7 @@ struct UvcSession {
             if (frame_data.size() >= expected) {
                 last_frame_ns = now_ns();
                 android_uvc_deliver_yuy2(frame_data.data(), cfg.frame.width, cfg.frame.height, ts);
+                note_delivered_frame();
                 if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                     UVC_LOGI("UVC delivered YUY2 frame #%llu (%ux%u bytes=%zu)",
                              (unsigned long long)decoded_frames, cfg.frame.width, cfg.frame.height, frame_data.size());
@@ -592,6 +622,7 @@ struct UvcSession {
             if (frame_data.size() >= expected) {
                 last_frame_ns = now_ns();
                 android_uvc_deliver_uyvy(frame_data.data(), cfg.frame.width, cfg.frame.height, ts);
+                note_delivered_frame();
                 if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                     UVC_LOGI("UVC delivered UYVY frame #%llu (%ux%u bytes=%zu)",
                              (unsigned long long)decoded_frames, cfg.frame.width, cfg.frame.height, frame_data.size());
@@ -623,6 +654,7 @@ struct UvcSession {
                                          frame_data.data() + y_bytes + uv_bytes,
                                          cfg.frame.width, cfg.frame.width / 2, cfg.frame.width / 2,
                                          cfg.frame.width, cfg.frame.height, ts);
+                note_delivered_frame();
                 if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                     UVC_LOGI("UVC delivered direct I420 frame #%llu (%ux%u)",
                              (unsigned long long)decoded_frames, cfg.frame.width, cfg.frame.height);
@@ -892,9 +924,11 @@ struct UvcSession {
             UVC_LOGE("UVC VS_COMMIT_CONTROL failed (len=%u): errno=%d", probe_len, errno);
             break;
         }
-        UVC_LOGI("UVC committed (len=%u) fmt=%u(%s) frame=%u (%ux%u) maxFrame=%u maxPayload=%u",
+        const uint32_t negotiated_interval = rd32(probe + 4);
+        UVC_LOGI("UVC committed (len=%u) fmt=%u(%s) frame=%u (%ux%u) interval=%u fps=%.1f maxFrame=%u maxPayload=%u",
                  probe_len, cfg.frame.format_index, pix_fmt_name(cfg.frame.pix_fmt),
-                 cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, max_frame_sz, max_payload);
+                 cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, negotiated_interval,
+                 10000000.0 / std::max<uint32_t>(negotiated_interval, 1), max_frame_sz, max_payload);
 
         std::vector<uint8_t> accum;
         size_t init_cap = is_compressed_fmt(cfg.frame.pix_fmt)

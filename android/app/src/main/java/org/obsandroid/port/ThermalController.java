@@ -116,7 +116,10 @@ final class ThermalController {
             effBrowser = Math.min(effBrowser, 15);
             tier = Math.max(tier, 2);
         }
-        if (StudioIdle.active()) {
+        // Keep the USB camera monitor at the normal thermal budget while eco mode
+        // throttles browser/auxiliary previews. Severe thermal levels still reduce it.
+        if (CaptureService.hasActiveUvc()) effPreview = ThermalBudget.previewFps(status);
+        if (StudioIdle.active() && !CaptureService.hasActiveUvc()) {
             effPreview = StudioIdle.PREVIEW_FPS;
             effBrowser = Math.min(effBrowser, StudioIdle.PREVIEW_FPS);
         }
