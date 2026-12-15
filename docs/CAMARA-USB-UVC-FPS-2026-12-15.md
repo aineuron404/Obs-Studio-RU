@@ -12,6 +12,6 @@ Mientras UVC está activa, el modo de ahorro no limita su vista previa a 15 FPS 
 
 - La prueba C++ de 10 casos pasa: selección de intervalo más cuatro casos de penalización de modos lentos.
 - La prueba física con la compilación anterior encontró el fallo: YUY2 720p10 y 1080p5, cuadros incompletos y reinicios del watchdog. Esta evidencia motivó la penalización por FPS.
-- APK ARM64 r2 compilada con RustMedia y NDI: `0.6.0+uvc-fluidity-r2-20261215`, SHA-256 `D62322DF8666132CD69E27424516714DE9FF25FF2CB3C4AE0AE77933E64D017F`.
-- Instalación ADB sobre la app existente: PASS; `versionName=0.6.0+uvc-fluidity-r2-20261215`. El nivel de batería se conservó y estaba en 39,8 °C al consultar después de instalar.
-- Aún falta validar la fluidez, el modo negociado y los FPS reales de r2 con la BRIO conectada. La prueba requiere desconectarla para volver a ADB por USB.
+- APK ARM64 v0.7.0 compilada con RustMedia y NDI: `versionCode=2026121501`, `versionName=0.7.0+uvc-fluidity-20261215`, SHA-256 `6B7A95DFF4703EF2CAB0194F0683DAA417E37CE37E303373E9743A4F7D8F9984`. Firma Android Debug.
+- La compilación r2 anterior se instaló por ADB y abrió correctamente. v0.7.0 aún no se instala en el teléfono para no interrumpir la prueba de cámara en curso.
+- Aún falta validar la fluidez, el modo negociado y los FPS reales de v0.7.0 con la BRIO conectada. La prueba requiere desconectarla para volver a ADB por USB.
