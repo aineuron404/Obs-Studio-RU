@@ -1,0 +1,511 @@
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -139,7 +139,17 @@
+ int g_verticalScale = 100;
+ int g_verticalBlur = 65;
+ bool g_verticalFollowProgram = true;
+-bool g_verticalAutoLinks = true;
++QPointer<QTimer> verticalDockTimer;
++QPointer<QTimer> verticalDialogTimer;
++
++void RefreshVerticalMonitors()
++{
++	for (auto timer : {verticalDockTimer, verticalDialogTimer}) {
++		if (timer)
++			QMetaObject::invokeMethod(timer.data(), "timeout", Qt::QueuedConnection);
++	}
++}
++OBSSource verticalTransition;
+ std::string g_verticalManualScene;
+ std::map<std::string, std::string> g_verticalSceneLinks;
+ std::vector<std::string> g_verticalManagedScenes;
+@@ -199,9 +209,10 @@
+ {
+ 	const auto &vc = cfg["vertical"];
+ 	g_verticalManualScene = vc.value("scene", "");
+-	g_verticalAutoLinks = vc.value("autoLinks", true);
+ 	const int rawFit = vc.value("fit", 1);
+-	g_verticalFitMode = (rawFit >= 1 && rawFit <= 3) ? rawFit : (rawFit == 0 ? 2 : 1);
++	g_verticalFitMode = (rawFit >= 1 && rawFit <= 4) ? rawFit : (rawFit == 0 ? 2 : 1);
++	if (g_verticalFitMode == 4)
++		g_verticalManualScene.clear();
+ 	g_verticalBackground = vc.value("background", "");
+ 	g_verticalCropX = std::clamp(vc.value("cropX", 0), -100, 100);
+ 	g_verticalPosX = std::clamp(vc.value("posX", 0), -100, 100);
+@@ -390,7 +401,7 @@
+ 
+ bool ShouldUseCustomVerticalScene(const std::string &sceneName)
+ {
+-	if (g_verticalFitMode != 1 || sceneName.empty())
++	if ((g_verticalFitMode != 1 && g_verticalFitMode != 4) || sceneName.empty())
+ 		return false;
+ 	return IsVerticalSceneName(sceneName) || (!g_verticalFollowProgram && sceneName == g_verticalManualScene);
+ }
+@@ -430,18 +441,17 @@
+ 		fn(backendScene.c_str(), g_verticalFitMode);
+ }
+ 
+-void SyncVerticalToCurrentMainScene()
+-{
+-	OBSSourceAutoRelease cur = obs_frontend_get_current_scene();
++std::string CurrentVerticalTarget(obs_source_t *cur)
++{
+ 	const char *name = cur ? obs_source_get_name(cur) : nullptr;
+ 	const std::string mainName = name ? name : "";
+ 	std::string target = g_verticalFollowProgram ? mainName : g_verticalManualScene;
+-	if (!mainName.empty() && !IsVerticalSceneName(mainName) && g_verticalAutoLinks) {
++	if (!mainName.empty() && !IsVerticalSceneName(mainName) && g_verticalFitMode == 4) {
+ 		auto it = g_verticalSceneLinks.find(mainName);
+ 		if (it != g_verticalSceneLinks.end()) {
+-			if (it->second == "__UNLINKED__" && !g_verticalFollowScene.empty())
+-				return;
+-			if (it->second == "__FOLLOW__") {
++			if (it->second == "__UNLINKED__" && IsVerticalSceneName(g_verticalFollowScene))
++				target = g_verticalFollowScene;
++			else if (it->second == "__FOLLOW__") {
+ 				target = mainName;
+ 			} else {
+ 				OBSSourceAutoRelease linked = FindVerticalLayoutSource(it->second);
+@@ -450,6 +460,18 @@
+ 			}
+ 		}
+ 	}
++	return target;
++}
++
++void SyncVerticalToCurrentMainScene()
++{
++	OBSSourceAutoRelease current = obs_frontend_get_current_scene();
++	const std::string target = CurrentVerticalTarget(current);
++	if (verticalTransition || target != g_verticalFollowScene) {
++		verticalTransition = nullptr;
++		++g_verticalConfigVersion;
++		RefreshVerticalMonitors();
++	}
+ 	g_verticalFollowScene = target;
+ 	ApplyVerticalSceneByName(target);
+ }
+@@ -461,6 +483,8 @@
+ 	{
+ 		if (!visible)
+ 			return {};
++		if (explicitScene.empty() && verticalTransition && g_verticalFitMode == 4)
++			return verticalTransition;
+ 		const std::string candidate = explicitScene.empty() ? g_verticalFollowScene : explicitScene;
+ 		if (!explicitScene.empty()) {
+ 			OBSSourceAutoRelease src = FindVerticalLayoutSource(explicitScene);
+@@ -795,7 +819,7 @@
+ 	~VerticalMonitor()
+ 	{
+ 		if (source)
+-			obs_source_dec_showing(source);
++			obs_source_dec_active(source);
+ 	}
+ 
+ 	void SetSource(obs_source_t *next)
+@@ -804,10 +828,10 @@
+ 		if (source.Get() == next)
+ 			return;
+ 		if (source)
+-			obs_source_dec_showing(source);
++			obs_source_dec_active(source);
+ 		source = next;
+ 		if (source)
+-			obs_source_inc_showing(source);
++			obs_source_inc_active(source);
+ 	}
+ 
+ 	bool fill = true;
+@@ -1358,6 +1382,7 @@
+             obs_frontend_replay_buffer_active()) return false;
+         SaveAllObsStateOnGuiThread();
+         androidFrontendClosing.store(true);
++        verticalTransition = nullptr;
+         main->setEnabled(false);
+         return true;
+     };
+@@ -2137,7 +2162,7 @@
+             }
+ 			addToScene(added);
+ 			if (obs_source_configurable(added)) {
+-				OBSBasicProperties props(&dialog, added.Get());
++				OBSBasicProperties props(OBSBasic::Get(), added.Get());
+ 				props.exec();
+ 			}
+ 		}
+@@ -2181,7 +2206,7 @@
+     });
+ 	QObject::connect(properties, &QAction::triggered, &dialog, [=, &dialog]() {
+ 		if (auto *item = selected()) {
+-			OBSBasicProperties props(&dialog, obs_sceneitem_get_source(item));
++			OBSBasicProperties props(OBSBasic::Get(), obs_sceneitem_get_source(item));
+ 			props.exec();
+ 		}
+ 	});
+@@ -2331,7 +2356,7 @@
+ 	auto *root = new QVBoxLayout(panel);
+ 	auto *topRow = new QHBoxLayout();
+ 	auto *mode = new QCheckBox(QStringLiteral("Seguir vínculos al cambiar el Programa"), panel);
+-	mode->setChecked(g_verticalAutoLinks);
++	mode->setChecked(g_verticalFitMode == 4);
+ 	auto *btnFollowProgram = new QPushButton(QStringLiteral("Usar Programa (sin escena 9:16 fija)"), panel);
+ 	auto *btnLinks = new QPushButton(QStringLiteral("Vínculos"), panel);
+ 	btnLinks->setCheckable(true);
+@@ -2514,8 +2539,8 @@
+ 	QObject::connect(guides, &QCheckBox::toggled, panel, [=]() { refreshPreview(); });
+ 	QObject::connect(mode, &QCheckBox::toggled, panel, [=](bool enabled) {
+ 		(*cfg)["vertical"]["autoLinks"] = enabled;
+-		if (!enabled)
+-			(*cfg)["vertical"]["scene"] = g_verticalFollowScene;
++		(*cfg)["vertical"]["fit"] = enabled ? 4 : 1;
++		(*cfg)["vertical"]["scene"] = enabled ? "" : g_verticalFollowScene;
+ 		SaveMultiConfig(*cfg);
+ 		SyncVerticalToCurrentMainScene();
+ 		refreshAll();
+@@ -2523,6 +2548,7 @@
+ 	QObject::connect(btnFollowProgram, &QPushButton::clicked, panel, [=]() {
+ 		(*cfg)["vertical"]["scene"] = "";
+ 		(*cfg)["vertical"]["autoLinks"] = true;
++		(*cfg)["vertical"]["fit"] = 4;
+ 		const QSignalBlocker modeSignals(mode);
+ 		mode->setChecked(true);
+ 		SaveMultiConfig(*cfg);
+@@ -2685,6 +2711,11 @@
+ 		if (mainSc.empty())
+ 			return;
+ 		(*cfg)["vertical"]["links"][mainSc] = vertSc;
++		(*cfg)["vertical"]["fit"] = 4;
++		(*cfg)["vertical"]["scene"] = "";
++		(*cfg)["vertical"]["autoLinks"] = true;
++		const QSignalBlocker modeSignals(mode);
++		mode->setChecked(true);
+ 		SaveMultiConfig(*cfg);
+ 		SyncVerticalToCurrentMainScene();
+ 		refreshAll();
+@@ -2702,7 +2733,7 @@
+ 	QObject::connect(tabs, &QTabWidget::currentChanged, panel, [=]() {
+ 		if (tabs->currentWidget() == panel) {
+ 			const QSignalBlocker blocker(mode);
+-			mode->setChecked(g_verticalAutoLinks);
++			mode->setChecked(g_verticalFitMode == 4);
+ 			refreshAll();
+ 		} else {
+ 			monitor->SetSource(nullptr);
+@@ -2827,7 +2858,7 @@
+ 	lblModeTitle->setStyleSheet(QStringLiteral("font-weight:bold; font-size:13px;"));
+ 	ctrlLayout->addWidget(lblModeTitle);
+ 
+-	auto *modeRow = new QHBoxLayout();
++	auto *modeRow = new QGridLayout();
+ 	modeRow->setSpacing(6);
+ 	auto *modeGroup = new QButtonGroup(vertTab);
+ 	modeGroup->setExclusive(true);
+@@ -2840,12 +2871,13 @@
+ 		btn->setMinimumHeight(36);
+ 		btn->setStyleSheet(modeBtnCss);
+ 		modeGroup->addButton(btn, id);
+-		modeRow->addWidget(btn, 1);
++		modeRow->addWidget(btn, (id - 1) / 2, (id - 1) % 2);
+ 		return btn;
+ 	};
+ 	makeModeBtn(QStringLiteral("1 · Recorte 9:16"), 1);
+ 	makeModeBtn(QStringLiteral("2 · Programa + Imagen"), 2);
+ 	makeModeBtn(QStringLiteral("3 · Programa + Borroso"), 3);
++	makeModeBtn(QStringLiteral("4 · Escenas vinculadas"), 4);
+ 	ctrlLayout->addLayout(modeRow);
+ 
+ 	auto *lblModeDesc = new QLabel(ctrlInner);
+@@ -3048,14 +3080,16 @@
+ 			lblModeDesc->setText(QStringLiteral("Recorta el Programa horizontal para llenar toda la pantalla 9:16."));
+ 		} else if (curMode == 2) {
+ 			lblModeDesc->setText(QStringLiteral("Captura el Programa en formato horizontal (16:9) sobre tu imagen de fondo."));
++		} else if (curMode == 3) {
++			lblModeDesc->setText(QStringLiteral("Captura el Programa en formato horizontal (16:9) sobre el mismo video desenfocado."));
+ 		} else {
+-			lblModeDesc->setText(QStringLiteral("Captura el Programa en formato horizontal (16:9) sobre el mismo video desenfocado."));
++			lblModeDesc->setText(QStringLiteral("Usa la escena vertical independiente vinculada en Herramientas a la escena normal activa."));
+ 		}
+ 
+ 		const bool customScene = ShouldUseCustomVerticalScene(g_verticalFollowScene);
+ 		cropRowWidget->setVisible(curMode == 1 && !customScene);
+-		lblCustomScene->setVisible(curMode == 1);
+-		aitumRowWidget->setVisible(curMode == 1);
++		lblCustomScene->setVisible(curMode == 1 || curMode == 4);
++		aitumRowWidget->setVisible(curMode == 1 || curMode == 4);
+ 		bgRowWidget->setVisible(curMode == 2);
+ 		blurRowWidget->setVisible(curMode == 3);
+ 		posYRowWidget->setVisible(curMode == 2 || curMode == 3);
+@@ -3064,12 +3098,22 @@
+ 		previewHint->setText(
+ 			(curMode == 2 || curMode == 3)
+ 				? QStringLiteral("Arrastra el video para moverlo · Esquinas rojas para achicar/agrandar · Doble toque: centrar")
+-				: (customScene ? QStringLiteral("Escena vertical 9:16 personalizada activa")
+-					       : QStringLiteral("Arrastra izquierda/derecha para ajustar el recorte · Doble toque: centrar")));
++				: (curMode == 4
++					   ? QStringLiteral("La salida usa la escena independiente vinculada a la escena normal activa.")
++					   : (customScene ? QStringLiteral("Escena vertical 9:16 personalizada activa")
++								  : QStringLiteral("Arrastra izquierda/derecha para ajustar el recorte · Doble toque: centrar"))));
+ 
+ 		if (customScene) {
+-			lblCustomScene->setText(QStringLiteral("Escena 9:16 activa: %1").arg(QString::fromStdString(g_verticalFollowScene)));
++			lblCustomScene->setText(curMode == 4
++						 ? QStringLiteral("Escena independiente vinculada: %1").arg(QString::fromStdString(g_verticalFollowScene))
++						 : QStringLiteral("Escena 9:16 activa: %1").arg(QString::fromStdString(g_verticalFollowScene)));
+ 			btnResetProgram->setVisible(true);
++			btnResetProgram->setText(curMode == 4 ? QStringLiteral("Seguir Programa y sus vínculos")
++											 : QStringLiteral("Usar Programa"));
++		} else if (curMode == 4) {
++			lblCustomScene->setText(QStringLiteral("No hay escena independiente vinculada a la escena normal activa."));
++			btnResetProgram->setVisible(true);
++			btnResetProgram->setText(QStringLiteral("Seguir Programa y sus vínculos"));
+ 		} else {
+ 			lblCustomScene->setText(QStringLiteral("Fuente: Programa en vivo"));
+ 			btnResetProgram->setVisible(false);
+@@ -3163,9 +3207,12 @@
+ 			parts << (selected ? QStringLiteral("Salida 1080 × 1920") : QStringLiteral("Salida 720 × 1280"));
+ 		vStatus->setText(parts.join(QStringLiteral("  ·  ")));
+ 
+-		const QString modeShort = curMode == 1 ? (customScene ? QString::fromStdString(g_verticalFollowScene)
+-								      : QStringLiteral("Recorte"))
+-						       : (curMode == 2 ? QStringLiteral("Imagen") : QStringLiteral("Borroso"));
++		const QString modeShort = curMode == 1
++					   ? (customScene ? QString::fromStdString(g_verticalFollowScene) : QStringLiteral("Recorte"))
++					   : (curMode == 2 ? QStringLiteral("Imagen")
++							   : (curMode == 3 ? QStringLiteral("Borroso")
++									   : (customScene ? QString::fromStdString(g_verticalFollowScene)
++											  : QStringLiteral("Vínculos"))));
+ 		previewHeader->setText(QStringLiteral("Vista 9:16 · %1%2")
+ 					       .arg(modeShort)
+ 					       .arg(st ? QStringLiteral("  [EN VIVO]")
+@@ -3203,6 +3250,10 @@
+ 		(*cfg)["vertical"]["key"] = vKey->text().trimmed().toStdString();
+ 		(*cfg)["vertical"]["res"] = vRes->checkedId();
+ 		(*cfg)["vertical"]["bitrate"] = vBitrate->value();
++		if (modeGroup->checkedId() == 4) {
++			(*cfg)["vertical"]["scene"] = "";
++			(*cfg)["vertical"]["autoLinks"] = true;
++		}
+ 		(*cfg)["vertical"]["fit"] = std::max(1, modeGroup->checkedId());
+ 		(*cfg)["vertical"]["background"] = background->toStdString();
+ 		(*cfg)["vertical"]["cropX"] = g_verticalCropX;
+@@ -3584,6 +3635,7 @@
+ 	});
+ 
+ 	auto *syncTimer = new QTimer(dlg);
++	verticalDialogTimer = syncTimer;
+ 	syncTimer->setInterval(1000);
+ 	QObject::connect(syncTimer, &QTimer::timeout, dlg, [=, lastStream = false, lastRec = false, lastBt = false]() mutable {
+ 		const bool st = IsVerticalStreamingActive();
+@@ -4416,8 +4468,14 @@
+ 	cbMode->addItem(QStringLiteral("1 · Recorte 9:16"), 1);
+ 	cbMode->addItem(QStringLiteral("2 · Programa + Imagen"), 2);
+ 	cbMode->addItem(QStringLiteral("3 · Programa + Borroso"), 3);
++	cbMode->addItem(QStringLiteral("4 · Escenas vinculadas"), 4);
+ 	StyleCompactCombo(cbMode);
+ 	v->addWidget(cbMode);
++	auto *linkedScene = new QLabel(w);
++	linkedScene->setTextFormat(Qt::PlainText);
++	linkedScene->setAlignment(Qt::AlignCenter);
++	linkedScene->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
++	v->addWidget(linkedScene);
+ 
+ 	auto *auxRow = new QHBoxLayout();
+ 	auxRow->setSpacing(4);
+@@ -4451,6 +4509,10 @@
+ 			cbMode->setCurrentIndex(std::max(0, cbMode->findData(g_verticalFitMode)));
+ 		}
+ 		btnBg->setVisible(g_verticalFitMode == 2);
++		linkedScene->setVisible(g_verticalFitMode == 4);
++		if (g_verticalFitMode == 4)
++			linkedScene->setText(ShouldUseCustomVerticalScene(g_verticalFollowScene)
++				? QString::fromStdString(g_verticalFollowScene) : QStringLiteral("Programa"));
+ 
+ 		const auto vStats = GetVerticalStatsJson();
+ 		const bool st = vStats.value("streaming", IsVerticalStreamingActive());
+@@ -4513,6 +4575,10 @@
+ 
+ 	QObject::connect(cbMode, qOverload<int>(&QComboBox::currentIndexChanged), w, [=](int) {
+ 		auto cfg = LoadMultiConfig();
++		if (cbMode->currentData().toInt() == 4) {
++			cfg["vertical"]["scene"] = "";
++			cfg["vertical"]["autoLinks"] = true;
++		}
+ 		cfg["vertical"]["fit"] = cbMode->currentData().toInt();
+ 		SaveMultiConfig(cfg);
+ 		SyncVerticalToCurrentMainScene();
+@@ -4550,6 +4616,7 @@
+ 	});
+ 
+ 	auto *tmr = new QTimer(w);
++	verticalDockTimer = tmr;
+ 	tmr->setInterval(500);
+ 	QObject::connect(tmr, &QTimer::timeout, w, [=, wasVis = false]() mutable {
+ 		const bool vis = w->isVisible();
+@@ -6557,6 +6624,7 @@
+ {
+     if (event == OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN || event == OBS_FRONTEND_EVENT_EXIT) {
+         androidFrontendClosing.store(true);
++		verticalTransition = nullptr;
+ 		ClearBugLayer();
+ 		if (void *jni = FindAndroidJni()) {
+             using ShutdownFn = void (*)();
+@@ -6593,6 +6661,8 @@
+ 		   event == OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED ||
+ 		   event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+ 		RefreshBugButtons();
++		if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED)
++			SyncVerticalToCurrentMainScene();
+ 		if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+ 			EnsureVisibleRecordingFolder();
+ 			SyncVerticalRuntimeFromConfig(LoadMultiConfig());
+@@ -6607,6 +6677,95 @@
+ 	}
+ }
+ } // namespace
++
++// An unlinked side needs a stable image of its own scene during the mix.
++// Sampling live Program here would crossfade twice and briefly show the
++// horizontal destination before its linked layout appears.
++static OBSSource VerticalTransitionInput(const std::string &name)
++{
++	OBSSourceAutoRelease input = FindVerticalLayoutSource(name);
++	if (!input || !obs_scene_from_source(input))
++		return {};
++	if (IsVerticalSceneName(name))
++		return OBSSource(input.Get());
++
++	OBSSceneAutoRelease frame = obs_scene_create_private("Vertical Program frame");
++	if (!frame)
++		return {};
++	auto *source = obs_scene_get_source(frame);
++	OBSDataAutoRelease settings = obs_source_get_settings(source);
++	obs_data_set_bool(settings, "custom_size", true);
++	obs_data_set_int(settings, "cx", 720);
++	obs_data_set_int(settings, "cy", 1280);
++	obs_source_load2(source);
++	auto *item = obs_scene_add(frame, input);
++	if (!item)
++		return {};
++	const float width = float(obs_source_get_width(input));
++	const float height = float(obs_source_get_height(input));
++	if (width <= 0 || height <= 0)
++		return {};
++	const float factor = std::min(720.f / width, 1280.f / height) * g_verticalScale / 100.f;
++	vec2 scale{factor, factor};
++	vec2 pos{360.f + std::abs(720.f - width * factor) * g_verticalPosX / 200.f,
++		 640.f + std::abs(1280.f - height * factor) * g_verticalPosY / 200.f};
++	obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
++	obs_sceneitem_set_scale(item, &scale);
++	obs_sceneitem_set_pos(item, &pos);
++	return OBSSource(source);
++}
++
++// The Program transition already knows its destination, including studio-mode
++// switches and per-scene overrides. Resolve both portraits before touching output.
++void BeginAndroidVerticalTransition(obs_source_t *transition, obs_source_t *destination, obs_transition_mode mode,
++				    int duration)
++{
++	if (g_verticalFitMode != 4 || androidFrontendClosing.load() || g_verticalFollowScene.empty())
++		return;
++	const auto target = CurrentVerticalTarget(destination);
++	if (target == g_verticalFollowScene || (!IsVerticalSceneName(target) && !IsVerticalSceneName(g_verticalFollowScene)))
++		return;
++
++	auto from = VerticalTransitionInput(g_verticalFollowScene);
++	auto to = VerticalTransitionInput(target);
++	if (!from || !to)
++		return;
++
++	OBSDataAutoRelease settings = obs_source_get_settings(transition);
++	OBSSourceAutoRelease portrait = obs_source_create_private(obs_source_get_id(transition), "Vertical transition", settings);
++	if (!portrait)
++		return;
++	obs_transition_set_size(portrait, 720, 1280);
++	obs_transition_set_scale_type(portrait, OBS_TRANSITION_SCALE_ASPECT);
++	obs_transition_set_alignment(portrait, OBS_ALIGN_CENTER);
++	obs_transition_set(portrait, from);
++	if (mode == OBS_TRANSITION_MODE_MANUAL)
++		obs_transition_set_manual_torque(portrait, 8.0f, 0.05f);
++	if (!obs_transition_start(portrait, mode, duration, to))
++		return;
++
++	blog(LOG_INFO, "[android-vertical] %s (%d ms): %s -> %s", obs_source_get_id(transition), duration,
++	     g_verticalFollowScene.c_str(), target.c_str());
++	verticalTransition = portrait.Get();
++	g_verticalFollowScene = target;
++	++g_verticalConfigVersion;
++	if (void *jni = FindAndroidJni()) {
++		using SetTransition = void (*)(const char *, obs_source_t *);
++		if (auto apply = reinterpret_cast<SetTransition>(dlsym(jni, "obs_android_vertical_set_transition")))
++			apply(target.c_str(), portrait);
++	}
++	RefreshVerticalMonitors();
++}
++
++void SetAndroidVerticalTransitionTime(float t)
++{
++	if (verticalTransition) {
++		obs_transition_set_manual_time(verticalTransition, t);
++		if (t == 0.0f) {
++			QTimer::singleShot(0, OBSBasic::Get(), [] { SyncVerticalToCurrentMainScene(); });
++		}
++	}
++}
+ 
+ QWidget *CreateAndroidMultistreamSettingsSection(QWidget *parent)
+ {
+--- a/frontend/widgets/OBSBasic_Transitions.cpp
++++ b/frontend/widgets/OBSBasic_Transitions.cpp
+@@ -32,6 +32,11 @@
+ 
+ extern bool disable_3p_plugins;
+ extern bool safe_mode;
++
++#ifdef __ANDROID__
++void BeginAndroidVerticalTransition(obs_source_t *transition, obs_source_t *destination, obs_transition_mode mode, int duration);
++void SetAndroidVerticalTransitionTime(float t);
++#endif
+ 
+ static inline QString MakeQuickTransitionText(QuickTransition *qt)
+ {
+@@ -396,6 +401,10 @@
+ 		enum obs_transition_mode mode = manual ? OBS_TRANSITION_MODE_MANUAL : OBS_TRANSITION_MODE_AUTO;
+ 
+ 		bool success = obs_transition_start(transition, mode, duration, source);
++#ifdef __ANDROID__
++		if (success && source)
++			BeginAndroidVerticalTransition(transition, source, mode, duration);
++#endif
+ 
+ 		if (!success) {
+ 			TransitionFullyStopped();
+@@ -759,6 +768,9 @@
+ 
+ 	if ((tBar->maximum() - val) <= T_BAR_CLAMP) {
+ 		obs_transition_set_manual_time(transition, 1.0f);
++#ifdef __ANDROID__
++		SetAndroidVerticalTransitionTime(1.0f);
++#endif
+ 		tBar->blockSignals(true);
+ 		tBar->setValue(0);
+ 		tBar->blockSignals(false);
+@@ -770,6 +782,9 @@
+ 		blog(LOG_INFO, "Manual transition to scene '%s' finished", sceneName);
+ 	} else if (val <= T_BAR_CLAMP) {
+ 		obs_transition_set_manual_time(transition, 0.0f);
++#ifdef __ANDROID__
++		SetAndroidVerticalTransitionTime(0.0f);
++#endif
+ 		TransitionFullyStopped();
+ 		tBar->blockSignals(true);
+ 		tBar->setValue(0);
+@@ -826,6 +841,9 @@
+ 
+ 	float clampedValue = std::clamp<float>((float)value / T_BAR_PRECISION_F, 0.01f, 0.99f);
+ 	obs_transition_set_manual_time(transition, clampedValue);
++#ifdef __ANDROID__
++	SetAndroidVerticalTransitionTime(clampedValue);
++#endif
+ 
+ 	OnEvent(OBS_FRONTEND_EVENT_TBAR_VALUE_CHANGED);
+ }

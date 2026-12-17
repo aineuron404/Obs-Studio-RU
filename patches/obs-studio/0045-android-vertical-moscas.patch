@@ -1,0 +1,120 @@
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -132,6 +132,7 @@
+ 
+ std::string g_verticalFollowScene;
+ int g_verticalFitMode = 1;
++bool g_verticalShowBugs = false;
+ std::string g_verticalBackground;
+ int g_verticalCropX = 0;
+ int g_verticalPosX = 0;
+@@ -209,6 +210,12 @@
+ {
+ 	const auto &vc = cfg["vertical"];
+ 	g_verticalManualScene = vc.value("scene", "");
++	g_verticalShowBugs = vc.value("showBugs", false);
++	if (void *jni = FindAndroidJni()) {
++		using SetBugs = void (*)(bool);
++		if (auto setBugs = reinterpret_cast<SetBugs>(dlsym(jni, "obs_android_vertical_set_bugs")))
++			setBugs(g_verticalShowBugs);
++	}
+ 	const int rawFit = vc.value("fit", 1);
+ 	g_verticalFitMode = (rawFit >= 1 && rawFit <= 4) ? rawFit : (rawFit == 0 ? 2 : 1);
+ 	if (g_verticalFitMode == 4)
+@@ -813,6 +820,15 @@
+ }
+ 
+ struct VerticalMonitor {
++	using DrawBugs = void (*)(uint32_t, uint32_t);
++	DrawBugs drawBugs = nullptr;
++
++	void EnableOutputOverlays()
++	{
++		if (void *jni = FindAndroidJni())
++			drawBugs = reinterpret_cast<DrawBugs>(dlsym(jni, "obs_android_vertical_draw_bugs"));
++	}
++
+ 	std::mutex mutex;
+ 	OBSSource source;
+ 
+@@ -918,6 +934,10 @@
+ 		gs_set_viewport((int(width) - w) / 2, (int(height) - h) / 2, w, h);
+ 		gs_ortho(x, x + vw, y, y + vh, -100.0f, 100.0f);
+ 		obs_source_video_render(frame);
++		if (monitor.drawBugs) {
++			gs_ortho(0, 720, 0, 1280, -100.0f, 100.0f);
++			monitor.drawBugs(720, 1280);
++		}
+ 
+ 		const bool drawTransformBox = interactive && selected && !customScene && (mode == 2 || mode == 3);
+ 		if (guides || drawTransformBox || drawLayerCorners) {
+@@ -2834,10 +2854,14 @@
+ 	auto *guides = new QCheckBox(QStringLiteral("Guía de zona segura (TikTok / Shorts / Reels)"), vertTab);
+ 	guides->setChecked(true);
+ 	previewCol->addWidget(guides);
++	auto *showBugs = new QCheckBox(QStringLiteral("Mostrar las moscas de Programa en vertical"), vertTab);
++	showBugs->setChecked(g_verticalShowBugs);
++	previewCol->addWidget(showBugs);
+ 	vertSplit->addLayout(previewCol, 4);
+ 
+ 	auto monitor = std::make_shared<VerticalMonitor>();
+ 	auto previewCache = std::make_shared<VerticalPreviewCache>();
++	monitor->EnableOutputOverlays();
+ 	preview->monitor = monitor;
+ 	QObject::connect(preview, &OBSQTDisplay::DisplayCreated, preview, [monitor, previewCache](OBSQTDisplay *display) {
+ 		obs_display_add_draw_callback(display->GetDisplay(), &VerticalMonitor::Draw, monitor.get());
+@@ -3071,6 +3095,8 @@
+ 	auto lastObservedVersion = std::make_shared<uint64_t>(0);
+ 
+ 	auto refreshVertPreviewAndControls = [=]() {
++		const QSignalBlocker blockBugs(showBugs);
++		showBugs->setChecked(g_verticalShowBugs);
+ 		const int curMode = g_verticalFitMode;
+ 		if (auto *btn = modeGroup->button(curMode)) {
+ 			const QSignalBlocker sb(modeGroup);
+@@ -3383,6 +3409,11 @@
+ 	QObject::connect(vKey, &QLineEdit::editingFinished, dlg, [=]() { saveVertCfg(); });
+ 	QObject::connect(vRes, &QButtonGroup::idClicked, dlg, [=](int) { saveVertCfg(); });
+ 	QObject::connect(vBitrate, qOverload<int>(&QSpinBox::valueChanged), dlg, [=](int) { saveVertCfg(); });
++	QObject::connect(showBugs, &QCheckBox::toggled, dlg, [=](bool enabled) {
++		(*cfg)["vertical"]["showBugs"] = enabled;
++		SaveMultiConfig(*cfg);
++		RefreshVerticalMonitors();
++	});
+ 	QObject::connect(guides, &QCheckBox::toggled, dlg, [=]() { refreshVertPreviewAndControls(); });
+ 
+ 	QObject::connect(btnVertStream, &QPushButton::clicked, dlg, [=]() {
+@@ -4458,6 +4489,7 @@
+ 
+ 	auto monitor = std::make_shared<VerticalMonitor>();
+ 	auto previewCache = std::make_shared<VerticalPreviewCache>();
++	monitor->EnableOutputOverlays();
+ 	preview->monitor = monitor;
+ 	QObject::connect(preview, &OBSQTDisplay::DisplayCreated, preview, [monitor, previewCache](OBSQTDisplay *display) {
+ 		obs_display_add_draw_callback(display->GetDisplay(), &VerticalMonitor::Draw, monitor.get());
+@@ -4484,6 +4516,16 @@
+ 	auto *chkGuides = new QCheckBox(QStringLiteral("Zona segura"), w);
+ 	auxRow->addWidget(btnBg);
+ 	auxRow->addWidget(chkGuides, 1);
++	auto *chkBugs = new QCheckBox(QStringLiteral("Moscas"), w);
++	chkBugs->setToolTip(QStringLiteral("Mostrar las moscas de Programa en vertical"));
++	chkBugs->setChecked(g_verticalShowBugs);
++	auxRow->addWidget(chkBugs);
++	QObject::connect(chkBugs, &QCheckBox::toggled, w, [](bool enabled) {
++		auto cfg = LoadMultiConfig();
++		cfg["vertical"]["showBugs"] = enabled;
++		SaveMultiConfig(cfg);
++		RefreshVerticalMonitors();
++	});
+ 	v->addLayout(auxRow);
+ 
+ 	auto *actRow = new QHBoxLayout();
+@@ -4508,6 +4550,8 @@
+ 			const QSignalBlocker sb(cbMode);
+ 			cbMode->setCurrentIndex(std::max(0, cbMode->findData(g_verticalFitMode)));
+ 		}
++		const QSignalBlocker blockBugs(chkBugs);
++		chkBugs->setChecked(g_verticalShowBugs);
+ 		btnBg->setVisible(g_verticalFitMode == 2);
+ 		linkedScene->setVisible(g_verticalFitMode == 4);
+ 		if (g_verticalFitMode == 4)

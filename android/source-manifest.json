@@ -142,7 +142,7 @@
     },
     {
       "path": "frontend/utility/android-tools.cpp",
-      "sha256Lf": "9279f804b8448a1bebf9c7f3a91d02decdfe645dec38601a2dc42289e4a7b385"
+      "sha256Lf": "d5042e2bf0a5c3bf0c91275372606c34a8fee2f2a63e41336165e40e10adc517"
     },
     {
       "path": "frontend/utility/android-touch-crop.hpp",
@@ -226,7 +226,7 @@
     },
     {
       "path": "frontend/widgets/OBSBasic_Transitions.cpp",
-      "sha256Lf": "5dd99c36c5911b504a8da7c81d7ef3bbd1d0bcb812726ed48d4eec0ed939ae9b"
+      "sha256Lf": "9990301078b471ecebd1010dede484512032d67ec488e7441065d444b6ac69e5"
     },
     {
       "path": "frontend/widgets/OBSProjector.cpp",

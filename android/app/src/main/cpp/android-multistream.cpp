@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,7 @@ struct VerticalEngine {
     video_t *video{};
     obs_scene_t *wrapper_scene{};
     obs_sceneitem_t *wrapped_item{};
+    obs_source_t *active_scene_source{};
     obs_source_t *program_canvas{};
     int width{720};
     int height{1280};
@@ -412,6 +414,73 @@ obs_encoder_t *create_audio_encoder(const char *name)
     return enc;
 }
 
+// The horizontal Moscas bar owns the sources, their playback and their order.
+// Copy refs under the scene lock, then draw them outside it in portrait coordinates.
+constexpr uint32_t kBugChannel = 63;
+std::atomic<bool> show_vertical_bugs{false};
+
+struct BugLayer {
+    struct Entry {
+        obs_source_t *source{};
+        obs_transform_info frame{};
+    } items[4];
+    size_t count{};
+
+    BugLayer()
+    {
+        obs_source_t *layer = obs_get_output_source(kBugChannel);
+        if (!layer) return;
+        auto *scene = obs_scene_from_source(layer);
+        if (scene) {
+            obs_scene_enum_items(scene, [](obs_scene_t *, obs_sceneitem_t *item, void *param) {
+                if (!obs_sceneitem_visible(item)) return true;
+                auto &bugs = *static_cast<BugLayer *>(param);
+                auto &entry = bugs.items[bugs.count++];
+                entry.source = obs_source_get_ref(obs_sceneitem_get_source(item));
+                obs_sceneitem_get_info2(item, &entry.frame);
+                return bugs.count < 4;
+            }, this);
+        }
+        obs_source_release(layer);
+    }
+    ~BugLayer()
+    {
+        for (size_t i = 0; i < count; ++i) obs_source_release(items[i].source);
+    }
+    BugLayer(const BugLayer &) = delete;
+    BugLayer &operator=(const BugLayer &) = delete;
+};
+
+void draw_vertical_bugs(uint32_t width, uint32_t height)
+{
+    if (!show_vertical_bugs.load(std::memory_order_relaxed)) return;
+    BugLayer bugs;
+    if (!bugs.count) return;
+    obs_video_info video{};
+    if (!obs_get_video_info(&video) || !video.base_width || !video.base_height) return;
+    const float sx = float(width) / video.base_width;
+    const float sy = float(height) / video.base_height;
+    for (size_t i = 0; i < bugs.count; ++i) {
+        auto &entry = bugs.items[i];
+        if (!entry.source || obs_source_removed(entry.source)) continue;
+        const float w = float(obs_source_get_width(entry.source));
+        const float h = float(obs_source_get_height(entry.source));
+        if (w <= 0 || h <= 0) continue;
+        const auto &frame = entry.frame;
+        const float scale = std::min(frame.bounds.x * sx / w, frame.bounds.y * sy / h);
+        if (scale <= 0) continue;
+        gs_matrix_push();
+        gs_matrix_translate3f(frame.pos.x * sx - w * scale * 0.5f, frame.pos.y * sy - h * scale * 0.5f, 0);
+        gs_matrix_scale3f(scale, scale, 1);
+        obs_source_video_render(entry.source);
+        gs_matrix_pop();
+    }
+}
+
+struct BugCanvas {
+    uint32_t width, height;
+};
+
 struct ProgramCanvas {
     std::mutex mutex;
     obs_source_t *background{};
@@ -425,6 +494,7 @@ struct ProgramCanvas {
     int blur_amount{65};
     gs_effect_t *blur{};
     bool blur_initialized{};
+    gs_texrender_t *clean_blur_input{};
     gs_texrender_t *blur_a{};
     gs_texrender_t *blur_b{};
 };
@@ -652,6 +722,30 @@ void draw_blurred(ProgramCanvas &canvas, gs_texture_t *program, int blur_amount)
         gs_draw_sprite(texture, 0, canvas.width, canvas.height);
 }
 
+// The main texture already contains channel 63. When a bug is visible,
+// use channel zero for the picture and generate the blur from that same input.
+gs_texture_t *clean_blur_frame(ProgramCanvas &canvas, obs_source_t *source, float w, float h)
+{
+    if (!canvas.clean_blur_input)
+        canvas.clean_blur_input = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    auto *target = canvas.clean_blur_input;
+    if (!target || w <= 0 || h <= 0) return nullptr;
+    gs_texrender_reset(target);
+    if (!gs_texrender_begin(target, 144, 256)) return nullptr;
+    gs_ortho(0, 144, 0, 256, -100, 100);
+    vec4 black{};
+    gs_clear(GS_CLEAR_COLOR, &black, 0, 0);
+    const float scale = std::max(144.f / w, 256.f / h);
+    gs_matrix_push();
+    gs_matrix_identity();
+    gs_matrix_translate3f((144.f - w * scale) * 0.5f, (256.f - h * scale) * 0.5f, 0);
+    gs_matrix_scale3f(scale, scale, 1);
+    obs_source_video_render(source);
+    gs_matrix_pop();
+    gs_texrender_end(target);
+    return gs_texrender_get_texture(target);
+}
+
 void render_program_canvas(void *data, gs_effect_t *)
 {
     auto &canvas = *static_cast<ProgramCanvas *>(data);
@@ -668,15 +762,18 @@ void render_program_canvas(void *data, gs_effect_t *)
         background = obs_source_get_ref(canvas.background);
     }
     auto *program = obs_get_main_texture();
+    auto *clean = BugLayer().count ? obs_get_output_source(0) : nullptr;
+    const float sw = clean ? float(obs_source_get_width(clean)) : (program ? float(gs_texture_get_width(program)) : 0.f);
+    const float sh = clean ? float(obs_source_get_height(clean)) : (program ? float(gs_texture_get_height(program)) : 0.f);
     if (mode == 1) {
         obs_source_release(background);
-        if (program)
-            draw_fitted(canvas, float(gs_texture_get_width(program)), float(gs_texture_get_height(program)),
-                        true, nullptr, crop_x, 0, 100);
+        draw_fitted(canvas, sw, sh, true, clean, crop_x, 0, 100);
+        obs_source_release(clean);
         return;
     }
-    if (mode == 3 && program) {
-        draw_blurred(canvas, program, blur_amount);
+    if (mode == 3 && (program || clean)) {
+        auto *texture = clean ? clean_blur_frame(canvas, clean, sw, sh) : program;
+        if (texture) draw_blurred(canvas, texture, blur_amount);
     } else if (background) {
         draw_fitted(canvas, float(obs_source_get_width(background)), float(obs_source_get_height(background)),
                     true, background, 0, 0, 100);
@@ -690,9 +787,8 @@ void render_program_canvas(void *data, gs_effect_t *)
         }
     }
     obs_source_release(background);
-    if (program)
-        draw_fitted(canvas, float(gs_texture_get_width(program)), float(gs_texture_get_height(program)),
-                    false, nullptr, pos_x, pos_y, scale_pct);
+    draw_fitted(canvas, sw, sh, false, clean, pos_x, pos_y, scale_pct);
+    obs_source_release(clean);
 }
 
 obs_source_t *create_program_canvas(int width, int height, int mode, const char *background,
@@ -730,15 +826,18 @@ void configure_program_canvas(obs_source_t *source, int mode, const char *backgr
     obs_data_release(settings);
 }
 
-void update_vertical_wrapped_scene_locked(const char *scene_name, int fit_mode)
+void update_vertical_wrapped_scene_locked(const char *scene_name, int fit_mode, obs_source_t *transition = nullptr)
 {
     if (!g_vert.wrapper_scene) return;
     g_vert.fit_mode = fit_mode;
     g_vert.scene_name = scene_name ? scene_name : "";
 
     obs_source_t *target_src = nullptr;
-    const bool use_program_canvas = (fit_mode >= 2) || (fit_mode == 1 && (!scene_name || !*scene_name));
-    if (use_program_canvas) {
+    const bool use_program_canvas = fit_mode == 2 || fit_mode == 3 ||
+        ((fit_mode == 1 || fit_mode == 4) && (!scene_name || !*scene_name));
+    if (transition) {
+        target_src = obs_source_get_ref(transition);
+    } else if (use_program_canvas) {
         if (!g_vert.program_canvas) {
             g_vert.program_canvas = create_program_canvas(g_vert.width, g_vert.height, fit_mode,
                                                           g_vertical_background.c_str(),
@@ -760,36 +859,38 @@ void update_vertical_wrapped_scene_locked(const char *scene_name, int fit_mode)
         }
         if (!target_src) target_src = obs_get_source_by_name(scene_name);
     }
-    if (!target_src) {
-        target_src = obs_get_output_source(0);
-    }
+    // A linked layout can briefly be unavailable during a collection switch.
+    // Keep the last portrait instead of inserting a frame of horizontal Program.
+    if (!target_src && fit_mode == 4 && g_vert.wrapped_item) return;
+    if (!target_src) target_src = obs_get_output_source(0);
     if (!target_src) return;
 
-    if (g_vert.wrapped_item) {
-        if (obs_sceneitem_get_source(g_vert.wrapped_item) != target_src) {
-            obs_sceneitem_remove(g_vert.wrapped_item);
-            obs_sceneitem_release(g_vert.wrapped_item);
-            g_vert.wrapped_item = nullptr;
-        }
-    }
-    if (!g_vert.wrapped_item) {
-        obs_sceneitem_t *item = obs_scene_add(g_vert.wrapper_scene, target_src);
-        if (item) {
+    struct Replacement {
+        obs_source_t *source;
+        bool fill;
+    } change{target_src, use_program_canvas || fit_mode == 1 || fit_mode == 4};
+    obs_scene_atomic_update(g_vert.wrapper_scene, [](void *data, obs_scene_t *scene) {
+        auto &next = *static_cast<Replacement *>(data);
+        auto *item = g_vert.wrapped_item;
+        if (!item || obs_sceneitem_get_source(item) != next.source) {
+            item = obs_scene_add(scene, next.source);
+            if (!item) return;
             obs_sceneitem_addref(item);
+            if (g_vert.wrapped_item) {
+                obs_sceneitem_remove(g_vert.wrapped_item);
+                obs_sceneitem_release(g_vert.wrapped_item);
+            }
             g_vert.wrapped_item = item;
         }
-    }
-    if (g_vert.wrapped_item) {
         vec2 pos{0.0f, 0.0f};
         vec2 bounds{float(g_vert.width), float(g_vert.height)};
-        obs_sceneitem_set_alignment(g_vert.wrapped_item, OBS_ALIGN_TOP | OBS_ALIGN_LEFT);
-        obs_sceneitem_set_pos(g_vert.wrapped_item, &pos);
-        obs_sceneitem_set_rot(g_vert.wrapped_item, 0.0f);
-        obs_sceneitem_set_bounds_type(
-            g_vert.wrapped_item, (use_program_canvas || fit_mode == 1) ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
-        obs_sceneitem_set_bounds_alignment(g_vert.wrapped_item, OBS_ALIGN_CENTER);
-        obs_sceneitem_set_bounds(g_vert.wrapped_item, &bounds);
-    }
+        obs_sceneitem_set_alignment(item, OBS_ALIGN_TOP | OBS_ALIGN_LEFT);
+        obs_sceneitem_set_pos(item, &pos);
+        obs_sceneitem_set_rot(item, 0.0f);
+        obs_sceneitem_set_bounds_type(item, next.fill ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
+        obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+        obs_sceneitem_set_bounds(item, &bounds);
+    }, &change);
     obs_source_release(target_src);
 }
 
@@ -821,6 +922,11 @@ bool ensure_vertical_canvas_locked(int width, int height, const char *scene_name
     if (g_vert.view) {
         erase_video_pool_key(g_vert.video);
         obs_view_set_source(g_vert.view, 0, nullptr);
+        if (g_vert.active_scene_source) {
+            obs_source_dec_active(g_vert.active_scene_source);
+            obs_source_release(g_vert.active_scene_source);
+            g_vert.active_scene_source = nullptr;
+        }
         obs_view_remove(g_vert.view);
         obs_view_destroy(g_vert.view);
         g_vert.view = nullptr;
@@ -848,7 +954,23 @@ bool ensure_vertical_canvas_locked(int width, int height, const char *scene_name
     g_vert.width = w;
     g_vert.height = h;
     g_vert.wrapper_scene = obs_scene_create_private("OBS_Android_Vertical_9x16");
-    obs_view_set_source(g_vert.view, 0, obs_scene_get_source(g_vert.wrapper_scene));
+    obs_source_t *wrapper_source = obs_scene_get_source(g_vert.wrapper_scene);
+    obs_view_set_source(g_vert.view, 0, wrapper_source);
+    // Channel 1 stays above the scene even while channel 0 is transitioning.
+    auto *settings = obs_data_create();
+    obs_data_set_int(settings, "width", w);
+    obs_data_set_int(settings, "height", h);
+    auto *bugs = obs_source_create_private("android_vertical_bugs", "Vertical Moscas", settings);
+    obs_data_release(settings);
+    if (bugs) {
+        obs_view_set_source(g_vert.view, 1, bugs);
+        obs_source_release(bugs);
+    }
+    g_vert.active_scene_source = obs_source_get_ref(wrapper_source);
+    // The auxiliary view only marks scene children as showing. Media sources
+    // configured to restart on activation need a MAIN_VIEW active reference
+    // or their decoders never start, which makes the vertical feed black.
+    obs_source_inc_active(g_vert.active_scene_source);
     update_vertical_wrapped_scene_locked(scene_name, fit_mode);
     blog(LOG_INFO, "[android-vertical] Created independent 9:16 canvas %dx%d (fit_mode=%d)", w, h, fit_mode);
     return true;
@@ -871,6 +993,11 @@ void maybe_teardown_vertical_canvas_locked()
     if (g_vert.view) {
         erase_video_pool_key(g_vert.video);
         obs_view_set_source(g_vert.view, 0, nullptr);
+        if (g_vert.active_scene_source) {
+            obs_source_dec_active(g_vert.active_scene_source);
+            obs_source_release(g_vert.active_scene_source);
+            g_vert.active_scene_source = nullptr;
+        }
         obs_view_remove(g_vert.view);
         obs_view_destroy(g_vert.view);
         g_vert.view = nullptr;
@@ -882,8 +1009,35 @@ void maybe_teardown_vertical_canvas_locked()
 }
 } // namespace
 
+extern "C" __attribute__((visibility("default"))) void obs_android_vertical_set_bugs(bool enabled)
+{
+    show_vertical_bugs.store(enabled, std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default"))) void obs_android_vertical_draw_bugs(uint32_t width, uint32_t height)
+{
+    draw_vertical_bugs(width, height);
+}
+
 void android_vertical_register()
 {
+    obs_source_info bugs{};
+    bugs.id = "android_vertical_bugs";
+    bugs.type = OBS_SOURCE_TYPE_INPUT;
+    bugs.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB | OBS_SOURCE_CAP_DISABLED;
+    bugs.get_name = [](void *) { return "Vertical Moscas"; };
+    bugs.create = [](obs_data_t *settings, obs_source_t *) -> void * {
+        return new BugCanvas{uint32_t(obs_data_get_int(settings, "width")), uint32_t(obs_data_get_int(settings, "height"))};
+    };
+    bugs.destroy = [](void *data) { delete static_cast<BugCanvas *>(data); };
+    bugs.get_width = [](void *data) { return static_cast<BugCanvas *>(data)->width; };
+    bugs.get_height = [](void *data) { return static_cast<BugCanvas *>(data)->height; };
+    bugs.video_render = [](void *data, gs_effect_t *) {
+        auto &canvas = *static_cast<BugCanvas *>(data);
+        draw_vertical_bugs(canvas.width, canvas.height);
+    };
+    obs_register_source(&bugs);
+
     obs_source_info info{};
     info.id = "android_vertical_program_canvas";
     info.type = OBS_SOURCE_TYPE_INPUT;
@@ -901,6 +1055,7 @@ void android_vertical_register()
         auto *canvas = static_cast<ProgramCanvas *>(data);
         obs_source_release(canvas->background);
         obs_enter_graphics();
+        if (canvas->clean_blur_input) gs_texrender_destroy(canvas->clean_blur_input);
         if (canvas->blur_a) gs_texrender_destroy(canvas->blur_a);
         if (canvas->blur_b) gs_texrender_destroy(canvas->blur_b);
         if (canvas->blur) gs_effect_destroy(canvas->blur);
@@ -1528,6 +1683,14 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_get_
         bt_act ? "true" : "false", bt_secs, bt_buffered,
         active_width, active_height, multi_active, (st_act || rc_act || bt_act || multi_active > 0) ? "true" : "false");
     return true;
+}
+
+extern "C" __attribute__((visibility("default"))) void obs_android_vertical_set_transition(
+    const char *scene_name, obs_source_t *transition)
+{
+    std::lock_guard<std::mutex> lock(g_ms_mutex);
+    if (transition && g_vert.wrapper_scene)
+        update_vertical_wrapped_scene_locked(scene_name, 4, transition);
 }
 
 extern "C" __attribute__((visibility("default"))) void obs_android_vertical_set_scene(const char *scene_name, int fit_mode)
