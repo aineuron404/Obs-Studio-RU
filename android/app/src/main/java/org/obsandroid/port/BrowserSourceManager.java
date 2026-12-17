@@ -14,6 +14,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.hardware.HardwareBuffer;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
@@ -69,12 +70,15 @@ public final class BrowserSourceManager {
         }
     };
 
-    private static int activeVisibleBrowserCount() {
+    // Only the UI thread changes visibility. ImageReader can be called at
+    // display rate, so it should not allocate an iterator per notification.
+    private static volatile int activeVisibleBrowserCount = 1;
+    private static void refreshActiveCount() {
         int n = 0;
         for (BrowserInstance bi : sInstances.values()) {
             if (bi != null && !bi.destroyed && bi.captureActive()) n++;
         }
-        return Math.max(1, n);
+        activeVisibleBrowserCount = Math.max(1, n);
     }
 
     static void trimMemory(boolean critical) {
@@ -83,8 +87,12 @@ public final class BrowserSourceManager {
             for (BrowserInstance inst : sInstances.values()) {
                 if (inst == null || inst.destroyed || inst.webView == null) continue;
                 try {
-                    if (critical && !inst.captureActive()) {
+                    if (critical && !inst.captureActive() && inst.pausePageWhenHidden) {
                         inst.webView.onPause();
+                        if (inst.presentation != null) {
+                            sMain.removeCallbacks(inst.releaseHiddenDisplay);
+                            inst.releaseHiddenDisplay.run();
+                        }
                     }
                 } catch (Throwable ignored) {}
             }
@@ -99,12 +107,22 @@ public final class BrowserSourceManager {
         Presentation presentation;
         FrameLayout presentationRoot;
         VirtualDisplay virtualDisplay;
-        ImageReader displayReader;
+        volatile ImageReader displayReader;
+        LatestImagePump hardwarePump;
+        boolean hardwareRejected;
+        boolean useDefaultRefresh;
+        boolean drawDrivenCopy;
+        long framesAtAttach;
         int surfaceWidth;
         int surfaceHeight;
+        int requestedDisplayHz;
+        volatile float displayHz;
+        final int[] windowLocation = new int[2];
+        final Rect copyBounds = new Rect();
         volatile boolean surfaceZeroCopy;
         volatile boolean vtuberAlphaPack;
         volatile boolean capturePending;
+        volatile int captureFailures;
         volatile long capturedFrames;
         final BrowserFrameGate frameGate = new BrowserFrameGate();
         final AtomicBoolean tickQueued = new AtomicBoolean();
@@ -112,6 +130,7 @@ public final class BrowserSourceManager {
         long lastCaptureReportMs;
         volatile long lastCaptureWarningMs;
         final SourceWorkBudget workBudget = new SourceWorkBudget();
+        final SourceWorkBudget hardwareBudget = new SourceWorkBudget();
         volatile float captureScale = 1;
         volatile boolean adaptiveCapture = true;
         volatile int captureIntervalMs = 34;
@@ -121,7 +140,7 @@ public final class BrowserSourceManager {
         String customCss = "";
         int width = 1280;
         int height = 720;
-        int fps = 30;
+        volatile int fps = 30;
         boolean transparent = true;
         volatile boolean captureAudio;
         PageAudioBridge audioBridge;
@@ -241,10 +260,13 @@ public final class BrowserSourceManager {
                 }
                 releasePresentation();
                 releaseBuffers();
+                sMain.removeCallbacks(releaseUnusedWorkers);
+                sMain.postDelayed(releaseUnusedWorkers, 30000);
             }
         };
 
         void updateVisibility() {
+            refreshActiveCount();
             sMain.removeCallbacks(releaseHiddenDisplay);
             if (id > 0 && !visible && !interacting && pausePageWhenHidden) {
                 sMain.postDelayed(releaseHiddenDisplay, 10000);
@@ -267,8 +289,13 @@ public final class BrowserSourceManager {
                 else presentation.hide();
             }
             if (active) {
+                if (id > 0 && !interacting && surfaceZeroCopy && capturedFrames == framesAtAttach) {
+                    sMain.removeCallbacks(checkFirstImage);
+                    sMain.postDelayed(checkFirstImage, 1500);
+                }
                 markFrameChanged();
             } else {
+                sMain.removeCallbacks(checkFirstImage);
                 cancelTick();
                 releaseBuffers();
             }
@@ -305,6 +332,7 @@ public final class BrowserSourceManager {
         }
 
         void releasePresentation() {
+            sMain.removeCallbacks(checkFirstImage);
             if (presentationRoot != null && webView != null && webView.getParent() == presentationRoot) {
                 presentationRoot.removeView(webView);
             }
@@ -313,14 +341,106 @@ public final class BrowserSourceManager {
             presentationRoot = null;
             if (virtualDisplay != null) virtualDisplay.release();
             virtualDisplay = null;
-            if (displayReader != null) displayReader.close();
+            ImageReader old = displayReader;
+            boolean hadHardware = surfaceZeroCopy;
             displayReader = null;
+            displayHz = 0;
+            surfaceZeroCopy = false;
+            if (hardwarePump != null) hardwarePump.close();
+            hardwarePump = null;
+            if (old != null) {
+                try { old.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
+                Handler worker = captureHandlerFor(id);
+                if (worker != null && worker.getLooper() != null && worker.getLooper().getThread().isAlive()) {
+                    worker.post(() -> {
+                        try { old.close(); } catch (Throwable ignored) {}
+                        // Ordered before callbacks from any replacement reader.
+                        // Retain the last composed image for a seamless resume.
+                        if (hadHardware && id > 0 && !destroyed)
+                            NativeBridge.releaseBrowserImports(id);
+                    });
+                } else {
+                    try { old.close(); } catch (Throwable ignored) {}
+                }
+            }
         }
 
         boolean wantsZeroCopy(Activity activity) {
             if (Build.VERSION.SDK_INT < 29 || interacting) return false;
             if (id < 0) return vtuberAlphaPack;
-            return !transparent && !pairedHtml();
+            return !hardwareRejected;
+        }
+
+        // A driver can accept a virtual display without producing a single
+        // image. Check once per attachment, never poll an unchanged page.
+        final Runnable checkFirstImage = new Runnable() {
+            @Override public void run() {
+                if (destroyed || id <= 0 || !captureActive() || interacting || displayReader == null
+                        || capturedFrames != framesAtAttach || !surfaceZeroCopy) return;
+                Activity activity = ObsHost.getActiveActivity();
+                if (activity == null || activity.isFinishing()) return;
+                if (requestedDisplayHz > 0) {
+                    useDefaultRefresh = true;
+                    warnCapture("Sin imágenes, reintentando con la frecuencia del sistema");
+                } else {
+                    hardwareRejected = true;
+                    drawDrivenCopy = true;
+                    warnCapture("Sin imágenes GPU, reintentando con PixelCopy");
+                }
+                releasePresentation();
+                ensurePresentation(activity);
+                layoutOffscreen();
+                markFrameChanged();
+            }
+        };
+
+        int hardwareFps() {
+            return SourceWorkBudget.hardwareFps(fps, sThermalFpsCap, activeVisibleBrowserCount,
+                    id > 0, displayHz, ThermalController.preserveWebMotion());
+        }
+
+        void deliverHardware(ImageReader owner, GpuImageLease lease, long receivedNs) {
+            if (owner != displayReader || destroyed || !captureActive() || interacting || Build.VERSION.SDK_INT < 29) return;
+            final long startedNs = System.nanoTime();
+            try {
+                Image image = lease.image;
+                int w = image.getWidth(), h = image.getHeight();
+                try (HardwareBuffer hb = image.getHardwareBuffer()) {
+                    final boolean dual = id > 0 && dualFrame();
+                    final int dstW = w;
+                    final int dstH = dual ? Math.max(1, h / 2) : h;
+                    final int blitMode = dual ? 3 : (transparent ? 4 : 0);
+                    if (hb != null && lease.submitted(id < 0
+                            ? NativeBridge.pushVtuberHardwareBuffer(-id, hb, width, height, true, lease.allowAsync())
+                            : NativeBridge.pushBrowserHardwareBufferMode(id, hb, dstW, dstH, blitMode, lease.allowAsync()))) {
+                        capturedWidth = dstW;
+                        captureFailures = 0;
+                        capturedHeight = dstH;
+                        long completedNs = System.nanoTime();
+                        hardwareBudget.observe(completedNs - receivedNs, completedNs - startedNs);
+                        ++capturedFrames;
+                        long now = SystemClock.uptimeMillis();
+                        if (capturedFrames == 1 || now - lastCaptureReportMs >= 10000) {
+                            lastCaptureReportMs = now;
+                            Log.i(TAG, "Zero-copy GPU " + (id < 0 ? "vtuber" : "browser") + " frames id=" + id
+                                    + " frames=" + capturedFrames + " cap=" + hardwareFps());
+                        }
+                        return;
+                    }
+                }
+            } catch (IllegalStateException released) {
+                return; // Presentation replaced during delivery.
+            }
+            if (id <= 0) return; // Alpha-packed VTuber frames require their own shader.
+            sMain.post(() -> {
+                if (destroyed || owner != displayReader || interacting) return;
+                Activity activity = ObsHost.getActiveActivity();
+                if (activity == null || activity.isFinishing()) return;
+                hardwareRejected = true;
+                warnCapture("GPU rechazó la imagen, se usará PixelCopy");
+                ensurePresentation(activity);
+                markFrameChanged();
+            });
         }
 
         void ensurePresentation(Activity activity) {
@@ -328,8 +448,11 @@ public final class BrowserSourceManager {
             boolean wantZc = wantsZeroCopy(activity);
             int surfW = (id < 0 && vtuberAlphaPack && wantZc) ? Math.min(2560, width * 2) : width;
             int surfH = dualFrame() ? height * 2 : height;
+            int displayRequest = wantZc && !useDefaultRefresh && Build.VERSION.SDK_INT >= 34
+                    ? SourceWorkBudget.browserDisplayHz(fps, id > 0) : 0;
             if (presentation != null && presentation.isShowing() &&
-                    surfaceWidth == surfW && surfaceHeight == surfH && surfaceZeroCopy == wantZc) return;
+                    surfaceWidth == surfW && surfaceHeight == surfH && surfaceZeroCopy == wantZc
+                    && requestedDisplayHz == displayRequest) return;
             releasePresentation();
             try {
                 // Firefox offscreen path: an actual accelerated window
@@ -339,7 +462,8 @@ public final class BrowserSourceManager {
                 boolean actualZc = false;
                 if (wantZc && Build.VERSION.SDK_INT >= 29) {
                     try {
-                        createdReader = ImageReader.newInstance(surfW, surfH, PixelFormat.RGBA_8888, 3,
+                        // One pending image, one GPU fence and two free slots for acquireLatestImage.
+                        createdReader = ImageReader.newInstance(surfW, surfH, PixelFormat.RGBA_8888, 4,
                             HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
                         actualZc = true;
                     } catch (Throwable ignored) {
@@ -348,67 +472,65 @@ public final class BrowserSourceManager {
                     }
                 }
                 if (createdReader == null) {
+                    if (wantZc && id > 0) hardwareRejected = true;
                     surfW = width;
                     createdReader = ImageReader.newInstance(surfW, surfH, PixelFormat.RGBA_8888, 3);
                 }
                 displayReader = createdReader;
+                framesAtAttach = capturedFrames;
                 surfaceZeroCopy = actualZc;
                 if (actualZc) {
                     releaseBuffers(); // Free unused CPU Bitmap RAM immediately in zero-copy mode
                 }
-                displayReader.setOnImageAvailableListener(reader -> {
-                    // Always drain the display consumer, including while PixelCopy is busy.
-                    // Blocking this queue would stall Android's shared render thread.
-                    try (GpuImageLease lease = GpuImageLease.acquire(reader)) {
-                        Image image = lease.image;
-                        if (image == null) return;
-                        if (surfaceZeroCopy && !destroyed && captureActive() && !interacting && Build.VERSION.SDK_INT >= 29) {
-                            long now = SystemClock.uptimeMillis();
-                            if (now < nextCaptureAtMs) return;
-                            HardwareBuffer hb = image.getHardwareBuffer();
-                            if (hb != null) {
-                                int activeCount = activeVisibleBrowserCount();
-                                int effFps = fps;
-                                if (activeCount >= 3) effFps = Math.min(effFps, 24);
-                                long baseInterval = ThermalBudget.captureIntervalMs(effFps, sThermalFpsCap);
-                                nextCaptureAtMs = now + baseInterval;
-                                boolean accepted = false;
-                                try {
-                                    if (id < 0 && vtuberAlphaPack) {
-                                        accepted = lease.submitted(NativeBridge.pushVtuberHardwareBuffer(-id, hb, width, height, true, lease.allowAsync()));
-                                    } else {
-                                        accepted = lease.submitted(NativeBridge.pushBrowserHardwareBuffer(id, hb, image.getWidth(), image.getHeight(), lease.allowAsync()));
-                                    }
-                                } finally {
-                                    hb.close();
-                                }
-                                if (accepted) {
-                                    capturedWidth = image.getWidth();
-                                    capturedHeight = image.getHeight();
-                                    ++capturedFrames;
-                                    if (capturedFrames == 1 || now - lastCaptureReportMs >= 10000) {
-                                        lastCaptureReportMs = now;
-                                        Log.i(TAG, "Zero-copy GPU " + (id < 0 ? "vtuber" : "browser") + " frames id=" + id
-                                            + " frames=" + capturedFrames + " cap=" + Math.min(effFps, sThermalFpsCap));
-                                    }
-                                    return;
-                                }
-                            }
-                        }
-                        markFrameChanged();
-                    } catch (IllegalStateException ignored) {
-                        // The display can be released while a callback is queued.
+                final ImageReader owner = displayReader;
+                final Handler worker = captureHandlerFor(id);
+                final LatestImagePump pump = actualZc ? new LatestImagePump(worker,
+                        (lease, timestamp) -> deliverHardware(owner, lease, timestamp)) : null;
+                hardwarePump = pump;
+                final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+                owner.setOnImageAvailableListener(reader -> {
+                    if (reader != displayReader || destroyed) return;
+                    if (pump == null || !captureActive() || interacting) {
+                        // No GPU submission. Return the slot without a lease or
+                        // a UI wakeup for each unused display frame.
+                        try (Image available = reader.acquireLatestImage()) {
+                            if (available != null && pump == null && !interacting && captureActive())
+                                markFrameChanged();
+                        } catch (IllegalStateException ignored) { }
+                        return;
                     }
-                }, captureHandlerFor(id));
+                    // Drain even while PixelCopy is busy, so WebView's render thread stays free.
+                    GpuImageLease lease = GpuImageLease.tryAcquire(reader, inFlight, 1);
+                    if (lease == null) return;
+                    pump.offer(lease, System.nanoTime(), 1_000_000_000L / hardwareFps());
+                }, worker);
                 DisplayManager manager = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
                 // Always use 160 dpi (1.0x scale) so source width/height match CSS pixels 1:1 like desktop OBS,
                 // avoiding 3x zoom / clipped text on high-DPI phones (e.g. 460px becoming 153 CSS px).
                 int displayDpi = DisplayMetrics.DENSITY_DEFAULT;
-                virtualDisplay = manager.createVirtualDisplay("OBS Browser " + id, surfW, surfH,
-                    displayDpi, displayReader.getSurface(),
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY |
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
+                int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY |
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
+                String name = "OBS Browser " + id;
+                if (displayRequest > 0 && Build.VERSION.SDK_INT >= 34) {
+                    try {
+                        virtualDisplay = manager.createVirtualDisplay(new VirtualDisplayConfig.Builder(
+                            name, surfW, surfH, displayDpi).setFlags(flags).setSurface(owner.getSurface())
+                            .setRequestedRefreshRate(displayRequest).build());
+                        if (virtualDisplay != null && virtualDisplay.getDisplay().getRefreshRate() + 0.1f < fps) {
+                            virtualDisplay.release();
+                            virtualDisplay = null;
+                        }
+                    } catch (RuntimeException unsupported) {
+                        if (virtualDisplay != null) virtualDisplay.release();
+                        virtualDisplay = null;
+                    }
+                }
+                if (virtualDisplay == null)
+                    virtualDisplay = manager.createVirtualDisplay(name, surfW, surfH,
+                            displayDpi, owner.getSurface(), flags);
                 if (virtualDisplay == null) throw new IllegalStateException("VirtualDisplay no disponible");
+                requestedDisplayHz = displayRequest;
+                displayHz = virtualDisplay.getDisplay().getRefreshRate();
                 presentation = new Presentation(activity, virtualDisplay.getDisplay(),
                     android.R.style.Theme_Translucent_NoTitleBar);
                 presentation.setCancelable(false);
@@ -429,6 +551,7 @@ public final class BrowserSourceManager {
                 window.setLayout(surfW, surfH);
                 surfaceWidth = surfW;
                 surfaceHeight = surfH;
+                if (actualZc && id > 0) sMain.postDelayed(checkFirstImage, 1500);
                 Log.i(TAG, "Hardware browser window ready id=" + id + " " + surfW + "x" + surfH + " zeroCopy=" + actualZc);
                 if (!actualZc) frameGate.changed();
             } catch (RuntimeException failure) {
@@ -442,6 +565,26 @@ public final class BrowserSourceManager {
             if (now - lastCaptureWarningMs >= 5000) {
                 lastCaptureWarningMs = now;
                 Log.w(TAG, "Browser id=" + id + ": " + message);
+            }
+        }
+
+        void retryCapture() {
+            if (destroyed || !captureActive()) return;
+            int failures = captureFailures = Math.min(5, captureFailures + 1);
+            nextCaptureAtMs = SystemClock.uptimeMillis() + MobilePolicy.retryDelayMs(failures);
+            // Reattach the existing page once per incident. Do not reload URLs,
+            // recreate user sessions or interrupt a live interaction.
+            if (failures == 3 && !interacting) {
+                ImageReader owner = displayReader;
+                sMain.post(() -> {
+                    if (destroyed || !captureActive() || interacting || captureFailures < 3
+                            || owner != displayReader || surfaceZeroCopy) return;
+                    Activity activity = ObsHost.getActiveActivity();
+                    if (activity == null || activity.isFinishing()) return;
+                    releasePresentation();
+                    ensurePresentation(activity);
+                    markFrameChanged();
+                });
             }
         }
 
@@ -481,10 +624,8 @@ public final class BrowserSourceManager {
                     : presentation != null ? presentation.getWindow() : null;
                 if (target == null || !webView.isAttachedToWindow() ||
                         webView.getWidth() <= 0 || webView.getHeight() <= 0) {
-                    // Retry shortly if layout hasn't completed yet so static pages don't stall
-                    if (!destroyed && captureActive() && tickQueued.compareAndSet(false, true)) {
-                        sMain.postDelayed(tickRunnable, 60);
-                    }
+                    retryCapture();
+                    scheduleTick();
                     return;
                 }
                 final Bitmap frameBitmap;
@@ -506,12 +647,11 @@ public final class BrowserSourceManager {
                     if (frameBitmap == null || frameBitmap.isRecycled()) return;
                     capturePending = true;
                 }
-                int[] location = new int[2];
-                webView.getLocationInWindow(location);
-                Rect rect = new Rect(location[0], location[1], location[0] + webView.getWidth(),
-                    location[1] + webView.getHeight());
+                webView.getLocationInWindow(windowLocation);
+                copyBounds.set(windowLocation[0], windowLocation[1], windowLocation[0] + webView.getWidth(),
+                    windowLocation[1] + webView.getHeight());
                 final long copiedRevision = frameGate.revision();
-                int activeCount = activeVisibleBrowserCount();
+                int activeCount = activeVisibleBrowserCount;
                 long baseInterval = workBudget.intervalMs(fps, sThermalFpsCap, activeCount,
                     System.nanoTime(), adaptiveCapture && id > 0);
                 captureIntervalMs = (int) baseInterval;
@@ -521,7 +661,7 @@ public final class BrowserSourceManager {
                 // Copy the window surface, before the virtual display compositor flattens
                 // alpha against black. This preserves transparent HTML and captures video/WebGL.
                 final long captureStartedNs = System.nanoTime();
-                PixelCopy.request(target, rect, frameBitmap, result -> {
+                PixelCopy.request(target, copyBounds, frameBitmap, result -> {
                     try {
                         synchronized (frameLock) {
                             if (!destroyed && captureActive() && result == PixelCopy.SUCCESS && !frameBitmap.isRecycled()) {
@@ -531,6 +671,7 @@ public final class BrowserSourceManager {
                                 long completedNs = System.nanoTime();
                                 if (capturedFrames >= 3) workBudget.observe(completedNs - captureStartedNs, completedNs - copyStartedNs);
                                 if (accepted) {
+                                    captureFailures = 0;
                                     frameGate.delivered(copiedRevision);
                                     capturedWidth = frameBitmap.getWidth();
                                     capturedHeight = frameBitmap.getHeight() / (dual ? 2 : 1);
@@ -541,13 +682,14 @@ public final class BrowserSourceManager {
                                         Log.i(TAG, "GPU browser frames id=" + id + " frames=" + capturedFrames
                                             + " revision=" + copiedRevision + " cap=" + Math.min(fps, sThermalFpsCap));
                                     }
-                                }
+                                } else retryCapture();
                             } else if (!destroyed && result != PixelCopy.SUCCESS) {
-                                nextCaptureAtMs = SystemClock.uptimeMillis() + 250;
+                                retryCapture();
                                 warnCapture("PixelCopy=" + result);
                             }
                         }
                     } catch (RuntimeException failure) {
+                        retryCapture();
                         if (!destroyed) warnCapture("Error al entregar el fotograma GPU");
                     } finally {
                         synchronized (frameLock) {
@@ -562,16 +704,16 @@ public final class BrowserSourceManager {
                     capturePending = false;
                     if (destroyed || !captureActive() || surfaceZeroCopy) releaseBuffers();
                 }
-                nextCaptureAtMs = SystemClock.uptimeMillis() + 250;
+                retryCapture();
                 warnCapture("Error de captura: " + t.getClass().getSimpleName());
                 scheduleTick();
             }
         }
 
         void scheduleTick() {
-            if (!destroyed && captureActive() && !capturePending && frameGate.hasFreshFrame()
+            if (!destroyed && (!surfaceZeroCopy || interacting) && captureActive() && !capturePending && frameGate.hasFreshFrame()
                     && tickQueued.compareAndSet(false, true)) {
-                sMain.post(tickRunnable);
+                sMain.postAtTime(tickRunnable, Math.max(SystemClock.uptimeMillis(), nextCaptureAtMs));
             }
         }
     }
@@ -595,7 +737,8 @@ public final class BrowserSourceManager {
         wv.getViewTreeObserver().addOnDrawListener(() -> {
             // The private display supplies frame notifications normally. During
             // interaction FirefoxPage belongs to the main dialog's window instead.
-            if (inst.interacting) inst.markFrameChanged();
+            if (inst.interacting || (inst.drawDrivenCopy && !inst.surfaceZeroCopy && inst.visible))
+                inst.markFrameChanged();
         });
         wv.finished = () -> {
                 inst.injectCustomCss();
@@ -663,9 +806,18 @@ public final class BrowserSourceManager {
             inst.customCss = customCss != null ? customCss : "";
             String targetUrl = (url != null && !url.isEmpty()) ? url : "about:blank";
             boolean urlChanged = isNew || audioChanged || !targetUrl.equals(inst.url);
+            if (urlChanged || alphaChanged) {
+                inst.hardwareRejected = false;
+                inst.captureFailures = 0;
+                inst.nextCaptureAtMs = 0;
+            }
             inst.url = targetUrl;
 
-            if (audioScript == null) {
+            if (inst.webView == null && !visible && pausePageWhenHidden && id > 0) {
+                refreshActiveCount();
+                return;
+            }
+            if (captureAudio && audioScript == null) {
                 try (java.io.InputStream input = activity.getAssets().open("browser-audio.js")) {
                     java.io.ByteArrayOutputStream scriptBytes = new java.io.ByteArrayOutputStream();
                     byte[] chunk = new byte[4096]; int count;
@@ -673,8 +825,6 @@ public final class BrowserSourceManager {
                     audioScript = scriptBytes.toString("UTF-8");
                 } catch (java.io.IOException error) { Log.w(TAG, "Browser audio script unavailable"); }
             }
-            // The explicit "shutdown when hidden" setting also defers initial load.
-            if (inst.webView == null && !visible && pausePageWhenHidden && id > 0) return;
             if (inst.webView == null) {
                 urlChanged = true;
                 inst.webView = createFirefoxPage(activity, inst);
@@ -738,7 +888,9 @@ public final class BrowserSourceManager {
     }
 
     static void setThermalFpsCap(int cap) {
-        sThermalFpsCap = Math.max(1, Math.min(60, cap));
+        int next = Math.max(1, Math.min(60, cap));
+        if (sThermalFpsCap == next) return;
+        sThermalFpsCap = next;
         sMain.post(() -> {
             for (BrowserInstance inst : sInstances.values()) inst.scheduleTick();
         });
@@ -748,15 +900,19 @@ public final class BrowserSourceManager {
         org.json.JSONArray result = new org.json.JSONArray();
         for (BrowserInstance inst : sInstances.values()) {
             if (result.length() >= 12) break;
-            if (inst.destroyed || !inst.captureActive() || inst.surfaceZeroCopy) continue;
+            if (inst.destroyed || !inst.captureActive()) continue;
+            boolean gpu = inst.surfaceZeroCopy && !inst.interacting;
+            SourceWorkBudget budget = gpu ? inst.hardwareBudget : inst.workBudget;
             org.json.JSONObject item = new org.json.JSONObject();
             try {
                 item.put("id", inst.id);
-                item.put("scale", inst.captureScale);
-                item.put("interval_ms", inst.captureIntervalMs);
-                item.put("service_ms", inst.workBudget.serviceMs());
-                item.put("copy_ms", inst.workBudget.workMs());
-                item.put("samples", inst.workBudget.samples());
+                item.put("path", gpu ? "hardware_buffer" : "pixel_copy");
+                item.put("display_hz", inst.displayHz);
+                item.put("scale", gpu ? 1f : inst.captureScale);
+                item.put("interval_ms", gpu ? 1000.0 / inst.hardwareFps() : inst.captureIntervalMs);
+                item.put("service_ms", budget.serviceMs());
+                item.put("copy_ms", budget.workMs());
+                item.put("samples", budget.samples());
                 item.put("frames", inst.capturedFrames);
                 item.put("capture_width", inst.capturedWidth);
                 item.put("capture_height", inst.capturedHeight);
@@ -888,42 +1044,63 @@ public final class BrowserSourceManager {
         });
     }
 
+    private static void destroyOnMain(long id) {
+        BrowserInstance inst = sInstances.remove(id);
+        if (inst == null) return;
+        refreshActiveCount();
+        synchronized (inst.frameLock) {
+            inst.destroyed = true;
+        }
+        inst.cancelTick();
+        sMain.removeCallbacks(inst.releaseHiddenDisplay);
+        sMain.removeCallbacks(releaseUnusedWorkers);
+        sMain.postDelayed(releaseUnusedWorkers, 30000);
+        if (inst.interactDialog != null && inst.interactDialog.isShowing()) {
+            inst.interactDialog.dismiss();
+            inst.interactDialog = null;
+        }
+        inst.releasePresentation();
+        if (inst.webView != null) {
+            ViewGroup parent = (ViewGroup) inst.webView.getParent();
+            if (parent != null) parent.removeView(inst.webView);
+            inst.webView.stopLoading();
+            inst.webView.loadUrl("about:blank");
+            inst.webView.destroy();
+            inst.webView = null;
+        }
+        synchronized (inst.frameLock) {
+            if (!inst.capturePending) inst.releaseBuffers();
+        }
+    }
+
     public static void destroy(long id) {
-        sMain.post(() -> {
-            BrowserInstance inst = sInstances.remove(id);
-            if (inst == null) return;
-            synchronized (inst.frameLock) {
-                inst.destroyed = true;
-            }
-            inst.cancelTick();
-            sMain.removeCallbacks(inst.releaseHiddenDisplay);
-            sMain.removeCallbacks(releaseUnusedWorkers);
-            sMain.postDelayed(releaseUnusedWorkers, 30000);
-            if (inst.interactDialog != null && inst.interactDialog.isShowing()) {
-                inst.interactDialog.dismiss();
-                inst.interactDialog = null;
-            }
-            inst.releasePresentation();
-            if (inst.webView != null) {
-                ViewGroup parent = (ViewGroup) inst.webView.getParent();
-                if (parent != null) parent.removeView(inst.webView);
-                inst.webView.stopLoading();
-                inst.webView.loadUrl("about:blank");
-                inst.webView.destroy();
-                inst.webView = null;
-            }
-            synchronized (inst.frameLock) {
-                if (!inst.capturePending) inst.releaseBuffers();
-            }
-        });
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            destroyOnMain(id);
+        } else {
+            sMain.post(() -> destroyOnMain(id));
+        }
     }
 
     public static void destroyAll() {
-        sMain.post(() -> {
+        Runnable task = () -> {
             for (Long id : new HashMap<>(sInstances).keySet()) {
-                destroy(id);
+                destroyOnMain(id);
             }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+            return;
+        }
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        sMain.post(() -> {
+            try { task.run(); }
+            finally { latch.countDown(); }
         });
+        try {
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // The page receives only a bounded PCM sink for its own source: no files,

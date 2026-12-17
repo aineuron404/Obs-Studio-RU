@@ -17,23 +17,26 @@ La lista siguiente corresponde a las capacidades integradas del modo Qt y de los
 QtObsActivity (Qt 6.9.3 Frontend + Paneles táctiles)
         │
         ├── libobs original + backend EGL / GLES 3.2
-        │     ├── Fuentes nativas GPU: Camera2 / MediaProjection / WebRTC opaco (AHardwareBuffer → EGLImage),
-        │     │     Browser transparente & Gráficos (AndroidRgbaFrame premultiplicado),
-        │     │     VTuber (PNG / Live2D / VRM WebGL2), SRT, NDI, OMT
+        │     ├── Fuentes nativas GPU: Camera2 / MediaProjection / Browser & HTML GeckoView (AHardwareBuffer → EGLImage,
+        │     │     incluyendo alfa GPU VerticalDualBgAlpha y ChromaKeyAlpha con respaldo AndroidRgbaFrame),
+        │     │     Gráficos CPU (AndroidRgbaFrame premultiplicado),
+        │     │     VTuber (PNG / Live2D / VRM WebGL2 SideBySideAlphaPack), SRT, RIST, NDI, OMT
         │     ├── Filtros GPU: Ruedas de color (LGG), Máscara de forma, Perspectiva 3D,
         │     │     Quitar Fondo / Bokeh IA (PBO doble buffer asíncrono + MediaPipe)
-        │     ├── Codificadores: MediaCodec H.264 / HEVC (EGL Surface zero-copy + gobernador térmico bitrate) y AAC compartido
+        │     ├── Codificadores: MediaCodec H.264 / HEVC / AV1 (EGL Surface zero-copy + gobernador térmico opt-in
+        │     │     `android_thermal_bitrate`), `android_cpu_h264`, `obs_x264` y AAC compartido
         │     └── Salidas: RTMP/RTMPS, MP4, Vertical 9:16 + Backtrack, ISO Multi-fuente / Mosaico 2×2,
-        │           Instant Replay (ring buffer asíncrono), SRT, NDI, HDMI/Miracast
+        │           Instant Replay (ring buffer acotado en bytes), SRT, RIST, NDI, HDMI/Miracast
         │
         └── Capa Java / JNI (obs-android-jni)
-              ├── CaptureService (FGS + WakeLock + Audio hotplug)
-              ├── ThermalController (presupuesto térmico unificado Java + C++ tier 0..3)
-              ├── BrowserSourceManager (VirtualDisplay + Presentation: HardwareBuffer zero-copy / PixelCopy alfa)
+              ├── CaptureService (FGS + WakeLock renovable con timeout + Audio hotplug)
+              ├── ThermalController (tier térmico hardware separado de Eco Mode + StudioIdle transversal)
+              ├── BrowserSourceManager (GeckoView + VirtualDisplay + Presentation: HardwareBuffer zero-copy / PixelCopy fallback)
               ├── LiveGraphicsManager (Marcador, Lower Third, Cronómetro, Biblia, Clima, Títulos)
-              ├── PtzControlManager (VISCA UDP/TCP, ONVIF SOAP + WS-Discovery, Pelco-D, Gamepad PS)
-              ├── WebRemoteServer (HTTP loopback/LAN con token efímero por sesión + validación Host)
-              └── ExternalDisplayManager / PluginInstaller (ELF ARM64 + límites anti Zip-Slip/Zip-Bomb)
+              ├── PtzControlManager (VISCA UDP/TCP, ONVIF SOAP LAN sin redirecciones + WS-Discovery acotado, Pelco-D, Gamepad PS)
+              ├── WebRemoteServer (HTTP/WS loopback/LAN con token efímero, validación Host+Origin y cierre activo de sockets)
+              ├── SecretStore (cifrado AES-256-GCM en AndroidKeyStore para credenciales PC Remote / PTZ)
+              └── ExternalDisplayManager / PluginInstaller (ELF ARM64 + límites Zip-Slip/Zip-Bomb + purga `.revisions/`)
 ```
 
 El servidor local `WebRemoteServer` permanece ligado a `127.0.0.1` hasta habilitar el control remoto en LAN mediante QR; Web Remote y los assets locales VTuber usan tokens separados y validación de cabecera `Host`. `obs_android_prepare_shutdown` / `android_session_close` drenan entregas JNI; ISO/replay usa además una barrera de operaciones que incluye recursos retirados de globals por workers. `NativeBridge.reopenSession` reabre la admisión de callbacks; no es el mecanismo de alternancia de interfaces.
@@ -44,7 +47,7 @@ Para cambiar de modo, se verifican salidas y trabajos pendientes; Qt guarda y bl
 
 ## Referencia histórica del port (Diagnóstico de Fase 1 — archivado)
 
-> **Nota histórica:** La sección siguiente documenta el análisis estático original realizado en Fase 1 sobre `upstream/obs-studio/` (antes de compilar `libobs`, MediaCodec y el frontend Qt 6.9.3 descritos arriba). Se conserva únicamente como evidencia técnica de los bloqueos que fueron resueltos mediante los parches `patches/obs-studio/0001..0012`. `audit-phase1.ps1` vuelve a localizar los puntos críticos y guarda sus líneas reales en `out/phase1/source-evidence.json`.
+> **Nota histórica:** La sección siguiente documenta el análisis estático original realizado en Fase 1 sobre `upstream/obs-studio/` (antes de compilar `libobs`, MediaCodec y el frontend Qt 6.9.3 descritos arriba). Se conserva únicamente como evidencia técnica de los bloqueos que fueron resueltos mediante la serie de parches en `patches/obs-studio/` (rastreada en `android/source-manifest.json`). `audit-phase1.ps1` vuelve a localizar los puntos críticos y guarda sus líneas reales en `out/phase1/source-evidence.json`.
 
 ## Componentes reutilizables
 
@@ -85,4 +88,14 @@ La lógica del modo estudio también vive en el frontend: conservar libobs no po
 | Linux/BSD | `obs-nix-x11.c`, GL X11/Wayland, XCB, PulseAudio, ALSA, PipeWire, JACK, V4L2, OSS y sndio de escritorio. |
 | Compartido | Escenas, fuentes, señales, datos, mezcla, encoder/output/service, filtros compatibles, RTMP y utilidades portables. |
 
-La categoría 3 de plugins significa que **el módulo actual** no ofrece una implementación Android utilizable, no que su función deba desaparecer. Sus funciones esenciales se proporcionan mediante los módulos Android nativos descritos en la arquitectura implementada al inicio de este documento (`Camera2`, `MediaProjection`, `AudioRecord`, `MediaCodec`, `BrowserSourceManager`, `LiveGraphicsManager`, `SRT`, `NDI`, `PTZ`, `ISO/Replay`). Vulkan queda como backend opcional futuro tras GLES 3.2 funcional.
+La categoría 3 de plugins significa que **el módulo actual** no ofrece una implementación Android utilizable, no que su función deba desaparecer. Sus funciones esenciales se proporcionan mediante los módulos Android nativos descritos en la arquitectura implementada al inicio de este documento (`Camera2`, `MediaProjection`, `AudioRecord`, `MediaCodec`, `BrowserSourceManager`, `LiveGraphicsManager`, `SRT`, `RIST`, `NDI`, `PTZ`, `ISO/Replay`). Vulkan queda como backend opcional futuro tras GLES 3.2 funcional.
+
+---
+
+## Glosario técnico del proyecto
+
+- **`AndroidRgbaFrame`** (`android/app/src/main/cpp/android-rgba-frame.cpp`): pipeline triple-buffer respaldado por `AHardwareBuffer` + `EGLImageKHR` para entregas RGBA desde productores CPU (`LiveGraphicsManager`, `PNGTuber` y fallback `PixelCopy`).
+- **Guardado *merged*** (`obs-flutter-engine.cpp`): estrategia de persistencia de colecciones en Flutter que combina escenas/audio editados sobre el JSON existente en disco sin borrar filtros de plugins Qt no cargados en el proceso Flutter.
+- **Proceso `:switch`** (`ModeSwitchActivity.java`): proceso auxiliar aislado que termina el proceso principal anterior y espera su salida completa antes de iniciar el frontend alternativo (`FlutterStudioActivity` ↔ `QtObsActivity`).
+- **`FGS`** (*Foreground Service*, `CaptureService.java`): servicio en primer plano de Android con tipos `camera|microphone|mediaProjection|specialUse`.
+- **`EGM`** (*Extended Goldfish Method*): metodología de auditoría y verificación de regresiones utilizada en este repositorio (`scripts/test-egm-device.ps1`).

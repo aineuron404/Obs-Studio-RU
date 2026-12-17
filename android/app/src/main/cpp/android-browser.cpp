@@ -25,35 +25,20 @@
 
 namespace {
 struct BrowserHwState : AndroidAhbSink {
-    std::mutex mutex;
-    AHardwareBuffer *pending_ahb{};
-    int pending_w{0}, pending_h{0};
     std::atomic<bool> active{false};
     std::atomic<uint32_t> reported_w{0};
     std::atomic<uint32_t> reported_h{0};
 
-    void clear_pending() {
-        AHardwareBuffer *old = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            old = pending_ahb;
-            pending_ahb = nullptr;
-            pending_w = pending_h = 0;
-        }
-        if (old) AHardwareBuffer_release(old);
-        active.store(false, std::memory_order_release);
-    }
 };
 
-bool blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, int64_t inst_id, bool preserve_alpha)
+bool blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, int64_t inst_id, AndroidOesBlitMode mode)
 {
     if (!ahb || w <= 0 || h <= 0) return false;
-    const auto mode = preserve_alpha ? AndroidOesBlitMode::PreserveAlphaLinear : AndroidOesBlitMode::OpaqueLinear;
     const bool copied = hw.blit(ahb, uint32_t(w), uint32_t(h), mode);
     if (copied && !hw.logged_active) {
         hw.logged_active = true;
-        blog(LOG_INFO, "[android-browser] Zero-copy HardwareBuffer frame active id=%lld (%dx%d alpha=%d)",
-             static_cast<long long>(inst_id), w, h, preserve_alpha ? 1 : 0);
+        blog(LOG_INFO, "[android-browser] Zero-copy HardwareBuffer frame active id=%lld (%dx%d mode=%d)",
+             static_cast<long long>(inst_id), w, h, int(mode));
     }
     return copied;
 }
@@ -446,7 +431,7 @@ void browser_destroy(void *data)
         call_chat_id_only(g_mid_chat_destroy, id);
     else
         call_java_id_only(g_mid_destroy, id);
-    (*holder)->hw.clear_pending();
+    (*holder)->hw.active.store(false, std::memory_order_release);
     if (obs_initialized()) {
         obs_enter_graphics();
         (*holder)->hw.destroy_gl_resources();
@@ -1011,21 +996,8 @@ void android_browser_register()
         if (!holder || !*holder) return;
         auto *inst = holder->get();
         if (inst->hw.active.load(std::memory_order_acquire)) {
-            AHardwareBuffer *ahb = nullptr;
-            int w = 0, h = 0;
-            {
-                std::lock_guard<std::mutex> lock(inst->hw.mutex);
-                if (inst->hw.pending_ahb) {
-                    ahb = inst->hw.pending_ahb;
-                    w = inst->hw.pending_w;
-                    h = inst->hw.pending_h;
-                    inst->hw.pending_ahb = nullptr;
-                }
-            }
-            if (ahb) {
-                blit_browser_ahb(inst->hw, ahb, w, h, inst->id, inst->transparent);
-                AHardwareBuffer_release(ahb);
-            }
+            // The upload already ran under OBS's graphics lock in
+            // push_browser_hw_impl. Only sample the retained output here.
             if (inst->hw.obs_tex && inst->hw.tex_w > 0 && inst->hw.tex_h > 0) {
                 gs_effect_t *eff = effect ? effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
                 const bool linear_srgb = gs_get_linear_srgb();
@@ -1091,7 +1063,7 @@ void android_browser_shutdown()
         g_instances.clear();
     }
     for (auto &inst : remaining) {
-        inst->hw.clear_pending();
+        inst->hw.active.store(false, std::memory_order_release);
     }
     if (obs_initialized()) {
         obs_enter_graphics();
@@ -1205,9 +1177,26 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserBitmap(JNIEnv *env, jclass, jlo
     return inst->frame.submitBitmap(env, bitmap, paired, transparent);
 }
 
-extern "C" JNIEXPORT jint JNICALL
-Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
-    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height, jboolean allowAsync)
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_releaseBrowserImports(JNIEnv *, jclass, jlong id)
+{
+    AndroidCallbackScope callback;
+    if (!callback || !obs_initialized()) return;
+    std::shared_ptr<BrowserSourceInstance> inst;
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        auto it = g_instances.find(int64_t(id));
+        if (it != g_instances.end()) inst = it->second;
+    }
+    if (!inst) return;
+    obs_enter_graphics();
+    if (!inst->destroyed.load(std::memory_order_acquire))
+        inst->hw.release_imports();
+    obs_leave_graphics();
+}
+
+static jint push_browser_hw_impl(JNIEnv *env, jlong id, jobject hwBuf, jint width, jint height,
+                                 AndroidOesBlitMode mode, jboolean allowAsync)
 {
     AndroidCallbackScope callback;
     if (!callback || !hwBuf || width <= 0 || height <= 0 || width > 4096 || height > 4096) return -2;
@@ -1225,7 +1214,7 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
         obs_leave_graphics();
         return -2;
     }
-    if (!blit_browser_ahb(inst->hw, ahb, int(width), int(height), inst->id, inst->transparent)) {
+    if (!blit_browser_ahb(inst->hw, ahb, int(width), int(height), inst->id, mode)) {
         inst->hw.active.store(false, std::memory_order_release);
         // Do not release the Java-owned buffer while a failed blit may still be queued.
         android_gpu_release_fence(false);
@@ -1238,6 +1227,24 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
     inst->hw.reported_h.store(uint32_t(height), std::memory_order_relaxed);
     inst->hw.active.store(true, std::memory_order_release);
     return release_fd;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
+    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height, jboolean allowAsync)
+{
+    return push_browser_hw_impl(env, id, hwBuf, width, height, AndroidOesBlitMode::OpaqueLinear, allowAsync);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBufferMode(
+    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height, jint blitMode, jboolean allowAsync)
+{
+    AndroidOesBlitMode mode = AndroidOesBlitMode::OpaqueLinear;
+    if (blitMode == 1) mode = AndroidOesBlitMode::PreserveAlphaLinear;
+    else if (blitMode == 3) mode = AndroidOesBlitMode::VerticalDualBgAlpha;
+    else if (blitMode == 4) mode = AndroidOesBlitMode::ChromaKeyAlpha;
+    return push_browser_hw_impl(env, id, hwBuf, width, height, mode, allowAsync);
 }
 
 extern "C" JNIEXPORT void JNICALL

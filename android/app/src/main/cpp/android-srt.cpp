@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-srt.h"
+#include "mobile-reconnect.h"
 #include <obs-module.h>
 #include <util/platform.h>
 #include <android/log.h>
@@ -674,6 +675,7 @@ struct SrtOutputInstance {
     std::mutex q_mutex;
     std::condition_variable q_cv;
     std::deque<EncodedPkt> queue;
+    bool recovering{};
     bool waiting_for_keyframe{true};
 
     std::vector<uint8_t> v_extradata;
@@ -734,6 +736,7 @@ void UpdateOutStatus(SrtOutputInstance *o, const std::string &st, const std::str
 
 void SrtOutputSenderLoop(SrtOutputInstance *o)
 {
+    MobileReconnect retry;
     while (o->running.load()) {
         UpdateOutStatus(o, o->ep.mode == "listener" ? "Esperando conexion..." : "Conectando...",
                         o->ep.mode == "listener"
@@ -745,8 +748,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
         if (sock == SRT_INVALID_SOCK) {
             if (!o->running.load()) break;
             UpdateOutStatus(o, "Reconectando...", err);
-            for (int i = 0; i < 15 && o->running.load(); ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            retry.wait(o);
             continue;
         }
         o->sock.store(sock);
@@ -755,6 +757,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
         std::vector<uint8_t> videoConfig, audioConfig;
         {
             std::unique_lock<std::mutex> lock(o->q_mutex);
+            o->recovering = false;
             o->q_cv.wait(lock, [&] {
                 return !o->running.load() ||
                     (!o->queue.empty() && !o->v_extradata.empty() && !o->a_extradata.empty());
@@ -856,6 +859,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
                     UpdateOutStatus(o, "Reconectando...", "Conexion SRT interrumpida");
                     break;
                 }
+                if (epkt.is_video) retry.sentVideo();
             }
 
             auto now = std::chrono::steady_clock::now();
@@ -885,8 +889,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
         if (o->sock.exchange(SRT_INVALID_SOCK) == sock) srt_close(sock);
 
         if (!o->running.load()) break;
-        for (int i = 0; i < 12 && o->running.load(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        retry.wait(o);
     }
     UpdateOutStatus(o, "Detenido", "");
 }
@@ -920,10 +923,15 @@ void *srt_out_create(obs_data_t *s, obs_output_t *output)
 
 void srt_out_stop_internal(SrtOutputInstance *o)
 {
-    o->running.store(false);
+    {
+        std::lock_guard<std::mutex> lock(o->q_mutex);
+        o->running.store(false);
+        o->recovering = false;
+    }
     SRTSOCKET s = o->sock.exchange(SRT_INVALID_SOCK);
     if (s != SRT_INVALID_SOCK) srt_close(s);
     o->q_cv.notify_all();
+    MobileReconnect::stopping();
     if (o->sender_thread.joinable()) o->sender_thread.join();
     std::lock_guard<std::mutex> lock(o->q_mutex);
     o->queue.clear();
@@ -971,7 +979,10 @@ bool srt_out_start(void *data)
     o->start_ms = os_gettime_ns() / 1000000ULL;
     o->running.store(true);
     o->sender_thread = std::thread(SrtOutputSenderLoop, o);
-    obs_output_begin_data_capture(o->output, 0);
+    if (!obs_output_begin_data_capture(o->output, 0)) {
+        srt_out_stop_internal(o);
+        return false;
+    }
     return true;
 }
 
@@ -1003,6 +1014,7 @@ void srt_out_encoded_packet(void *data, struct encoder_packet *packet)
         if (obs_encoder_get_extra_data(packet->encoder, &extra, &size) && extra && size)
             config.assign(extra, extra + size);
     }
+    if (o->recovering || !o->running.load()) return;
     if (o->queue.size() >= 180) {
         o->queue.clear();
         o->waiting_for_keyframe = true;

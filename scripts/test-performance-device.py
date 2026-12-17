@@ -9,6 +9,7 @@ import statistics
 import subprocess
 import time
 import urllib.request
+from mobile_telemetry import MobileTelemetry
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +19,11 @@ def main():
     parser.add_argument('--serial', required=True)
     parser.add_argument('--package', default='org.obsandroid.port')
     parser.add_argument('--mode', choices=['smoke', 'resize', 'adaptive', 'codecs', 'vtuber', 'vertical', 'real', 'camera', 'screen_camera', 'browser'], default='smoke')
-    parser.add_argument('--seconds', type=int, default=20)
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument('--seconds', type=int, default=20)
+    duration.add_argument('--minutes', type=int, choices=(15, 30, 60),
+                          help='Isolated endurance run with CPU/GPU/PSS, thermal sampling and host decode')
+    parser.add_argument('--telemetry', action='store_true', help='Write incremental device counters every 3 seconds')
     parser.add_argument('--sdk-root', default=os.environ.get('ANDROID_SDK_ROOT', str(Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')))
     parser.add_argument('--interrupt-at', type=int, default=0, help='Close only the local test RTMP connections at this second')
     parser.add_argument('--usb-reconnect-at', type=int, default=0,
@@ -26,6 +31,10 @@ def main():
     parser.add_argument('--keep-studio', action='store_true', help='Use the open OBS session and keep its screen permission')
     parser.add_argument('--host-decode', action='store_true', help='Decode received files on the PC without pushing them back to the device')
     args = parser.parse_args()
+    if args.minutes:
+        args.seconds = args.minutes * 60
+        args.package = 'org.obsandroid.port.egmtest'
+        args.telemetry = args.host_decode = True
     if args.package not in ('org.obsandroid.port', 'org.obsandroid.port.egmtest'):
         parser.error('--package must be an OBS production or isolated regression package')
     if not 12 <= args.seconds <= 3600:
@@ -40,6 +49,8 @@ def main():
     run.mkdir(parents=True)
     adb = Path(args.sdk_root) / 'platform-tools/adb.exe'
     base = [str(adb), '-s', args.serial]
+    telemetry = MobileTelemetry(run, args.package) if args.telemetry else None
+    media_validated = False
 
     def command(*words, check=True):
         result = subprocess.run(base + list(words), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -53,6 +64,13 @@ def main():
             return json.loads(result.stdout) if result.returncode == 0 else None
         except (ValueError, UnicodeError):
             return None
+
+    def report_stamp(name):
+        # finishTrace atomically replaces the file. Avoid copying the previous
+        # hour's entire report over USB every three seconds during the next run.
+        result = command('shell', 'run-as', args.package, 'stat', '-c', '%i-%s-%Y',
+                         'files/' + name, check=False)
+        return result.stdout.strip() if result.returncode == 0 else None
 
     def restore_transport_if_needed(second):
         listed = command('reverse', '--list', check=False)
@@ -78,6 +96,14 @@ def main():
             raise RuntimeError('Could not retrieve the recorded test file')
         return recording
 
+    if args.minutes:
+        if not command('shell', 'pm', 'path', args.package, check=False).stdout.startswith(b'package:'):
+            parser.error('Install the isolated -RegressionApp build on this device first')
+        if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+            parser.error('Endurance validation needs FFmpeg and FFprobe')
+        existing = command('reverse', '--list').stdout.decode().splitlines()
+        if any(len(line.split()) >= 2 and line.split()[1] in ('tcp:1935','tcp:18081') for line in existing):
+            parser.error('Existing ADB tunnels on the test ports must remain undisturbed')
     node = shutil.which('node')
     if not node:
         raise RuntimeError('Node.js is required for the loopback RTMP receiver')
@@ -88,8 +114,8 @@ def main():
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     result_name = 'performance-' + args.mode + '.json'
     progress_name = 'performance-' + args.mode + '-progress.json'
-    old = read_report(result_name) or {}
-    old_id = old.get('run_id')
+    previous_stamp = report_stamp(result_name)
+    previous_ids = {(read_report(name) or {}).get('run_id') for name in (result_name, progress_name)}
     interrupted = False
     usb_reset = None
     started = time.monotonic()
@@ -115,11 +141,13 @@ def main():
         while time.monotonic() < deadline:
             time.sleep(3)
             progress = read_report(progress_name)
-            if progress and progress.get('run_id') != old_id:
+            if progress and progress.get('run_id') not in previous_ids:
                 (run / 'progress.json').write_text(json.dumps(progress, indent=2), encoding='utf-8')
                 second = progress.get('count', 0)
                 if second > 0:
                     restore_transport_if_needed(second)
+                    if telemetry:
+                        telemetry.sample(command, progress)
                 if args.usb_reconnect_at and second >= args.usb_reconnect_at and usb_reset is None:
                     detail = subprocess.check_output([str(adb), 'devices', '-l'], text=True)
                     selected = next((line for line in detail.splitlines() if line.split()[:2] == [args.serial, 'device']), '')
@@ -138,8 +166,9 @@ def main():
                     interrupted = True
                     (run / 'interruption.json').write_text(json.dumps({'after_second': second}), encoding='utf-8')
                     print('LOCAL_RTMP_INTERRUPTION ' + str(second), flush=True)
-            candidate = read_report(result_name)
-            if candidate and candidate.get('run_id') != old_id and ('completed' in candidate or 'error' in candidate):
+            stamp = report_stamp(result_name) if previous_stamp else None
+            candidate = None if stamp and stamp == previous_stamp else read_report(result_name)
+            if candidate and candidate.get('run_id') not in previous_ids and ('completed' in candidate or 'error' in candidate):
                 report = candidate
                 break
             if receiver.poll() is not None:
@@ -186,14 +215,41 @@ def main():
         if args.mode == 'adaptive':
             work = lambda index: samples[index]['health']['browser_work'][0]
             width, height = report['begin']['base_width'], report['begin']['base_height']
-            assert work(6)['capture_width'] == width // 2 and work(6)['capture_height'] == height // 2, 'Capture did not shrink'
-            assert work(12)['capture_width'] == width, 'Static page did not refresh after enlarging'
-            assert work(20)['capture_width'] == width // 2, 'Capture did not shrink again'
+            if work(6).get('path') == 'hardware_buffer':
+                # AHB retains the full source texture. Verify the scene scale
+                # through the output pixels instead of PixelCopy dimensions.
+                for i in (6, 12, 20):
+                    entry = work(i)
+                    assert entry['path'] == 'hardware_buffer' and entry['scale'] == 1
+                    assert (entry['capture_width'], entry['capture_height']) == (width, height)
+                    assert entry['frames'] > 0, 'No GPU image delivered'
+                def rgb(pixel):
+                    return ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255)
+                def blue_background(pixel):
+                    red, green, blue = rgb(pixel)
+                    return red < 15 and green < 15 and blue > 230
+                for i in (6, 20):
+                    assert len(samples[i]['pixels']) == 3 and all(
+                        blue_background(p) for p in samples[i]['pixels']), 'Scene item did not shrink'
+                red, purple, blue = samples[12]['pixels']
+                r, g, b = rgb(red)
+                assert r > 230 and g < 15 and b < 15, 'Enlarged browser is not visible'
+                r, g, b = rgb(purple)
+                assert 160 < r < 205 and g < 15 and 160 < b < 205, 'Browser alpha was lost'
+                assert blue_background(blue), 'Transparent background was lost'
+            else:
+                assert work(6)['capture_width'] == width // 2 and work(6)['capture_height'] == height // 2, 'Capture did not shrink'
+                assert work(12)['capture_width'] == width, 'Static page did not refresh after enlarging'
+                assert work(20)['capture_width'] == width // 2, 'Capture did not shrink again'
             assert not samples[24]['health']['browser_work'], 'Hidden browser continued capturing'
             if args.seconds >= 42:
                 assert not samples[34]['health']['browser_work'], 'Paused source captured while hidden'
                 assert samples[40]['health']['browser_work'], 'Browser did not resume after the long pause'
                 assert work(40)['frames'] > work(20)['frames'], 'Browser did not deliver fresh frames'
+                if work(6).get('path') == 'hardware_buffer':
+                    assert work(40)['path'] == 'hardware_buffer', 'GPU capture did not resume'
+                    assert samples[40]['health']['gpu_transfers']['wait_timeouts'] == 0
+                    assert samples[40]['health']['gpu_transfers']['export_failures'] == 0
             else:
                 assert samples[28]['health']['browser_work'], 'Browser did not resume'
             warmup = report['prepared_health']['production_work']['warmup']
@@ -231,6 +287,7 @@ def main():
         recording = retrieve_recording()
         if args.host_decode:
             subprocess.run([os.sys.executable, str(ROOT / 'scripts/validate-performance-media.py'), str(run)], check=True)
+            media_validated = True
             return
         # Decode both the recorded file and the actual RTMP packets at the receiver.
         decoder = ROOT / 'out/libobs-arm64/android-native-tests/obs-android-media-probe'
@@ -279,6 +336,7 @@ def main():
             'native_heap_start_mb': samples[0]['health']['native_heap_mb'], 'native_heap_end_mb': samples[-1]['health']['native_heap_mb'],
             'decoded_files': len(decoded), 'wall_seconds': round(time.monotonic() - started, 1)}
         (run / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        media_validated = True
         print('LOCAL_PERFORMANCE_PASS ' + json.dumps(summary), flush=True)
     finally:
         receiver.terminate()
@@ -290,6 +348,8 @@ def main():
         receiver_error.close()
         command('reverse', '--remove', 'tcp:1935', check=False)
         command('reverse', '--remove', 'tcp:18081', check=False)
+        if telemetry:
+            telemetry.finish(args.seconds, media_validated)
 
 
 if __name__ == '__main__':

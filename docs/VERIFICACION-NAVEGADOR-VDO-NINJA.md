@@ -22,10 +22,12 @@ Referencia de la copia de ventanas: [PixelCopy de Android](https://developer.and
 
 ## Compilación e instalación
 
+> **Nota histórica:** Este informe registra la prueba inicial sobre el backend WebView/PixelCopy antes de la migración a GeckoView y del enrutamiento vía `LauncherActivity` (`QtObsActivity` ahora tiene `android:exported="false"` y se abre desde la app).
+
 ```powershell
 & .\scripts\build-apk.ps1
-adb -s RFCY71VX7YV install -r android/app/build/outputs/apk/debug/app-debug.apk
-adb -s RFCY71VX7YV shell am start -W -n org.obsandroid.port/.QtObsActivity
+adb -s '<serial ADB>' install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s '<serial ADB>' shell am start -W -n org.obsandroid.port/.LauncherActivity
 ```
 
 - Compilación: `BUILD SUCCESSFUL`; JNI y Java compilados.

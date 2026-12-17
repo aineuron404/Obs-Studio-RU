@@ -28,6 +28,8 @@ struct OesRuntime {
     GLuint prog_opaque{0};
     GLuint prog_alpha{0};
     GLuint prog_alpha_pack{0};
+    GLuint prog_dual_bg{0};
+    GLuint prog_chroma_key{0};
     GLuint vao{0};
 };
 
@@ -77,6 +79,41 @@ void main() {
     vec3 rgb = texture(u_tex, rgb_uv).rgb;
     float a = texture(u_tex, a_uv).r;
     fragColor = vec4(rgb, a);
+}
+)";
+
+constexpr const char *kOesVerticalDualBgFS = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+in vec2 v_uv;
+uniform samplerExternalOES u_tex;
+out vec4 fragColor;
+void main() {
+    vec2 b_uv = vec2(v_uv.x, v_uv.y * 0.5);
+    vec2 w_uv = vec2(v_uv.x, 0.5 + v_uv.y * 0.5);
+    vec3 b = texture(u_tex, b_uv).rgb;
+    vec3 w = texture(u_tex, w_uv).rgb;
+    float inv_a = clamp(dot(max(w - b, vec3(0.0)), vec3(1.0 / 3.0)), 0.0, 1.0);
+    float a = 1.0 - inv_a;
+    vec3 rgb = (a > 0.004) ? clamp(b / a, 0.0, 1.0) : vec3(0.0);
+    fragColor = vec4(rgb, a);
+}
+)";
+
+constexpr const char *kOesChromaKeyFS = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+in vec2 v_uv;
+uniform samplerExternalOES u_tex;
+out vec4 fragColor;
+void main() {
+    vec4 c = texture(u_tex, v_uv);
+    vec3 d = abs(c.rgb - vec3(1.0 / 255.0, 2.0 / 255.0, 253.0 / 255.0));
+    if (max(d.r, max(d.g, d.b)) < 0.01) {
+        fragColor = vec4(0.0);
+    } else {
+        fragColor = vec4(c.rgb, 1.0);
+    }
 }
 )";
 
@@ -131,6 +168,10 @@ GLuint program_for_mode(AndroidOesBlitMode mode) {
         return g_rt.prog_alpha;
     case AndroidOesBlitMode::SideBySideAlphaPack:
         return g_rt.prog_alpha_pack;
+    case AndroidOesBlitMode::VerticalDualBgAlpha:
+        return g_rt.prog_dual_bg;
+    case AndroidOesBlitMode::ChromaKeyAlpha:
+        return g_rt.prog_chroma_key;
     case AndroidOesBlitMode::OpaqueLinear:
     default:
         return g_rt.prog_opaque;
@@ -162,8 +203,11 @@ bool android_oes_ensure_ready() {
     g_rt.prog_opaque = link_program(vs, kOesOpaqueFS);
     g_rt.prog_alpha = link_program(vs, kOesAlphaFS);
     g_rt.prog_alpha_pack = link_program(vs, kOesAlphaPackFS);
+    g_rt.prog_dual_bg = link_program(vs, kOesVerticalDualBgFS);
+    g_rt.prog_chroma_key = link_program(vs, kOesChromaKeyFS);
     glDeleteShader(vs);
-    if (!g_rt.prog_opaque || !g_rt.prog_alpha || !g_rt.prog_alpha_pack) {
+    if (!g_rt.prog_opaque || !g_rt.prog_alpha || !g_rt.prog_alpha_pack ||
+        !g_rt.prog_dual_bg || !g_rt.prog_chroma_key) {
         android_oes_shutdown();
         g_rt.initialized = true;
         return false;
@@ -178,6 +222,8 @@ void android_oes_shutdown() {
     if (g_rt.prog_opaque) { glDeleteProgram(g_rt.prog_opaque); g_rt.prog_opaque = 0; }
     if (g_rt.prog_alpha) { glDeleteProgram(g_rt.prog_alpha); g_rt.prog_alpha = 0; }
     if (g_rt.prog_alpha_pack) { glDeleteProgram(g_rt.prog_alpha_pack); g_rt.prog_alpha_pack = 0; }
+    if (g_rt.prog_dual_bg) { glDeleteProgram(g_rt.prog_dual_bg); g_rt.prog_dual_bg = 0; }
+    if (g_rt.prog_chroma_key) { glDeleteProgram(g_rt.prog_chroma_key); g_rt.prog_chroma_key = 0; }
     if (g_rt.vao) { glDeleteVertexArrays(1, &g_rt.vao); g_rt.vao = 0; }
     g_rt.initialized = false;
     g_rt.supported = false;
@@ -211,15 +257,19 @@ void AndroidAhbSink::clear_img_cache() {
     cached_dpy = EGL_NO_DISPLAY;
 }
 
-void AndroidAhbSink::destroy_gl_resources() {
+void AndroidAhbSink::release_imports() {
     clear_img_cache();
-    if (fbo) { glDeleteFramebuffers(1, &fbo); fbo = 0; }
     if (oes_tex) { glDeleteTextures(1, &oes_tex); oes_tex = 0; }
+    oes_params_set = false;
+}
+
+void AndroidAhbSink::destroy_gl_resources() {
+    release_imports();
+    if (fbo) { glDeleteFramebuffers(1, &fbo); fbo = 0; }
     if (obs_tex) { gs_texture_destroy(obs_tex); obs_tex = nullptr; }
     tex_w = 0;
     tex_h = 0;
     fbo_ready = false;
-    oes_params_set = false;
     logged_active = false;
 }
 
@@ -311,7 +361,10 @@ bool AndroidAhbSink::blit(AHardwareBuffer *ahb, uint32_t dst_w, uint32_t dst_h,
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, oes_tex);
     if (!oes_params_set || last_filter_mode != mode) {
-        const GLint filter = (mode == AndroidOesBlitMode::SideBySideAlphaPack) ? GL_NEAREST : GL_LINEAR;
+        const bool nearest = (mode == AndroidOesBlitMode::SideBySideAlphaPack ||
+                              mode == AndroidOesBlitMode::VerticalDualBgAlpha ||
+                              mode == AndroidOesBlitMode::ChromaKeyAlpha);
+        const GLint filter = nearest ? GL_NEAREST : GL_LINEAR;
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, filter);
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, filter);
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

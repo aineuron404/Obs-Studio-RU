@@ -2,3 +2,4 @@
 #pragma once
 
 void android_audio_monitor_register();
+void android_localvocal_register();

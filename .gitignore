@@ -18,6 +18,9 @@
 **/node_modules/
 **/__pycache__/
 /android/app/src/main/assets/vtuber/**/live2dcubismcore.min.js
+**/libndi.so
+**/live2dcubismcore.min.js
+**/live2dcubismcore.js
 /flutter_ui/build/
 /flutter_ui/.dart_tool/
 /flutter_ui/.android/

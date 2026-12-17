@@ -1,0 +1,248 @@
+diff --git a/frontend/components/VolumeMeter.cpp b/frontend/components/VolumeMeter.cpp
+--- a/frontend/components/VolumeMeter.cpp
++++ b/frontend/components/VolumeMeter.cpp
+@@ -348,7 +348,8 @@
+ #ifdef __ANDROID__
+ 		// One timer drives every meter. Only slow UI painting, never the audio callback.
+ 		const bool active = QGuiApplication::applicationState() == Qt::ApplicationActive;
+-		const int interval = !active ? 500 : (obs_android_get_preview_fps() <= 6 ? 200 : 50);
++		const int fps = obs_android_get_preview_fps();
++		const int interval = !active ? 500 : (fps <= 6 ? 200 : (fps <= 15 ? 100 : 50));
+ 		if (updateTimer && updateTimer->interval() != interval)
+ 			updateTimer->setInterval(interval);
+ 		if (!isVisible() || !active)
+diff --git a/libobs/obs-internal.h b/libobs/obs-internal.h
+--- a/libobs/obs-internal.h
++++ b/libobs/obs-internal.h
+@@ -390,6 +390,10 @@
+ 	long encoder_refs;
+ 
+ 	bool mix_audio;
++#ifdef __ANDROID__
++	/* Includes queued, available and in-flight RGBA textures. Zero disables growth. */
++	size_t android_rgba_pool_size;
++#endif
+ };
+ 
+ extern struct obs_core_video_mix *obs_create_video_mix(struct obs_video_info *ovi);
+diff --git a/libobs/obs-video-gpu-encode.c b/libobs/obs-video-gpu-encode.c
+--- a/libobs/obs-video-gpu-encode.c
++++ b/libobs/obs-video-gpu-encode.c
+@@ -19,6 +19,9 @@
+ #include <GLES3/gl3.h>
+ #endif
+ #include "obs-internal.h"
++#ifdef __ANDROID__
++#include "util/android-encoder-pool.h"
++#endif
+ 
+ void handle_encoder_group_reconfigure_request(obs_encoder_t *encoder);
+ 
+@@ -243,17 +246,24 @@
+ 
+ 	video->gpu_encode_stop = false;
+ 
+-	deque_reserve(&video->gpu_encoder_avail_queue, NUM_ENCODE_TEXTURES);
+-	for (size_t i = 0; i < NUM_ENCODE_TEXTURES; i++) {
++	deque_reserve(&video->gpu_encoder_avail_queue, NUM_ENCODE_TEXTURES * sizeof(struct obs_tex_frame));
++	deque_reserve(&video->gpu_encoder_queue, NUM_ENCODE_TEXTURES * sizeof(struct obs_tex_frame));
++	size_t initial = NUM_ENCODE_TEXTURES;
++#ifdef __ANDROID__
++	video->android_rgba_pool_size = 0;
++	if (info->format != VIDEO_FORMAT_P010)
++		initial = ANDROID_RGBA_INITIAL_TEXTURES;
++#endif
++	for (size_t i = 0; i < initial; i++) {
+ 		gs_texture_t *tex;
+ 		gs_texture_t *tex_uv;
+ 
+ #ifdef __ANDROID__
+-		if (info->format != VIDEO_FORMAT_P010 && video->output_texture) {
+-			enum gs_color_format fmt = gs_texture_get_color_format(video->output_texture);
+-			tex = gs_texture_create(info->width, info->height, fmt, 1, NULL, GS_RENDER_TARGET);
+-			tex_uv = NULL;
+-		} else
++		if (info->format != VIDEO_FORMAT_P010) {
++			if (!android_add_rgba_texture(video))
++				return false;
++			continue;
++		}
+ #endif
+ 		if (info->format == VIDEO_FORMAT_P010) {
+ 			gs_texture_create_p010(&tex, &tex_uv, info->width, info->height,
+@@ -311,6 +321,9 @@
+ 
+ void free_gpu_encoding(struct obs_core_video_mix *video)
+ {
++#ifdef __ANDROID__
++	video->android_rgba_pool_size = 0;
++#endif
+ 	if (video->gpu_encode_semaphore) {
+ 		os_sem_destroy(video->gpu_encode_semaphore);
+ 		video->gpu_encode_semaphore = NULL;
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -33,6 +33,8 @@
+ #endif
+ #ifdef __ANDROID__
+ #include "util/platform-android.h"
++#include "util/android-encoder-pool.h"
++#include "util/android-preview-pacing.h"
+ #endif
+ 
+ static uint64_t tick_sources(uint64_t cur_time, uint64_t last_time)
+@@ -278,6 +280,10 @@
+ 	struct obs_video_info *const ovi = &mix->ovi;
+ 	gs_texture_t *texture = mix->render_texture;
+ 	gs_texture_t *target = mix->output_texture;
++#ifdef __ANDROID__
++	if (!target)
++		return texture;
++#endif
+ 	const uint32_t width = gs_texture_get_width(target);
+ 	const uint32_t height = gs_texture_get_height(target);
+ 	if ((width == ovi->base_width) && (height == ovi->base_height))
+@@ -451,6 +457,10 @@
+ static inline bool queue_frame(struct obs_core_video_mix *video, bool raw_active, struct obs_vframe_info *vframe_info,
+ 			       gs_texture_t *rgba_output)
+ {
++#ifdef __ANDROID__
++	if (rgba_output)
++		android_grow_rgba_pool(video, vframe_info->count);
++#endif
+ 	bool duplicate = !video->gpu_encoder_avail_queue.size ||
+ 			 (video->gpu_encoder_queue.size && vframe_info->count > 1);
+ 
+@@ -492,7 +502,7 @@
+ 	 * will ensure better performance. */
+ #ifdef __ANDROID__
+ 	if (!tf.tex_uv && rgba_output) {
+-		gs_copy_texture(tf.tex, rgba_output);
++		android_queue_rgba_texture(video, &tf, rgba_output, raw_active, vframe_info->count);
+ 	} else
+ #endif
+ 	if (raw_active || vframe_info->count > 1) {
+@@ -594,7 +604,7 @@
+ 		}
+ 
+ #ifdef __ANDROID__
+-		const bool android_rgba_gpu = gpu_active && video->output_texture &&
++		const bool android_rgba_gpu = gpu_active && output_texture &&
+ 					      video_output_get_info(video->video)->format != VIDEO_FORMAT_P010;
+ 		if (video->gpu_conversion && (raw_active || !android_rgba_gpu)) {
+ 			render_convert_texture(video, convert_textures, output_texture);
+@@ -1171,6 +1181,8 @@
+ 				urgent = true;
+ 			}
+ 			const uint64_t dl = display->next_preview_render_ns;
++			if (!dl)
++				urgent = true;
+ 			pthread_mutex_unlock(&display->draw_info_mutex);
+ 			if (dl > 0 && (earliest == 0 || dl < earliest))
+ 				earliest = dl;
+@@ -1197,9 +1209,7 @@
+ #ifdef __ANDROID__
+ 	const bool android_output_active = android_any_video_output_active();
+ 	const bool android_fg = obs_android_is_app_foreground();
+-	bool android_display_urgent = false;
+-	const bool android_has_display = android_query_displays(NULL, &android_display_urgent);
+-	const bool android_bg_idle = !android_output_active && !android_fg && !android_has_display;
++	const bool android_bg_idle = !android_output_active && !android_fg && !android_query_displays(NULL, NULL);
+ #endif
+ 
+ 	profile_start(context->video_thread_name);
+@@ -1233,9 +1243,16 @@
+ 		output_frames();
+ 		profile_end(output_frame_name);
+ 
+-		profile_start(render_displays_name);
+-		render_displays();
+-		profile_end(render_displays_name);
++		/* Avoid binding EGL just to discard every display at its FPS gate.
++		 * Check after compositing so a deadline crossed during render is honored. */
++		uint64_t deadline;
++		bool urgent;
++		if (android_query_displays(&deadline, &urgent) &&
++		    obs_android_preview_due(os_gettime_ns(), deadline, urgent)) {
++			profile_start(render_displays_name);
++			render_displays();
++			profile_end(render_displays_name);
++		}
+ 		source_profiler_render_end();
+ 	}
+ #else
+diff --git a/libobs/obs.c b/libobs/obs.c
+--- a/libobs/obs.c
++++ b/libobs/obs.c
+@@ -427,9 +427,15 @@
+ 	if (!video->render_texture)
+ 		success = false;
+ 
+-	video->output_texture = gs_texture_create(info->width, info->height, format, 1, NULL, GS_RENDER_TARGET);
+-	if (!video->output_texture)
+-		success = false;
++#ifdef __ANDROID__
++	/* At 1:1 the renderer already returns render_texture. Keep ownership separate. */
++	if (video->ovi.base_width != info->width || video->ovi.base_height != info->height)
++#endif
++	{
++		video->output_texture = gs_texture_create(info->width, info->height, format, 1, NULL, GS_RENDER_TARGET);
++		if (!video->output_texture)
++			success = false;
++	}
+ 
+ 	if (success) {
+ 		video->render_space = space;
+diff --git a/libobs/util/android-encoder-pool.h b/libobs/util/android-encoder-pool.h
+new file mode 100644
+--- /dev/null
++++ b/libobs/util/android-encoder-pool.h
+@@ -0,0 +1,47 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#pragma once
++
++/* The encoder holds one frame for timing. Leave room for the consumer,
++ * the GPU and the next render without allocating the whole backlog. */
++#define ANDROID_RGBA_INITIAL_TEXTURES (NUM_ENCODE_TEXTURE_FRAMES_TO_WAIT + 3)
++
++/* Called under gpu_encoder_mutex with the graphics context current. */
++static inline bool android_add_rgba_texture(struct obs_core_video_mix *video)
++{
++	const struct video_output_info *info = video_output_get_info(video->video);
++	gs_texture_t *tex = gs_texture_create(info->width, info->height, gs_texture_get_color_format(video->render_texture),
++					      1, NULL, GS_RENDER_TARGET);
++	if (!tex)
++		return false;
++	struct obs_tex_frame frame = {0};
++	frame.tex = tex;
++	frame.handle = (uint32_t)-1;
++	deque_push_back(&video->gpu_encoder_avail_queue, &frame, sizeof(frame));
++	video->android_rgba_pool_size++;
++	return true;
++}
++
++static inline void android_grow_rgba_pool(struct obs_core_video_mix *video, int count)
++{
++	if (!video->android_rgba_pool_size || video->android_rgba_pool_size >= NUM_ENCODE_TEXTURES ||
++	    video->gpu_encoder_avail_queue.size || (video->gpu_encoder_queue.size && count > 1))
++		return;
++
++	/* On allocation failure keep OBS's duplication path and avoid retrying
++	 * a failed allocation on every frame until the encoder restarts. */
++	if (!android_add_rgba_texture(video))
++		video->android_rgba_pool_size = 0;
++}
++
++static inline void android_queue_rgba_texture(struct obs_core_video_mix *video, struct obs_tex_frame *frame,
++					      gs_texture_t *output, bool raw_active, int count)
++{
++	/* Only the private scaling target can change owners. The original scene
++	 * must stay available to displays, other mixes and raw consumers. */
++	if (output == video->output_texture && !raw_active && count == 1) {
++		video->output_texture = frame->tex;
++		frame->tex = output;
++	} else {
++		gs_copy_texture(frame->tex, output);
++	}
++}

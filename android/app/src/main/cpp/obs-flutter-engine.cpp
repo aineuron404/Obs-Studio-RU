@@ -46,6 +46,7 @@
 #include "android-freeze-filter.h"
 #include "android-shader-filter.h"
 #include "android-audio-monitor.h"
+#include "mobile-reconnect.h"
 #include "android-session-gate.h"
 #include "obs-flutter-engine.h"
 #include "android-frontend-api-shim.h"
@@ -187,6 +188,7 @@ struct FlutterVolMeter {
     std::atomic<float> magR{-60.0f};
     std::atomic<float> peakL{-60.0f};
     std::atomic<float> peakR{-60.0f};
+    std::atomic<uint64_t> updated{0};
 };
 std::mutex g_vm_mutex;
 std::unordered_map<std::string, std::unique_ptr<FlutterVolMeter>> g_volmeters;
@@ -212,6 +214,7 @@ static void fe_volmeter_cb(void *param, const float magnitude[MAX_AUDIO_CHANNELS
     m->magL.store(mL, std::memory_order_relaxed);
     m->magR.store(mR, std::memory_order_relaxed);
     m->peakL.store(pL, std::memory_order_relaxed);
+    m->updated.store(os_gettime_ns(), std::memory_order_relaxed);
     m->peakR.store(pR, std::memory_order_relaxed);
 }
 
@@ -986,6 +989,7 @@ void register_android_builtin_sources()
     android_freeze_filter_register();
     android_shader_filter_register();
     android_audio_monitor_register();
+    android_localvocal_register();
     android_scene_warmup_start();
 }
 
@@ -1132,7 +1136,7 @@ void load_scene_collection_from_disk()
             obs_scene_release(s1);
         }
         obs_source_t *mic = savedCollection ? nullptr
-            : obs_source_create("android_mic_audio", "Micrófono", nullptr, nullptr);
+            : obs_source_create("android_microphone", "Micrófono", nullptr, nullptr);
         if (mic) {
             obs_set_output_source(3, mic);
             obs_source_release(mic);
@@ -2116,7 +2120,7 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
                     obs_data_set_bool(e, "muted", obs_source_muted(src));
                     obs_data_set_double(e, "balance", obs_source_get_balance_value(src));
                     obs_data_set_int(e, "syncOffsetMs", obs_source_get_sync_offset(src) / 1000000LL);
-                    obs_data_set_int(e, "monitoring", 0);
+                    obs_data_set_int(e, "monitoring", int64_t(obs_source_get_monitoring_type(src)));
                     obs_data_set_int(e, "audioMixers", obs_source_get_audio_mixers(src) & 0x3F);
                     obs_data_array_push_back(arr, e);
                     obs_data_release(e);
@@ -2253,11 +2257,12 @@ std::string execute_direct_action_locked(const std::string &raw)
         android_frontend_event(OBS_FRONTEND_EVENT_TRANSITION_DURATION_CHANGED);
     } else if (act == "save_collection") {
         ok = save_scene_collection_merged_locked();
-    } else if (act == "switch_scene") {
+    } else if (act == "switch_scene" || act == "director_scene") {
         std::string nm = obs_data_get_string(req, "scene");
         obs_source_t *s = obs_get_source_by_name(nm.c_str());
+        if (s && !obs_scene_from_source(s)) { obs_source_release(s); s = nullptr; }
         if (s) {
-            if (g_fe_studio_mode) {
+            if (g_fe_studio_mode && act != "director_scene") {
                 g_preview_scene_name = nm;
             } else {
                 g_active_scene_name = nm;
@@ -2964,6 +2969,9 @@ Java_org_obsandroid_port_NativeBridge_flutterGetAudioLevels(JNIEnv *env, jclass)
             float mR = it->second->magR.load(std::memory_order_relaxed);
             float pL = it->second->peakL.load(std::memory_order_relaxed);
             float pR = it->second->peakR.load(std::memory_order_relaxed);
+            if (obs_source_muted(pr.second) ||
+                os_gettime_ns() > it->second->updated.load(std::memory_order_relaxed) + 500000000ULL)
+                pL = pR = mL = mR = -60.0f;
             if (!first) out.push_back(',');
             first = false;
             out.push_back('"');
@@ -3282,20 +3290,36 @@ Java_org_obsandroid_port_NativeBridge_flutterGetCollections(JNIEnv *env, jclass)
     return env->NewStringUTF(obs_flutter_list_collections_json().c_str());
 }
 
-std::string obs_flutter_frontend_state() {
+AndroidFrontendSnapshot obs_flutter_frontend_snapshot() {
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    AndroidFrontendSnapshot snap{};
+    snap.program_scene = g_active_scene_name;
+    snap.preview_scene = g_preview_scene_name;
+    snap.collection = g_scene_collection_name;
+    snap.profile = g_profile_dir_name;
+    snap.last_recording = g_rec_current_file;
+    snap.last_replay = g_last_replay_file;
+    snap.transition_duration = g_transition_duration;
+    snap.studio_mode = g_fe_studio_mode;
+    snap.streaming = g_stream_out && obs_output_active(g_stream_out);
+    snap.recording = g_rec_out && obs_output_active(g_rec_out);
+    snap.replay_active = obs_android_vertical_is_backtrack_active();
+    return snap;
+}
+std::string obs_flutter_frontend_state() {
+    const auto snap = obs_flutter_frontend_snapshot();
     obs_data_t *state = obs_data_create();
-    obs_data_set_string(state, "programScene", g_active_scene_name.c_str());
-    obs_data_set_string(state, "previewScene", g_preview_scene_name.c_str());
-    obs_data_set_string(state, "collection", g_scene_collection_name.c_str());
-    obs_data_set_string(state, "profile", g_profile_dir_name.c_str());
-    obs_data_set_int(state, "transitionDuration", g_transition_duration);
-    obs_data_set_bool(state, "studioMode", g_fe_studio_mode);
-    obs_data_set_bool(state, "streaming", g_stream_out && obs_output_active(g_stream_out));
-    obs_data_set_bool(state, "recording", g_rec_out && obs_output_active(g_rec_out));
-    obs_data_set_bool(state, "replayActive", obs_android_vertical_is_backtrack_active());
-    obs_data_set_string(state, "lastRecording", g_rec_current_file.c_str());
-    obs_data_set_string(state, "lastReplay", g_last_replay_file.c_str());
+    obs_data_set_string(state, "programScene", snap.program_scene.c_str());
+    obs_data_set_string(state, "previewScene", snap.preview_scene.c_str());
+    obs_data_set_string(state, "collection", snap.collection.c_str());
+    obs_data_set_string(state, "profile", snap.profile.c_str());
+    obs_data_set_int(state, "transitionDuration", snap.transition_duration);
+    obs_data_set_bool(state, "studioMode", snap.studio_mode);
+    obs_data_set_bool(state, "streaming", snap.streaming);
+    obs_data_set_bool(state, "recording", snap.recording);
+    obs_data_set_bool(state, "replayActive", snap.replay_active);
+    obs_data_set_string(state, "lastRecording", snap.last_recording.c_str());
+    obs_data_set_string(state, "lastReplay", snap.last_replay.c_str());
     std::string json = obs_data_get_json(state); obs_data_release(state); return json;
 }
 void obs_flutter_frontend_action(const std::string &action) {

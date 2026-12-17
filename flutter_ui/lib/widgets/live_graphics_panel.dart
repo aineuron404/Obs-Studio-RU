@@ -28,7 +28,9 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
   List<Map<String, dynamic>> _searchResults = const [];
   bool _loading = true;
   bool _busy = false;
+  bool _importingBible = false;
   String _error = '';
+  String _bibleNotice = '';
   int _selectedBook = 42;
 
   final _homeName = TextEditingController();
@@ -44,6 +46,9 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
   final _bibleChapter = TextEditingController();
   final _bibleVerse = TextEditingController();
   final _bibleVerseEnd = TextEditingController();
+  final _atBadge = TextEditingController();
+  final _atTitle = TextEditingController();
+  final _atSubtitle = TextEditingController();
 
   ObsThemePalette get _p => widget.palette;
   Map<String, dynamic> _group(String key) {
@@ -54,7 +59,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(length: 5, vsync: this);
     _loadBooks();
     _refresh(syncFields: true);
     _refreshTimer = Timer.periodic(
@@ -81,6 +86,9 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       _bibleChapter,
       _bibleVerse,
       _bibleVerseEnd,
+      _atBadge,
+      _atTitle,
+      _atSubtitle,
     ]) {
       controller.dispose();
     }
@@ -108,10 +116,14 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     _timerMinutes.text = (((tm['durationSec'] as num?)?.toInt() ?? 300) / 60)
         .ceil()
         .toString();
-    _selectedBook = ((bb['book'] as num?)?.toInt() ?? 42).clamp(0, 65).toInt();
+    _selectedBook = ((bb['book'] as num?)?.toInt() ?? 42).clamp(0, 72).toInt();
     _bibleChapter.text = ((bb['chapter'] as num?)?.toInt() ?? 1).toString();
     _bibleVerse.text = ((bb['verse'] as num?)?.toInt() ?? 1).toString();
     _bibleVerseEnd.text = ((bb['verseEnd'] as num?)?.toInt() ?? 1).toString();
+    final at = _group('advancedTitle');
+    _atBadge.text = (at['badge'] as String?) ?? 'EN VIVO';
+    _atTitle.text = (at['title'] as String?) ?? '';
+    _atSubtitle.text = (at['subtitle'] as String?) ?? '';
   }
 
   Future<void> _refresh({bool syncFields = false}) async {
@@ -681,11 +693,157 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     );
   }
 
+  Future<void> _importBibleVersion() async {
+    if (_importingBible) return;
+    final picked = await _bridge.pickFile();
+    if (!mounted || picked == null || picked.path.isEmpty) return;
+
+    final nameCtrl = TextEditingController();
+    final abbrCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _p.bgBase,
+        title: const Text(
+          'Importar versión de Biblia',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Archivo: ${picked.name}',
+              style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nombre de la versión (opcional)',
+                hintText: 'Ej. Reina-Valera 1960',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: abbrCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Sigla en pantalla (opcional)',
+                hintText: 'Ej. RVR60, NVI, NTV, KJV',
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.file_upload_rounded, size: 16),
+            label: const Text('Importar'),
+          ),
+        ],
+      ),
+    );
+    final customName = nameCtrl.text.trim();
+    final customAbbr = abbrCtrl.text.trim();
+    nameCtrl.dispose();
+    abbrCtrl.dispose();
+    if (!mounted || confirmed != true) return;
+
+    setState(() {
+      _importingBible = true;
+      _bibleNotice = 'Importando archivo de Biblia...';
+      _error = '';
+    });
+    final res = await _bridge.executeGraphicsAction({
+      'action': 'bb_import',
+      'path': picked.path,
+      'name': customName,
+      'abbr': customAbbr,
+    });
+    if (!mounted) return;
+    final ok = res['ok'] == true;
+    final state = res['graphics'];
+    final msg = (res['message'] as String?) ??
+        (ok ? 'Versión de Biblia importada.' : 'No se pudo importar la Biblia.');
+    setState(() {
+      _importingBible = false;
+      if (state is Map) _graphics = Map<String, dynamic>.from(state);
+      if (ok) {
+        _bibleNotice = msg;
+        _error = '';
+      } else {
+        _bibleNotice = '';
+        _error = msg;
+      }
+    });
+    if (ok) _loadBooks();
+  }
+
+  Future<void> _deleteBibleVersion(String versionId, String label) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _p.bgBase,
+        title: const Text('Eliminar versión importada'),
+        content: Text('¿Deseás eliminar "$label" del dispositivo?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: _p.liveRed),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || go != true) return;
+    await _act({'action': 'bb_delete_version', 'version': versionId});
+    if (mounted) {
+      setState(() => _bibleNotice = 'Versión eliminada.');
+    }
+  }
+
   Widget _biblePanel() {
     final bb = _group('bible');
     final visible = bb['visible'] == true;
+    final showVersion = bb['showVersion'] != false;
+    final activeVersion = (bb['version'] as String?) ?? 'rv1909';
+    final versionAbbr = (bb['versionAbbr'] as String?) ?? 'RV1909';
+    final rawVersions = bb['versions'];
+    final versions = rawVersions is List
+        ? rawVersions
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : <Map<String, dynamic>>[
+            {
+              'id': 'rv1909',
+              'name': 'Reina-Valera 1909',
+              'abbr': 'RV1909',
+              'builtin': true,
+            },
+          ];
+    final selectedVersion = versions.any((v) => v['id'] == activeVersion)
+        ? activeVersion
+        : (versions.first['id'] as String? ?? 'rv1909');
+    final selectedMeta = versions.firstWhere(
+      (v) => v['id'] == selectedVersion,
+      orElse: () => versions.first,
+    );
+    final isBuiltin = selectedMeta['builtin'] == true;
     final book = _selectedBook
-        .clamp(0, (_books.length - 1).clamp(0, 65))
+        .clamp(0, (_books.length - 1).clamp(0, 72))
         .toInt();
     return _scroll(
       Column(
@@ -703,6 +861,108 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey('ver_${selectedVersion}_${versions.length}'),
+                        initialValue: selectedVersion,
+                        isExpanded: true,
+                        isDense: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Versión de Biblia',
+                        ),
+                        items: [
+                          for (final v in versions)
+                            DropdownMenuItem<String>(
+                              value: (v['id'] as String?) ?? 'rv1909',
+                              child: Text(
+                                '${v['abbr'] ?? ''} — ${v['name'] ?? ''}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null && value != selectedVersion) {
+                            _act({
+                              'action': 'bb_set_version',
+                              'version': value,
+                            }).then((_) => _loadBooks());
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.tonalIcon(
+                      onPressed: _importingBible ? null : _importBibleVersion,
+                      icon: _importingBible
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.file_upload_rounded, size: 16),
+                      label: const Text('Importar'),
+                    ),
+                    if (!isBuiltin) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: 'Eliminar versión importada',
+                        onPressed: () => _deleteBibleVersion(
+                          selectedVersion,
+                          '${selectedMeta['abbr'] ?? ''} — ${selectedMeta['name'] ?? ''}',
+                        ),
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: _p.liveRed,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Sin cifrar: OpenSong (.xmm), Zefania/OSIS/USFX XML, FreeShow (.fsb), VideoPsalm (.vpc), TheWord (.ont/.nt), USFM, MyBible/e-Sword/OpenLP SQLite, JSON, TSV/CSV/TXT o ZIP',
+                        style: TextStyle(color: _p.textMuted, fontSize: 10.5),
+                      ),
+                    ),
+                    FilterChip(
+                      label: const Text(
+                        'Sigla',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      selected: showVersion,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (v) => _act({
+                        'action': 'bb_set_version',
+                        'showVersion': v,
+                      }),
+                    ),
+                  ],
+                ),
+                if (_bibleNotice.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _p.primaryLight.withValues(alpha: .14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      _bibleNotice,
+                      style: TextStyle(color: _p.primaryLight, fontSize: 11.5),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
                 if (_books.isNotEmpty)
                   DropdownButtonFormField<int>(
                     key: ValueKey(book),
@@ -837,12 +1097,96 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 if ((bb['text'] as String?)?.isNotEmpty == true) ...[
                   const SizedBox(height: 8),
                   Text(
-                    '${bb['ref'] ?? ''}: ${bb['text']}',
+                    '${bb['ref'] ?? ''}${showVersion && versionAbbr.isNotEmpty ? ' · $versionAbbr' : ''}: ${bb['text']}',
                     style: TextStyle(color: _p.textMuted, fontSize: 12),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _advancedTitlePanel() {
+    final at = _group('advancedTitle');
+    final onAir = at['onAir'] == true;
+    final tpl = ((at['template'] as num?)?.toInt() ?? 0).clamp(0, 7);
+    const tplNames = [
+      'Noticiero Cristal',
+      'Deportes Neon',
+      'Iglesia Dorado',
+      'Minimalista Limpio',
+      'Marquesina Ticker',
+      'Cine Elegante',
+      'Podcast Moderno',
+      'Tarjeta Flotante',
+    ];
+    return _scroll(
+      Column(
+        children: [
+          _section(
+            'Títulos Animados (GPU 30 FPS)',
+            trailing: TextButton.icon(
+              onPressed: () => _act({'action': 'at_trigger', 'onAir': !onAir}),
+              icon: Icon(
+                onAir ? Icons.visibility_off : Icons.play_arrow_rounded,
+                size: 16,
+              ),
+              label: Text(onAir ? 'Sacar del aire' : 'Al aire'),
+            ),
+            child: Column(
+              children: [
+                DropdownButtonFormField<int>(
+                  key: ValueKey('at_tpl_$tpl'),
+                  initialValue: tpl,
+                  isExpanded: true,
+                  isDense: true,
+                  decoration: const InputDecoration(labelText: 'Plantilla'),
+                  items: [
+                    for (var i = 0; i < tplNames.length; i++)
+                      DropdownMenuItem<int>(
+                        value: i,
+                        child: Text(tplNames[i]),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) _act({'action': 'at_update', 'template': v});
+                  },
+                ),
+                const SizedBox(height: 8),
+                _actions([
+                  _field('Etiqueta', _atBadge, width: 120),
+                  _field('Título principal', _atTitle, width: 200),
+                ]),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: _field('Subtítulo', _atSubtitle, width: double.infinity),
+                ),
+                const SizedBox(height: 9),
+                _actions([
+                  _button(
+                    'Aplicar y lanzar al aire',
+                    Icons.auto_awesome_rounded,
+                    () => _act({
+                      'action': 'at_update',
+                      'badge': _atBadge.text.trim(),
+                      'title': _atTitle.text.trim(),
+                      'subtitle': _atSubtitle.text.trim(),
+                      'onAir': true,
+                    }),
+                    primary: true,
+                  ),
+                  _button(
+                    onAir ? 'Ocultar' : 'Mostrar',
+                    onAir ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                    () => _act({'action': 'at_trigger', 'onAir': !onAir}),
+                  ),
+                ]),
               ],
             ),
           ),
@@ -920,6 +1264,11 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
               icon: Icon(Icons.menu_book_rounded, size: 15),
               text: 'Biblia',
             ),
+            Tab(
+              height: 39,
+              icon: Icon(Icons.auto_awesome_rounded, size: 15),
+              text: 'Títulos',
+            ),
           ],
         ),
         if (_error.isNotEmpty)
@@ -941,6 +1290,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
               _lowerThirdPanel(),
               _timerPanel(),
               _biblePanel(),
+              _advancedTitlePanel(),
             ],
           ),
         ),

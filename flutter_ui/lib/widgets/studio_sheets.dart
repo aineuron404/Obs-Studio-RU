@@ -53,7 +53,8 @@ Future<void> showMultistreamGoLiveSheet({
   var ms = await bridge.getMultistream();
   if (!context.mounted) return;
 
-  bool checkMain = studioState.streaming || cfg.server.isNotEmpty;
+  var liveState = studioState;
+  bool checkMain = liveState.streaming || cfg.server.isNotEmpty;
   final Map<String, bool> checkTargets = {
     for (final t in ms.targets) t.id: t.active || t.server.isNotEmpty,
   };
@@ -74,6 +75,10 @@ Future<void> showMultistreamGoLiveSheet({
           Future<void> reload() async {
             cfg = await bridge.getSettings();
             ms = await bridge.getMultistream();
+            liveState = await bridge.getState(
+              includeSceneDetails: false,
+              previous: liveState,
+            );
             for (final t in ms.targets) {
               checkTargets.putIfAbsent(
                 t.id,
@@ -84,7 +89,7 @@ Future<void> showMultistreamGoLiveSheet({
           }
 
           final bool anyLive =
-              studioState.streaming ||
+              liveState.streaming ||
               ms.targets.any((t) => t.active) ||
               ms.vertical.active;
 
@@ -160,8 +165,8 @@ Future<void> showMultistreamGoLiveSheet({
                   _destinationCard(
                     palette: palette,
                     checked: checkMain,
-                    active: studioState.streaming,
-                    reconnecting: studioState.reconnecting,
+                    active: liveState.streaming,
+                    reconnecting: liveState.reconnecting,
                     title: 'Principal · ${_friendlyPlatform(cfg.platform)}',
                     subtitle: cfg.server.isNotEmpty
                         ? '${cfg.server} · ${cfg.vBitrate} kbps'
@@ -182,7 +187,7 @@ Future<void> showMultistreamGoLiveSheet({
                         : () async {
                             setSheet(() => busy = true);
                             final res = await bridge.executeAction(
-                              studioState.streaming
+                              liveState.streaming
                                   ? {'action': 'stop_stream'}
                                   : {
                                       'action': 'start_stream',
@@ -196,7 +201,7 @@ Future<void> showMultistreamGoLiveSheet({
                             );
                             await onStateChanged();
                             await reload();
-                            setSheet(() => busy = false);
+                            if (ctx.mounted) setSheet(() => busy = false);
                             if (!res.ok && res.error.isNotEmpty) {
                               onSnack(res.error, isError: true);
                             }
@@ -236,7 +241,7 @@ Future<void> showMultistreamGoLiveSheet({
                               });
                               await onStateChanged();
                               await reload();
-                              setSheet(() => busy = false);
+                              if (ctx.mounted) setSheet(() => busy = false);
                               if (!res.ok && res.error.isNotEmpty) {
                                 onSnack(res.error, isError: true);
                               }
@@ -275,7 +280,7 @@ Future<void> showMultistreamGoLiveSheet({
                             });
                             await onStateChanged();
                             await reload();
-                            setSheet(() => busy = false);
+                            if (ctx.mounted) setSheet(() => busy = false);
                             if (!res.ok && res.error.isNotEmpty) {
                               onSnack(res.error, isError: true);
                             }
@@ -331,7 +336,7 @@ Future<void> showMultistreamGoLiveSheet({
                                   final List<String> errors = [];
                                   int started = 0;
 
-                                  if (checkMain && !studioState.streaming) {
+                                  if (checkMain && !liveState.streaming) {
                                     final r = await bridge.executeAction({
                                       'action': 'start_stream',
                                       'platform': cfg.platform,
@@ -373,7 +378,8 @@ Future<void> showMultistreamGoLiveSheet({
                                   }
 
                                   await onStateChanged();
-                                  setSheet(() => busy = false);
+                                  await reload();
+                                  if (ctx.mounted) setSheet(() => busy = false);
                                   if (errors.isNotEmpty) {
                                     onSnack(errors.join(' · '), isError: true);
                                   } else if (started > 0) {
@@ -655,7 +661,7 @@ Future<void> _showEditTargetDialog({
         : presetForId('youtube').defaultServer,
   );
   final keyCtrl = TextEditingController(text: existing?.key ?? '');
-  double bitrate = (existing?.bitrate ?? 4000).toDouble().clamp(500, 15000);
+  double bitrate = (existing?.bitrate ?? 4000).toDouble().clamp(1000, 12000);
   bool vertical = existing?.vertical ?? false;
   bool obscure = true;
 
@@ -1350,6 +1356,17 @@ Future<void> showDynamicPropertiesSheet({
                         ),
                       ),
                     ),
+                  if (name == 'import_bible_file')
+                    const Padding(
+                      padding: EdgeInsets.only(top: 3),
+                      child: Text(
+                        'Luego tocá "Importar versión de Biblia" para agregarla a la lista de versiones.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF94A3B8),
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -1393,6 +1410,7 @@ Future<void> showDynamicPropertiesSheet({
               final curVal = localVals[name];
               final hasMatch = opts.any((o) => o['value'] == curVal);
               return DropdownButtonFormField<dynamic>(
+                key: ValueKey('${name}_${curVal}_${opts.length}'),
                 initialValue: hasMatch
                     ? curVal
                     : (opts.isNotEmpty ? opts.first['value'] : null),
@@ -1485,6 +1503,19 @@ Future<void> showDynamicPropertiesSheet({
                 child: OutlinedButton(
                   onPressed: enabled
                       ? () async {
+                          final pendingPatch = <String, dynamic>{};
+                          for (final e in textCtrls.entries) {
+                            if ('${localVals[e.key] ?? ''}' != e.value.text) {
+                              pendingPatch[e.key] = e.value.text;
+                            }
+                          }
+                          if (pendingPatch.isNotEmpty) {
+                            await bridge.updateProperties(
+                              sourceName,
+                              pendingPatch,
+                              filterName: filterName,
+                            );
+                          }
                           final refreshed = await bridge.clickPropertyButton(
                             sourceName,
                             name,

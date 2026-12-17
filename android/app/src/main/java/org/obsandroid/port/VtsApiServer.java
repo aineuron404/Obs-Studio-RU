@@ -122,7 +122,8 @@ public final class VtsApiServer {
 
     private static void handleClient(Socket sock) {
         try (Socket s = sock) {
-            s.setSoTimeout(30000);
+            // Short timeout until authenticated so unauthenticated sockets cannot tie up workers.
+            s.setSoTimeout(5000);
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
@@ -244,24 +245,37 @@ public final class VtsApiServer {
                     } else if ("AuthenticationRequest".equals(type)) {
                         String tok = data.optString("authenticationToken", "");
                         authed = !tok.isEmpty() && sValidTokens.contains(tok);
+                        if (authed) s.setSoTimeout(30000);
                         respData.put("authenticated", authed);
                         respData.put("reason", authed ? "OK" : "Invalid token");
                     } else if ("CurrentModelRequest".equals(type)) {
-                        respData.put("modelLoaded", true);
-                        respData.put("modelName", "OBS Android VTuber");
-                        respData.put("modelID", "obs_android_vtuber");
-                        respData.put("vtsModelName", "OBS Android VTuber");
-                    } else if ("HotkeysInCurrentModelRequest".equals(type)) {
-                        JSONArray arr = new JSONArray();
-                        for (String[] hk : HOTKEYS) {
-                            JSONObject o = new JSONObject();
-                            o.put("name", hk[1]);
-                            o.put("type", "TriggerAnimation");
-                            o.put("hotkeyID", hk[0]);
-                            arr.put(o);
+                        if (!authed) {
+                            respType = "APIError";
+                            respData.put("errorID", 51);
+                            respData.put("message", "Not authenticated");
+                        } else {
+                            respData.put("modelLoaded", true);
+                            respData.put("modelName", "OBS Android VTuber");
+                            respData.put("modelID", "obs_android_vtuber");
+                            respData.put("vtsModelName", "OBS Android VTuber");
                         }
-                        respData.put("modelLoaded", true);
-                        respData.put("availableHotkeys", arr);
+                    } else if ("HotkeysInCurrentModelRequest".equals(type)) {
+                        if (!authed) {
+                            respType = "APIError";
+                            respData.put("errorID", 51);
+                            respData.put("message", "Not authenticated");
+                        } else {
+                            JSONArray arr = new JSONArray();
+                            for (String[] hk : HOTKEYS) {
+                                JSONObject o = new JSONObject();
+                                o.put("name", hk[1]);
+                                o.put("type", "TriggerAnimation");
+                                o.put("hotkeyID", hk[0]);
+                                arr.put(o);
+                            }
+                            respData.put("modelLoaded", true);
+                            respData.put("availableHotkeys", arr);
+                        }
                     } else if ("HotkeyTriggerRequest".equals(type)) {
                         String hkId = data.optString("hotkeyID", "");
                         if (authed && !hkId.isEmpty()) {
@@ -287,19 +301,25 @@ public final class VtsApiServer {
                             }
                         }
                     } else if ("InputParameterListRequest".equals(type)) {
-                        JSONArray def = new JSONArray();
-                        for (String p : new String[]{"FaceAngleX", "FaceAngleY", "FaceAngleZ", "MouthOpen",
-                                "MouthSmile", "EyeOpenLeft", "EyeOpenRight", "Brows", "CheekPuff", "HandLeft", "HandRight"}) {
-                            JSONObject o = new JSONObject();
-                            o.put("name", p);
-                            o.put("min", -30.0);
-                            o.put("max", 30.0);
-                            o.put("defaultValue", 0.0);
-                            def.put(o);
+                        if (!authed) {
+                            respType = "APIError";
+                            respData.put("errorID", 51);
+                            respData.put("message", "Not authenticated");
+                        } else {
+                            JSONArray def = new JSONArray();
+                            for (String p : new String[]{"FaceAngleX", "FaceAngleY", "FaceAngleZ", "MouthOpen",
+                                    "MouthSmile", "EyeOpenLeft", "EyeOpenRight", "Brows", "CheekPuff", "HandLeft", "HandRight"}) {
+                                JSONObject o = new JSONObject();
+                                o.put("name", p);
+                                o.put("min", -30.0);
+                                o.put("max", 30.0);
+                                o.put("defaultValue", 0.0);
+                                def.put(o);
+                            }
+                            respData.put("modelLoaded", true);
+                            respData.put("defaultParameters", def);
+                            respData.put("customParameters", new JSONArray());
                         }
-                        respData.put("modelLoaded", true);
-                        respData.put("defaultParameters", def);
-                        respData.put("customParameters", new JSONArray());
                     }
 
                     JSONObject envelope = new JSONObject();

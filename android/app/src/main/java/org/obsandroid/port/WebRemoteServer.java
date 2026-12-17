@@ -50,6 +50,7 @@ public final class WebRemoteServer {
     private static ServerSocket sSocket;
     private static Thread sAcceptThread;
     private static ExecutorService sWorkers;
+    private static final java.util.Set<Socket> sActiveClients = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static volatile boolean sRunning = false;
     private static int sPort = DEFAULT_PORT;
     private static volatile String sToken = "";
@@ -98,9 +99,11 @@ public final class WebRemoteServer {
                 while (!listener.isClosed()) {
                     try {
                         Socket client = listener.accept();
+                        sActiveClients.add(client);
                         try {
                             workers.execute(() -> handleClient(client));
                         } catch (java.util.concurrent.RejectedExecutionException busy) {
+                            sActiveClients.remove(client);
                             client.close();
                         }
                     } catch (IOException e) {
@@ -115,12 +118,20 @@ public final class WebRemoteServer {
         }
     }
 
+    private static void closeActiveClients() {
+        for (Socket client : sActiveClients) {
+            try { client.close(); } catch (IOException ignored) {}
+        }
+        sActiveClients.clear();
+    }
+
     public static synchronized void stop() {
         sRunning = false;
         if (sSocket != null) {
             try { sSocket.close(); } catch (IOException ignored) {}
             sSocket = null;
         }
+        closeActiveClients();
         if (sWorkers != null) {
             sWorkers.shutdownNow();
             sWorkers = null;
@@ -149,6 +160,7 @@ public final class WebRemoteServer {
 
     public static synchronized String regenerateToken() {
         sToken = generateToken();
+        closeActiveClients();
         return getRemoteUrl();
     }
 
@@ -198,10 +210,23 @@ public final class WebRemoteServer {
             scroll.addView(root);
 
             TextView subtitle = new TextView(activity);
+            org.json.JSONObject netDiag = DeviceDiagnostics.getNetworkDiagnostics(activity);
+            String cgnatWarn = netDiag.optString("cgnatWarning", "");
             subtitle.setText("Escanea el código QR desde otro teléfono, tablet o PC en la misma red Wi-Fi para controlar escenas, transmisión, grabación y audio en vivo.\nUsa solo una red Wi-Fi de confianza (HTTP local).");
             subtitle.setTextSize(13f);
             subtitle.setTextColor(Color.parseColor("#D0D4DC"));
             root.addView(subtitle);
+
+            if (!cgnatWarn.isEmpty()) {
+                TextView warnView = new TextView(activity);
+                warnView.setText("⚠ " + cgnatWarn);
+                warnView.setTextSize(12f);
+                warnView.setTextColor(Color.parseColor("#FBBF24"));
+                LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                wlp.topMargin = Math.round(8 * d);
+                root.addView(warnView, wlp);
+            }
 
             ImageView qrView = new ImageView(activity);
             qrView.setBackgroundColor(Color.WHITE);
@@ -341,6 +366,7 @@ public final class WebRemoteServer {
             int contentLength = 0;
             String authToken = null;
             String hostHeader = null;
+            String originHeader = null;
             String upgradeHeader = null;
             String wsKeyHeader = null;
             boolean jsonSubprotocol = false;
@@ -356,6 +382,8 @@ public final class WebRemoteServer {
                     authToken = v;
                 } else if ("host".equals(k)) {
                     hostHeader = v.toLowerCase(Locale.US);
+                } else if ("origin".equals(k)) {
+                    originHeader = v;
                 } else if ("upgrade".equals(k)) {
                     upgradeHeader = v.toLowerCase(Locale.US);
                 } else if ("sec-websocket-protocol".equals(k)) {
@@ -365,12 +393,16 @@ public final class WebRemoteServer {
                 }
             }
 
-            if (hostHeader != null && !isAllowedHostHeader(hostHeader)) {
+            if (hostHeader == null || hostHeader.isEmpty() || !isAllowedHostHeader(hostHeader)) {
                 sendResponse(out, 403, "text/plain", "Forbidden Host".getBytes(StandardCharsets.UTF_8));
                 return;
             }
 
             if ("GET".equals(method) && "websocket".equals(upgradeHeader) && wsKeyHeader != null) {
+                if (originHeader != null && !isAllowedWsOrigin(originHeader, hostHeader)) {
+                    sendResponse(out, 403, "text/plain", "Forbidden Origin".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
                 ObsWebSocketV5.handleSession(s, in, out, wsKeyHeader, sToken, jsonSubprotocol);
                 return;
             }
@@ -423,7 +455,8 @@ public final class WebRemoteServer {
                     sendResponse(out, 404, "text/plain", new byte[0]);
                 return;
             }
-            if (isLoopback && "GET".equals(method) && path.startsWith("/obs-document/")) {
+            String docPrefix = "/obs-document/" + LOCAL_TOKEN + "/";
+            if (isLoopback && "GET".equals(method) && path.startsWith(docPrefix)) {
                 byte[] documentBytes = FirefoxPage.documents.get(path);
                 sendResponse(out, documentBytes == null ? 404 : 200, "text/html; charset=utf-8", documentBytes == null ? new byte[0] : documentBytes);
                 return;
@@ -510,6 +543,8 @@ public final class WebRemoteServer {
             sendResponse(out, 404, "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             Log.d(TAG, "Client handler ended: " + t.getMessage());
+        } finally {
+            sActiveClients.remove(sock);
         }
     }
 
@@ -612,6 +647,26 @@ public final class WebRemoteServer {
         if ("127.0.0.1".equals(h) || "localhost".equals(h) || "::1".equals(h)) return true;
         // Allow direct IPv4 literals (LAN IPs) and block external DNS rebinding hostnames
         return h.matches("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
+    }
+
+    private static boolean isAllowedWsOrigin(String originHeader, String hostHeader) {
+        if (originHeader == null || originHeader.isEmpty() || "null".equalsIgnoreCase(originHeader.trim())) {
+            return false;
+        }
+        try {
+            java.net.URI u = java.net.URI.create(originHeader.trim());
+            String scheme = u.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+            String origHost = u.getHost();
+            if (origHost == null || origHost.isEmpty()) return false;
+            int origPort = u.getPort();
+            String origAuthority = origPort > 0
+                ? (origHost.toLowerCase(Locale.US) + ":" + origPort)
+                : origHost.toLowerCase(Locale.US);
+            return origAuthority.equals(hostHeader) && isAllowedHostHeader(origAuthority);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void sendFileResponse(OutputStream out, File f) throws IOException {

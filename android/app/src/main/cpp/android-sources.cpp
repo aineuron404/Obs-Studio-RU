@@ -1463,11 +1463,13 @@ void android_uvc_deliver_i420(const uint8_t *y, const uint8_t *u, const uint8_t 
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, jclass hostClass)
 {
+    if (!hostClass) return;
     std::lock_guard<std::mutex> guard(source_mutex);
     env->GetJavaVM(&g_jvm);
     if (!g_host_class) {
         g_host_class = static_cast<jclass>(env->NewGlobalRef(hostClass));
     }
+    if (!g_host_class) return;
     g_host_on_capture_cfg = env->GetStaticMethodID(g_host_class, "onNativeCaptureConfigured", "(IZLjava/lang/String;FI)V");
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
@@ -1509,6 +1511,10 @@ Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind,
     obs_source_t *created = obs_source_create(ids[kind], names[kind], settings, nullptr);
     if (settings) obs_data_release(settings);
     guard.lock();
+    if (capture.source) {
+        if (created) obs_source_release(created);
+        return true;
+    }
     capture.source = created;
     if (!capture.source) return false;
     capture.frames = 0; capture.timestamp = 0; capture.peak = 0;

@@ -22,8 +22,9 @@ public final class ObsApplication extends org.qtproject.qt.android.bindings.QtAp
             } catch (Exception error) { Log.e("ObsPGO", "Cannot configure profile output", error); }
         }
         super.onCreate();
-        ObsTrustStore.prepare(this);
         if (getPackageName().equals(getProcessName())) {
+            ObsTrustStore.prepare(this);
+            PluginTransaction.purgeOrphanedRevisions(PluginInstaller.getPluginsRoot(this));
             registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
                 private int started;
                 public void onActivityStarted(android.app.Activity a) {
@@ -35,8 +36,16 @@ public final class ObsApplication extends org.qtproject.qt.android.bindings.QtAp
                 public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
                 public void onActivityDestroyed(android.app.Activity a) {}
                 public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
-                public void onActivityResumed(android.app.Activity a) {}
-                public void onActivityPaused(android.app.Activity a) {}
+                public void onActivityResumed(android.app.Activity a) {
+                    if (a instanceof FlutterStudioActivity || a instanceof QtObsActivity) {
+                        StudioIdle.visible(true);
+                    }
+                }
+                public void onActivityPaused(android.app.Activity a) {
+                    if (a instanceof FlutterStudioActivity || a instanceof QtObsActivity) {
+                        StudioIdle.visible(false);
+                    }
+                }
             });
         }
     }

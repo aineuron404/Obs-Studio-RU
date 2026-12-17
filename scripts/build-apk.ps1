@@ -1,8 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$RegressionApp,
+param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$ExcludeProprietary, [switch]$RegressionApp,
+      [switch]$WithMobilePlugins,
+      [ValidateSet('Debug', 'Release')][string]$BuildType = 'Debug',
       [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
+if ($WithMobilePlugins) {
+    $WithOmt = $true
+    $WithSceneSwitcher = $true
+    & "$PSScriptRoot/build-mobile-voice.ps1" -SdkRoot $SdkRoot
+}
 $flutterExecutable = Resolve-FlutterSdk $FlutterPath
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
 $pgoStamp = Join-Path $ProjectRoot 'out/libobs-arm64/pgo-build.json'
@@ -22,6 +29,9 @@ if (-not $GradlePath) {
 if (-not (Test-Path -LiteralPath $GradlePath)) { throw "Gradle launcher not found: $GradlePath" }
 $cmakeDir = (Join-Path $ProjectRoot 'tools/cmake-3.30.8-windows-x86_64').Replace('\', '/')
 $sdk = $SdkRoot.Replace('\', '/')
+$assetRoot = Join-Path $ProjectRoot 'out/android/staged-assets'
+if (Test-Path -LiteralPath $assetRoot) { Remove-Item -LiteralPath $assetRoot -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $assetRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') | Out-Null
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/libobs/libobs.so') -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libobs.so') -Force
 $nativeFiles = @('libobs-opengl/libobs-opengl.so', 'plugins/image-source/libimage-source.so', 'plugins/obs-transitions/libobs-transitions.so')
@@ -32,18 +42,18 @@ foreach ($module in @('obs-filters', 'obs-ffmpeg', 'vlc-video')) {
     $binary = Join-Path $ProjectRoot "out/libobs-arm64/plugins/$module/lib$module.so"
     if (Test-Path -LiteralPath $binary) {
         Copy-Item -LiteralPath $binary -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') -Force
-        New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot "android/app/src/main/assets/obs-modules/core/$module") | Out-Null
-        Copy-Item -Path (Join-Path $ProjectRoot "out/src/obs-studio/plugins/$module/data/*") -Destination (Join-Path $ProjectRoot "android/app/src/main/assets/obs-modules/core/$module") -Recurse -Force
+        New-Item -ItemType Directory -Force -Path "$assetRoot/obs-modules/core/$module" | Out-Null
+        Copy-Item -Path (Join-Path $ProjectRoot "out/src/obs-studio/plugins/$module/data/*") -Destination "$assetRoot/obs-modules/core/$module" -Recurse -Force
     }
 }
 $advancedMasksSource = Join-Path $ProjectRoot 'out/advanced-masks-src'
 $advancedMasksBinary = Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-advanced-masks/libobs-advanced-masks.so'
 if (Test-Path -LiteralPath $advancedMasksBinary) {
     Copy-Item -LiteralPath $advancedMasksBinary -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') -Force
-    $advancedMasksData = Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-advanced-masks'
+    $advancedMasksData = "$assetRoot/obs-modules/core/obs-advanced-masks"
     New-Item -ItemType Directory -Force -Path $advancedMasksData | Out-Null
     Copy-Item -Path (Join-Path $advancedMasksSource 'data/*') -Destination $advancedMasksData -Recurse -Force
-    $advancedMasksLicense = Join-Path $ProjectRoot 'android/app/src/main/assets/licenses/advanced-masks'
+    $advancedMasksLicense = "$assetRoot/licenses/advanced-masks"
     New-Item -ItemType Directory -Force -Path $advancedMasksLicense | Out-Null
     Copy-Item -LiteralPath (Join-Path $advancedMasksSource 'LICENSE') -Destination (Join-Path $advancedMasksLicense 'LICENSE') -Force
 }
@@ -51,10 +61,10 @@ $strokeGlowShadowSource = Join-Path $ProjectRoot 'out/stroke-glow-shadow-src'
 $strokeGlowShadowBinary = Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-stroke-glow-shadow/libobs-stroke-glow-shadow.so'
 if (Test-Path -LiteralPath $strokeGlowShadowBinary) {
     Copy-Item -LiteralPath $strokeGlowShadowBinary -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') -Force
-    $strokeGlowShadowData = Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-stroke-glow-shadow'
+    $strokeGlowShadowData = "$assetRoot/obs-modules/core/obs-stroke-glow-shadow"
     New-Item -ItemType Directory -Force -Path $strokeGlowShadowData | Out-Null
     Copy-Item -Path (Join-Path $strokeGlowShadowSource 'data/*') -Destination $strokeGlowShadowData -Recurse -Force
-    $strokeGlowShadowLicense = Join-Path $ProjectRoot 'android/app/src/main/assets/licenses/stroke-glow-shadow'
+    $strokeGlowShadowLicense = "$assetRoot/licenses/stroke-glow-shadow"
     New-Item -ItemType Directory -Force -Path $strokeGlowShadowLicense | Out-Null
     Copy-Item -LiteralPath (Join-Path $strokeGlowShadowSource 'LICENSE') -Destination (Join-Path $strokeGlowShadowLicense 'LICENSE') -Force
 }
@@ -69,12 +79,12 @@ foreach ($extraPlugin in @(
     $pBin = Join-Path $ProjectRoot "out/libobs-arm64/plugins/$($extraPlugin.Name)/lib$($extraPlugin.Name).so"
     if (Test-Path -LiteralPath $pBin) {
         Copy-Item -LiteralPath $pBin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') -Force
-        $pData = Join-Path $ProjectRoot "android/app/src/main/assets/obs-modules/core/$($extraPlugin.Name)"
+        $pData = "$assetRoot/obs-modules/core/$($extraPlugin.Name)"
         New-Item -ItemType Directory -Force -Path $pData | Out-Null
         if (Test-Path -LiteralPath (Join-Path $pSrc 'data')) {
             Copy-Item -Path (Join-Path $pSrc 'data/*') -Destination $pData -Recurse -Force
         }
-        $pLicDir = Join-Path $ProjectRoot "android/app/src/main/assets/licenses/$($extraPlugin.Lic)"
+        $pLicDir = "$assetRoot/licenses/$($extraPlugin.Lic)"
         New-Item -ItemType Directory -Force -Path $pLicDir | Out-Null
         $pLicFile = Join-Path $pSrc 'LICENSE'
         if (Test-Path -LiteralPath $pLicFile) {
@@ -84,7 +94,7 @@ foreach ($extraPlugin in @(
 }
 $fftwLicense = Join-Path $ProjectRoot 'out/waveform-src/deps/fftw-3.3.11/COPYING'
 if (Test-Path -LiteralPath $fftwLicense) {
-    $waveformLicenses = Join-Path $ProjectRoot 'android/app/src/main/assets/licenses/waveform'
+    $waveformLicenses = "$assetRoot/licenses/waveform"
     New-Item -ItemType Directory -Force -Path $waveformLicenses | Out-Null
     Copy-Item -LiteralPath $fftwLicense -Destination (Join-Path $waveformLicenses 'FFTW-COPYING') -Force
 }
@@ -93,17 +103,38 @@ if (Test-Path -LiteralPath $libvlcBin) {
     Copy-Item -LiteralPath $libvlcBin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libvlc.so') -Force
 }
 $libndiStaged = Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libndi.so'
-if ($WithNdi) {
-    $libndiBin = Join-Path $ProjectRoot 'out/deps/ndi/arm64-v8a/libndi.so'
-    if (-not (Test-Path -LiteralPath $libndiBin)) { throw "libndi.so not found: $libndiBin" }
-    Copy-Item -LiteralPath $libndiBin -Destination $libndiStaged -Force
+$libndiBin = Join-Path $ProjectRoot 'out/deps/ndi/arm64-v8a/libndi.so'
+$bundleNdi = $false
+if (-not $ExcludeProprietary) {
+    if ($WithNdi -and -not (Test-Path -LiteralPath $libndiBin)) {
+        throw "libndi.so not found: $libndiBin"
+    }
+    if (Test-Path -LiteralPath $libndiBin) {
+        Copy-Item -LiteralPath $libndiBin -Destination $libndiStaged -Force
+        $bundleNdi = $true
+        Write-Host "Bundling local gitignored libndi.so into APK ($libndiBin)"
+    } elseif (Test-Path -LiteralPath $libndiStaged) {
+        Remove-Item -LiteralPath $libndiStaged -Force
+    }
 } elseif (Test-Path -LiteralPath $libndiStaged) {
     Remove-Item -LiteralPath $libndiStaged -Force
 }
+if (-not $ExcludeProprietary) {
+    $cubismCandidate = @(
+        (Join-Path $ProjectRoot 'out/deps/vtuber/live2dcubismcore.min.js'),
+        (Join-Path $ProjectRoot 'android/app/src/main/assets/vtuber/live2dcubismcore.min.js')
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($cubismCandidate) {
+        $cubismDestDir = Join-Path $assetRoot 'vtuber'
+        New-Item -ItemType Directory -Force -Path $cubismDestDir | Out-Null
+        Copy-Item -LiteralPath $cubismCandidate -Destination (Join-Path $cubismDestDir 'live2dcubismcore.min.js') -Force
+        Write-Host "Bundling local gitignored live2dcubismcore.min.js into APK ($cubismCandidate)"
+    }
+}
 if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-outputs/libobs-outputs.so')) {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-outputs/libobs-outputs.so') -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') -Force
-    New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-outputs') | Out-Null
-    Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-outputs/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-outputs') -Recurse -Force
+    New-Item -ItemType Directory -Force -Path "$assetRoot/obs-modules/core/obs-outputs" | Out-Null
+    Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-outputs/data/*') -Destination "$assetRoot/obs-modules/core/obs-outputs" -Recurse -Force
 }
 $x264Bin = @(
     (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-x264/libobs-x264.so'),
@@ -111,9 +142,9 @@ $x264Bin = @(
 ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if ($x264Bin) {
     Copy-Item -LiteralPath $x264Bin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libobs-x264.so') -Force
-    New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-x264') | Out-Null
+    New-Item -ItemType Directory -Force -Path "$assetRoot/obs-modules/core/obs-x264" | Out-Null
     if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data')) {
-        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-x264') -Recurse -Force
+        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data/*') -Destination "$assetRoot/obs-modules/core/obs-x264" -Recurse -Force
     }
 }
 $webrtcBin = @(
@@ -122,17 +153,18 @@ $webrtcBin = @(
 ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if ($webrtcBin) {
     Copy-Item -LiteralPath $webrtcBin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libobs-webrtc.so') -Force
-    New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-webrtc') | Out-Null
+    New-Item -ItemType Directory -Force -Path "$assetRoot/obs-modules/core/obs-webrtc" | Out-Null
     if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-webrtc/data')) {
-        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-webrtc/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-webrtc') -Recurse -Force
+        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-webrtc/data/*') -Destination "$assetRoot/obs-modules/core/obs-webrtc" -Recurse -Force
     }
 }
-$assetRoot = Join-Path $ProjectRoot 'android/app/src/main/assets'
 New-Item -ItemType Directory -Force -Path "$assetRoot/libobs", "$assetRoot/obs-modules/core/image-source", "$assetRoot/obs-modules/core/obs-transitions" | Out-Null
 Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/libobs/data/*') -Destination "$assetRoot/libobs" -Recurse -Force
 Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/image-source/data/*') -Destination "$assetRoot/obs-modules/core/image-source" -Recurse -Force
 Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-transitions/data/*') -Destination "$assetRoot/obs-modules/core/obs-transitions" -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'android/test-assets/android-test.png') -Destination "$assetRoot/libobs/android-test.png" -Force
+if ($BuildType -eq 'Debug' -or $RegressionApp) {
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'android/test-assets/android-test.png') -Destination "$assetRoot/libobs/android-test.png" -Force
+}
 
 $frontendLib = Join-Path $ProjectRoot 'out/libobs-arm64/frontend/libobs-studio_arm64-v8a.so'
 if (Test-Path -LiteralPath $frontendLib) {
@@ -209,8 +241,8 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
     }
 }
 # Identify the actual local sources, including uncommitted Android/UI changes.
-$buildIdentityFiles = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'android/app/src'), (Join-Path $ProjectRoot 'android/compose-studio/src'), (Join-Path $ProjectRoot 'flutter_ui/lib') -Recurse -File |
-    Where-Object { $_.Extension -in '.cpp', '.h', '.java', '.kt', '.dart' })
+$buildIdentityFiles = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'android/app/src'), (Join-Path $ProjectRoot 'flutter_ui/lib') -Recurse -File |
+    Where-Object { $_.Extension -in '.cpp', '.h', '.java', '.dart' })
 $buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-tools.cpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-touch-crop.hpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/widgets/OBSBasic_SceneCollections.cpp')
 $buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'dependencies-lock.json')
 foreach ($visualModule in @('waveform', 'html-source')) {
@@ -218,12 +250,20 @@ foreach ($visualModule in @('waveform', 'html-source')) {
     if (Test-Path -LiteralPath $visualBinary) { $buildIdentityFiles += Get-Item -LiteralPath $visualBinary }
 }
 $buildIdentityText = (($buildIdentityFiles | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join '')
+if ($WithMobilePlugins) {
+    $buildIdentityText += (Get-FileHash "$ProjectRoot/out/mobile-plugins/stage/jniLibs/arm64-v8a/libobs-voice.so").Hash
+    $buildIdentityText += (Get-FileHash "$ProjectRoot/out/mobile-plugins/tiny.bin").Hash
+}
+if ($WithOmt) { $buildIdentityText += (Get-FileHash "$ProjectRoot/out/omt-arm64/libomtplugin.so").Hash }
+if ($WithSceneSwitcher) { $buildIdentityText += (Get-FileHash "$ProjectRoot/out/android-scene-switcher/jniLibs/arm64-v8a/libadvanced-scene-switcher.so").Hash }
 $buildIdentityHasher = [System.Security.Cryptography.SHA256]::Create()
 try { $buildRevision = [BitConverter]::ToString($buildIdentityHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($buildIdentityText))).Replace('-', '').Substring(0, 12).ToLowerInvariant() }
 finally { $buildIdentityHasher.Dispose() }
-$gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), ':app:assembleDebug', '--console=plain', "-PobsBuildRevision=$buildRevision")
+$assembleTask = if ($BuildType -eq 'Release') { ':app:assembleRelease' } else { ':app:assembleDebug' }
+$gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), $assembleTask, '--console=plain', "-PobsBuildRevision=$buildRevision")
 $gradleArgs += @("-PobsPgoMode=$PgoMode", "-PobsPgoProfile=$PgoProfile")
 if ($RegressionApp) { $gradleArgs += '-PegmRegressionApp=true' }
+if ($WithMobilePlugins) { $gradleArgs += '-PwithMobileVoice=true' }
 if ($WithSceneSwitcher) {
     $switcherStage = Join-Path $ProjectRoot 'out/android-scene-switcher'
     foreach ($name in @('advanced-scene-switcher', 'advanced-scene-switcher-lib', 'advanced-scene-switcher-base')) {
@@ -253,11 +293,21 @@ if ($WithOmt) {
     }
     $gradleArgs += '-PwithOmt=true'
 }
-if ($WithNdi) {
+if ($ExcludeProprietary) {
+    $gradleArgs += '-PexcludeProprietary=true'
+} elseif ($bundleNdi) {
     $gradleArgs += '-PwithNdi=true'
 }
-$result = Invoke-Recorded $GradlePath $gradleArgs (Join-Path $ProjectRoot 'out/android/logs/assemble-debug.log')
+$logName = if ($BuildType -eq 'Release') { 'assemble-release.log' } else { 'assemble-debug.log' }
+$result = Invoke-Recorded $GradlePath $gradleArgs (Join-Path $ProjectRoot "out/android/logs/$logName")
 if ($result.exitCode) { throw "APK build failed: $($result.log)" }
-$apk = Join-Path $ProjectRoot 'android/app/build/outputs/apk/debug/app-debug.apk'
-Write-Host "Built APK: $apk"
+if ($BuildType -eq 'Release') {
+    $apk = @(
+        (Join-Path $ProjectRoot 'android/app/build/outputs/apk/release/app-release.apk'),
+        (Join-Path $ProjectRoot 'android/app/build/outputs/apk/release/app-release-unsigned.apk')
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+} else {
+    $apk = Join-Path $ProjectRoot 'android/app/build/outputs/apk/debug/app-debug.apk'
+}
+Write-Host "Built APK ($BuildType): $apk"
 Get-FileHash -LiteralPath $apk -Algorithm SHA256 | Select-Object Hash,Path

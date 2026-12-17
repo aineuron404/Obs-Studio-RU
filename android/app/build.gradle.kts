@@ -1,16 +1,29 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(false)
+val withVoice = providers.gradleProperty("withMobileVoice").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
-val withNdi = providers.gradleProperty("withNdi").map(String::toBoolean).orElse(false)
+val excludeProprietary = providers.gradleProperty("excludeProprietary").map(String::toBoolean).orElse(false)
+val localNdiExists = file("../../out/android/jniLibs/arm64-v8a/libndi.so").isFile
+val withNdi = providers.gradleProperty("withNdi").map(String::toBoolean).orElse(!excludeProprietary.get() && localNdiExists)
+val isReleaseRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+val isRegressionApp = providers.gradleProperty("egmRegressionApp").orNull == "true"
+val qt6AndroidDir = providers.gradleProperty("qt6AndroidDir")
+    .orElse(providers.environmentVariable("QT6_ANDROID_DIR"))
+    .orElse("../../tools/qt6/6.9.3/android_arm64_v8a")
+    .get()
 val obsPgoMode = providers.gradleProperty("obsPgoMode").orElse("OFF").get()
 require(obsPgoMode in listOf("OFF", "GENERATE", "USE")) { "Invalid obsPgoMode" }
 val obsPgoProfile = providers.gradleProperty("obsPgoProfile").orElse("").get()
 val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
     from("src/main/assets")
+    if (withVoice.get()) from("../../out/mobile-plugins/stage/assets")
+    val stagedAssets = file("../../out/android/staged-assets")
+    if (stagedAssets.exists()) {
+        from(stagedAssets)
+    }
     if (withOmt.get()) {
         from("../../out/omt-arm64/notices") { into("licenses/omt") }
     }
@@ -21,7 +34,12 @@ val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
             exclude("obs-modules/core/advanced-scene-switcher/res/speech/**")
         }
     }
-    exclude("vtuber/live2dcubismcore.min.js", "**/live2dcubismcore.min.js")
+    if (isReleaseRequested && !isRegressionApp) {
+        exclude("libobs/android-test.png")
+    }
+    if (excludeProprietary.get()) {
+        exclude("vtuber/live2dcubismcore.min.js", "**/live2dcubismcore.min.js")
+    }
     into(layout.buildDirectory.dir("generated/distributableAssets"))
 }
 
@@ -36,6 +54,7 @@ android {
         resValue("bool", "obs_regression_probes", if (providers.gradleProperty("egmRegressionApp").orNull == "true") "true" else "false")
         minSdk = 29
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = providers.gradleProperty("obsVersionCode").orElse("2026121501").get().toInt()
         versionName = providers.gradleProperty("obsVersionName").orElse("0.7.0").get() + "+" + providers.gradleProperty("obsBuildRevision").orElse("local").get().also {
             require(it.matches(Regex("[a-zA-Z0-9.-]{1,48}"))) { "Invalid build revision" }
@@ -50,22 +69,49 @@ android {
             arguments += listOf("-DOBS_ANDROID_PGO_MODE=$obsPgoMode", "-DOBS_ANDROID_PGO_PROFILE=$obsPgoProfile")
         } }
     }
+    signingConfigs {
+        val ksPath = providers.gradleProperty("releaseKeystorePath")
+            .orElse(providers.environmentVariable("KEYSTORE_PATH")).orNull
+        if (!ksPath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = providers.gradleProperty("releaseKeystorePassword")
+                    .orElse(providers.environmentVariable("KEYSTORE_PASSWORD")).orNull
+                keyAlias = providers.gradleProperty("releaseKeyAlias")
+                    .orElse(providers.environmentVariable("KEY_ALIAS")).orNull
+                keyPassword = providers.gradleProperty("releaseKeyPassword")
+                    .orElse(providers.environmentVariable("KEY_PASSWORD")).orNull
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+    }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.30.8" } }
     sourceSets.getByName("main").jniLibs.srcDir("../../out/android/jniLibs")
+    if (withVoice.get()) sourceSets.getByName("main").jniLibs.srcDir("../../out/mobile-plugins/stage/jniLibs")
     if (withOmt.get()) {
         sourceSets.getByName("main").jniLibs.srcDir("../../out/android-omt/jniLibs")
     }
     if (withSceneSwitcher.get()) {
         sourceSets.getByName("main").jniLibs.srcDir("../../out/android-scene-switcher/jniLibs")
     }
-    sourceSets.getByName("main").java.srcDir("../../tools/qt6/6.9.3/android_arm64_v8a/src/android/java/src")
+    sourceSets.getByName("main").java.srcDir("$qt6AndroidDir/src/android/java/src")
     sourceSets.getByName("main").assets.setSrcDirs(
         listOf(layout.buildDirectory.dir("generated/distributableAssets"))
     )
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            if (!withNdi.get()) {
+            if (excludeProprietary.get() || !withNdi.get()) {
                 excludes += "**/libndi.so"
             }
             pickFirsts += "**/libc++_shared.so"
@@ -76,26 +122,20 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
-}
 tasks.named("preBuild") { dependsOn(distributableAssets) }
 
 dependencies {
     // Real Mozilla Firefox engine (GeckoView ARM64) for docks, sources and chats
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:148.0.20260309125808")
     implementation(files(
-        "../../tools/qt6/6.9.3/android_arm64_v8a/jar/Qt6Android.jar",
-        "../../tools/qt6/6.9.3/android_arm64_v8a/jar/Qt6AndroidNetwork.jar"
+        "$qt6AndroidDir/jar/Qt6Android.jar",
+        "$qt6AndroidDir/jar/Qt6AndroidNetwork.jar"
     ))
     // Apache-2.0 MediaPipe Tasks runtime. The TFLite model is bundled in assets.
     implementation("com.google.mediapipe:tasks-vision:0.10.35")
     // Flutter Add-to-App Studio UI (AOT release ARM64 for smooth 60 FPS UI & low RAM)
     implementation("org.obsandroid.obs_flutter_ui:flutter_release:1.0")
-    // Compose Multiplatform (KMP) Studio UI prototype
-    implementation(project(":compose-studio"))
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
 }

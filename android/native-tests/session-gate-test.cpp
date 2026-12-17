@@ -45,6 +45,26 @@ int main()
         AndroidCallbackScope late;
         if (late) return 2;
     }
+    // Verify try_close() racing against close() can never reopen a closed gate.
+    {
+        AndroidSessionGate race_gate;
+        std::atomic<bool> holder_ready{false}, release_holder{false};
+        std::thread holder([&] {
+            AndroidCallbackScope scope(race_gate);
+            holder_ready = bool(scope);
+            while (!release_holder.load()) std::this_thread::yield();
+        });
+        while (!holder_ready.load()) std::this_thread::yield();
+        std::thread closer([&] { race_gate.close(); });
+        std::thread trier([&] {
+            for (int k = 0; k < 200; ++k) (void)race_gate.try_close();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        release_holder = true;
+        holder.join(); closer.join(); trier.join();
+        AndroidCallbackScope after_close(race_gate);
+        if (after_close || race_gate.open.load()) return 3;
+    }
     std::printf("SESSION_GATE_PASS accepted=%u rejected=%u; drained in-flight delivery and rejected late callbacks\n",
                 accepted.load(), rejected.load());
 }

@@ -11,14 +11,28 @@ $tools = Join-Path $ProjectRoot 'tools'
 $downloads = Join-Path $tools 'downloads'
 $devkit = Join-Path $tools 'w64devkit'
 $swigRoot = Join-Path $tools 'swig'
+$lock = Get-Content -LiteralPath (Join-Path $ProjectRoot 'dependencies-lock.json') -Raw | ConvertFrom-Json
+$w64Lock = $lock.hostTools.w64devkit
+$swigLock = $lock.hostTools.swigwin
+if (-not $w64Lock -or -not $w64Lock.sha256 -or -not $swigLock -or -not $swigLock.sha256) {
+    throw 'dependencies-lock.json must pin hostTools.w64devkit and hostTools.swigwin SHA-256 digests.'
+}
+function Assert-ToolHash([string]$Path, [string]$Expected) {
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $Expected.ToLowerInvariant()) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for $(Split-Path -Leaf $Path): expected $Expected, got $actual"
+    }
+}
 $hostGcc = Join-Path $devkit 'bin/gcc.exe'
 if (-not (Test-Path -LiteralPath $hostGcc)) {
     $sfx = Join-Path $downloads 'w64devkit-x64-2.12.0.7z.exe'
     if (-not (Test-Path -LiteralPath $sfx)) {
         New-Item -ItemType Directory -Force -Path $downloads | Out-Null
-        & curl.exe -sSL -o $sfx 'https://github.com/skeeto/w64devkit/releases/download/v2.12.0/w64devkit-x64-2.12.0.7z.exe'
+        & curl.exe -fSL -o $sfx $w64Lock.url
         if ($LASTEXITCODE) { throw 'w64devkit download failed' }
     }
+    Assert-ToolHash $sfx $w64Lock.sha256
     $p = Start-Process -FilePath $sfx -ArgumentList @("-o`"$tools`"", '-y') -Wait -PassThru -WindowStyle Hidden
     if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $hostGcc)) { throw "w64devkit extraction failed ($($p.ExitCode))" }
 }
@@ -26,9 +40,11 @@ $swigExe = Join-Path $swigRoot 'swigwin-4.3.0/swig.exe'
 if (-not (Test-Path -LiteralPath $swigExe)) {
     $zip = Join-Path $downloads 'swigwin-4.3.0.zip'
     if (-not (Test-Path -LiteralPath $zip)) {
-        & curl.exe -sSL -o $zip 'https://downloads.sourceforge.net/project/swig/swigwin/swigwin-4.3.0/swigwin-4.3.0.zip'
+        New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+        & curl.exe -fSL -o $zip $swigLock.url
         if ($LASTEXITCODE) { throw 'SWIG download failed' }
     }
+    Assert-ToolHash $zip $swigLock.sha256
     New-Item -ItemType Directory -Force -Path $swigRoot | Out-Null
     Expand-Archive -LiteralPath $zip -DestinationPath $swigRoot -Force
     if (-not (Test-Path -LiteralPath $swigExe)) { throw 'SWIG extraction failed' }

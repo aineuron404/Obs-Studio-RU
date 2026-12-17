@@ -54,7 +54,7 @@
     },
     {
       "path": "frontend/components/VolumeMeter.cpp",
-      "sha256Lf": "1596ff61e88447b77ab03a10778b2204a35a4e17a95cc36a393c91efb92a0791"
+      "sha256Lf": "bf18bdf75bdd8fbd591a5fe89b59ceadb2cb7846581e6783bb957b5255c32536"
     },
     {
       "path": "frontend/data/locale/en-US.ini",
@@ -373,12 +373,16 @@
       "sha256Lf": "b92f898228df6da114fe80cd40c1250c98629c4da12874fa7d32d360f94b7d32"
     },
     {
+      "path": "libobs/media-io/video-io.c",
+      "sha256Lf": "385b651fb6eb459768dd92e83ef172efb1cb915179d740186d95f06996658727"
+    },
+    {
       "path": "libobs/obs-android-performance.c",
       "sha256Lf": "50038dc2e89a772220f6edc8ab83ef986e27a17ff9b7707473d3d799697a700d"
     },
     {
       "path": "libobs/obs-android.c",
-      "sha256Lf": "e5eed7e02c0ef3595c887b751bc58321d83c5387d9071ecb7af5d7125677ab92"
+      "sha256Lf": "a0943d7dbf7dc7ab955c206473180c93dc4913fbd2d92c6e87b2557820100cd1"
     },
     {
       "path": "libobs/obs-core-modules-loader-android.c",
@@ -386,7 +390,11 @@
     },
     {
       "path": "libobs/obs-display.c",
-      "sha256Lf": "be7d6a8e073f9e471ec5e197bca7c2715206d69c269173d0a52166ebc9a36ac4"
+      "sha256Lf": "03e9852d66d947d9ce9430e3586b26e08270b5e76a04a050e8be54949c7493d8"
+    },
+    {
+      "path": "libobs/obs-encoder.c",
+      "sha256Lf": "c3a76978f255acfecaa34cbc79b8c5122787e8e0d5bdebd9f330b4be98766e6f"
     },
     {
       "path": "libobs/obs-encoder.h",
@@ -394,11 +402,15 @@
     },
     {
       "path": "libobs/obs-internal.h",
-      "sha256Lf": "c0597d9273e89fa5f5c7325f2907941670069cb4abab874394ffa406331f35e0"
+      "sha256Lf": "1aada031145c6d86d510ae109acaf214a957aa142bf3f458f0dd313806e825bf"
     },
     {
       "path": "libobs/obs-module.c",
       "sha256Lf": "84b7c2ad2599d2be306c5f72426165c7f9b1d998cc48dffdd6ecebc6c608300f"
+    },
+    {
+      "path": "libobs/obs-output.c",
+      "sha256Lf": "5463309cdb9853500d57feba107f361f3a202c194e7c67f54ddf1f462325fecf"
     },
     {
       "path": "libobs/obs-scene.c",
@@ -406,19 +418,27 @@
     },
     {
       "path": "libobs/obs-video-gpu-encode.c",
-      "sha256Lf": "96a3be6c08879ddb95afa3b1a04d4bdfa4854b9e65364dff08a026d61f207249"
+      "sha256Lf": "eab12e280b6abd6bf2eb24ec5e3b196e2d8aebf36becf036982eb60f7a2a71c9"
     },
     {
       "path": "libobs/obs-video.c",
-      "sha256Lf": "24bcefd7f3229c2a17167e56d8a5a19e5f9cf77dd0ff962f53120a30fb21ed1f"
+      "sha256Lf": "9baf29e04ad62831655f19f3a4ba2379956d124a7667398c07c9ca5a0e5ddc99"
     },
     {
       "path": "libobs/obs.c",
-      "sha256Lf": "c88502aa749c8472019f5ebcbaba4773eab062a92b8ead8c49a23291ffef27ff"
+      "sha256Lf": "ffca0d0b0403629647b096e0df56102319dc05ba93b48ce09ff4776f7f068967"
     },
     {
       "path": "libobs/obs.h",
       "sha256Lf": "ffadd85c9a9a5f0d72d5681e2580d79d9da8081bae0f147253838eeac2a9ab8e"
+    },
+    {
+      "path": "libobs/util/android-encoder-pool.h",
+      "sha256Lf": "519d78b661ab774754e1f87e461960067c264816804458e724fe827d52de5d28"
+    },
+    {
+      "path": "libobs/util/android-live.h",
+      "sha256Lf": "0b73cd298840c1d80b54d961f30768914f8c494b843c16d9cd83cdeb203a745f"
     },
     {
       "path": "libobs/util/android-preview-pacing.h",
@@ -465,12 +485,20 @@
       "sha256Lf": "e35787ee6a7d975ba85030a94453677d26c56e1151b4c91ee87d237d4b4aa2f5"
     },
     {
+      "path": "plugins/obs-outputs/flv-output.c",
+      "sha256Lf": "6502f8f4e80c9e1614b8437b975d9e5667503d65ddc182fdaf49df5f5836f90b"
+    },
+    {
       "path": "plugins/obs-outputs/librtmp/rtmp.c",
       "sha256Lf": "68b1f7d099ae952bd998c062d4429f3c1141390db42d67a7440022d8a5036e11"
     },
     {
       "path": "plugins/obs-outputs/mp4-output.c",
-      "sha256Lf": "4559ef05b5df2c840b3c9d7b9e635de57db0887105fe2f46011045bd24c02dd7"
+      "sha256Lf": "bd1c6565b268a6d97a5939b3b0d5e261c7b1680bcf61b794459ef643c5a618c2"
+    },
+    {
+      "path": "plugins/obs-outputs/null-output.c",
+      "sha256Lf": "a5c935e813b49a35a551a309aa93be782557ce5906ac4f693ddcff4e8fb52379"
     },
     {
       "path": "plugins/obs-outputs/obs-outputs.c",
@@ -478,7 +506,7 @@
     },
     {
       "path": "plugins/obs-outputs/rtmp-stream.c",
-      "sha256Lf": "96f87579eb9b20bcb7672f55a30c24638a5b1c322ba8691a2ea883f4130c5a74"
+      "sha256Lf": "fa809203fa9fbadfbdd50ef41eb98cf98806c6e438afeb4fc91762dbe1518633"
     },
     {
       "path": "plugins/obs-transitions/data/locale/en-US.ini",

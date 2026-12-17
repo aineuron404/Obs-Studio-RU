@@ -105,7 +105,7 @@ def validate(run):
         'battery_temp_start': samples[0]['health']['temp_c'], 'battery_temp_end': samples[-1]['health']['temp_c'],
         'network_interrupted': interruption.exists(), 'recovery_seconds_after_cut': recovery_seconds,
         'received_segments_at_99_percent_of_30_fps': all(r['observed_fps'] >= 29.7 for r in results[1:]),
-        'pss_mb_after_5_min': samples[min(len(samples) - 1, 299)]['health'].get('process_pss_mb'),
+        'pss_mb_after_5_min': samples[299]['health'].get('process_pss_mb') if len(samples) >= 300 else None,
         'pss_mb_end': samples[-1]['health'].get('process_pss_mb')}
     (run / 'summary-host.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
     print('HOST_PERFORMANCE_PASS ' + json.dumps(summary), flush=True)

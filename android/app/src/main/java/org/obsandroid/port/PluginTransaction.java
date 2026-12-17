@@ -69,6 +69,38 @@ final class PluginTransaction implements AutoCloseable {
         // Retain old revisions: a loaded .so may still be mapped by the current engine.
     }
 
+    /** Cold-start cleanup of unreferenced plugin revisions before any native .so is dlopen'd. */
+    static void purgeOrphanedRevisions(File root) {
+        if (root == null || !root.isDirectory()) return;
+        File revisions = new File(root, ".revisions");
+        if (!revisions.isDirectory()) return;
+        java.util.Set<String> activeTargets = new java.util.HashSet<>();
+        File[] entries = root.listFiles();
+        if (entries != null) {
+            for (File entry : entries) {
+                String n = entry.getName();
+                if (n.startsWith(".install-") || n.startsWith(".pointer-")) {
+                    removeStage(entry);
+                    continue;
+                }
+                try {
+                    if (java.nio.file.Files.isSymbolicLink(entry.toPath())) {
+                        activeTargets.add(entry.getCanonicalPath());
+                    }
+                } catch (IOException ignored) {}
+            }
+        }
+        File[] revEntries = revisions.listFiles();
+        if (revEntries == null) return;
+        for (File rev : revEntries) {
+            try {
+                if (!activeTargets.contains(rev.getCanonicalPath())) {
+                    removeStage(rev);
+                }
+            } catch (IOException ignored) {}
+        }
+    }
+
     @Override public void close() {
         if (!committed) removeStage(stage);
     }

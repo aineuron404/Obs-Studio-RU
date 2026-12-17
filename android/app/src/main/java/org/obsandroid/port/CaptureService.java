@@ -31,6 +31,7 @@ public final class CaptureService extends Service {
     private CameraController camera;
     private CameraGroup cameraGroup;
     private volatile boolean routedCameraMode;
+    private final Object producerLock = new Object();
     private final java.util.Map<String, AudioCaptureController> microphones = new java.util.LinkedHashMap<>();
     private ScreenController screen;
     private UsbUvcController uvc;
@@ -40,11 +41,16 @@ public final class CaptureService extends Service {
     private int currentExposure = 0;
     private String currentUvcDevice = "default";
     private PowerManager.WakeLock wakeLock;
+    private static final long WAKELOCK_TIMEOUT_MS = 30L * 60_000L;
+    private static final long WAKELOCK_RENEW_MS = 20L * 60_000L;
+    private static final int MAX_CAMERA_RETRY_ATTEMPTS = 6;
+    private final Runnable wakeLockRenewRunnable = this::renewWakeLockIfNeeded;
     private AudioDeviceCallback audioHotplugCb;
     private boolean audioHotplugPrimed;
     private boolean foregroundStarted;
     private int activeForegroundTypes;
     private int cameraRetryAttempt;
+    private final java.util.Map<String, Integer> micFailures = new java.util.HashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable cameraRetryRunnable = this::attemptCameraReconnect;
 
@@ -64,6 +70,61 @@ public final class CaptureService extends Service {
     private volatile boolean sleeping;
     private final java.util.LinkedHashSet<String> sleepingMics = new java.util.LinkedHashSet<>();
     private final Runnable idleCheck = this::checkIdle;
+
+    // Only a remote start from suspended preview needs a readiness barrier.
+    private static volatile InputWake pendingWake;
+    private static final class InputWake {
+        final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+        boolean camera, microphone;
+        synchronized void received(boolean video) {
+            if (video) camera = false;
+            else microphone = false;
+            if (!camera && !microphone) ready.countDown();
+        }
+    }
+
+    static void inputSubmitted(boolean video) {
+        InputWake wake = pendingWake;
+        if (wake != null) wake.received(video);
+    }
+
+    static void prepareOutput() {
+        StudioIdle.outputStarting();
+        CaptureService service = instance;
+        if (service == null || nativeShutdownRequested) return;
+        boolean onMain = Looper.myLooper() == Looper.getMainLooper();
+        InputWake wake = service.sleeping && !onMain ? new InputWake() : null;
+        Runnable resume = () -> {
+            if (service != instance || nativeShutdownRequested) {
+                if (wake != null) wake.ready.countDown();
+                return;
+            }
+            service.main.removeCallbacks(service.idleCheck);
+            backgroundPreview(false);
+            setStudioIdle(false);
+            if (wake != null) {
+                wake.camera = service.sleeping && cameraDesired;
+                wake.microphone = service.sleeping && microphoneActive && !service.sleepingMics.isEmpty();
+                if (wake.camera || wake.microphone) {
+                    pendingWake = wake;
+                    service.main.postDelayed(() -> { if (pendingWake == wake) pendingWake = null; }, 1500);
+                } else wake.ready.countDown();
+            }
+            service.wakeInputs();
+            if (!visibleStudio) service.main.postDelayed(service.idleCheck, PREVIEW_GRACE_MS);
+        };
+        if (onMain) resume.run();
+        else service.main.post(resume);
+        if (wake == null) return;
+        try {
+            if (!wake.ready.await(1200, java.util.concurrent.TimeUnit.MILLISECONDS))
+                Log.w("ObsCaptureService", "Remote start before all suspended inputs resumed");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (pendingWake == wake) pendingWake = null;
+        }
+    }
 
     static void studioVisible(boolean visible) {
         visibleStudio = visible;
@@ -109,9 +170,13 @@ public final class CaptureService extends Service {
             CameraController old = camera;
             camera = null;
             stopCameraAsync(old);
-            sleepingMics.addAll(microphones.keySet());
-            for (AudioCaptureController mic : microphones.values()) stopMicAsync(mic,false);
-            microphones.clear();
+            java.util.List<AudioCaptureController> toSleep;
+            synchronized (producerLock) {
+                sleepingMics.addAll(microphones.keySet());
+                toSleep = new java.util.ArrayList<>(microphones.values());
+                microphones.clear();
+            }
+            for (AudioCaptureController mic : toSleep) stopMicAsync(mic, false);
             // Queue behind input teardown, once per suspension. Never purge in a live session.
             STOP_EXECUTOR.execute(() -> {
                 if (sleeping && !visibleStudio && !outputBusy()) NativeBridge.trimMemory(15);
@@ -166,14 +231,18 @@ public final class CaptureService extends Service {
 
     private void stopAudioAndScreenSynchronously() {
         microphoneActive = false;
-        java.util.List<AudioCaptureController> old = new java.util.ArrayList<>(microphones.values());
-        microphones.clear();
+        java.util.List<AudioCaptureController> old;
+        ScreenController oldScreen;
+        synchronized (producerLock) {
+            old = new java.util.ArrayList<>(microphones.values());
+            microphones.clear();
+            oldScreen = screen;
+            screen = null;
+        }
         for (AudioCaptureController mic : old) {
             try { mic.stop(false); }
             catch (Throwable error) { Log.e("ObsCaptureService", "Microphone shutdown", error); }
         }
-        ScreenController oldScreen = screen;
-        screen = null;
         screenActive = false;
         if (oldScreen != null) {
             try { oldScreen.stop(); }
@@ -196,26 +265,40 @@ public final class CaptureService extends Service {
         if (m != null) STOP_EXECUTOR.execute(() -> { try { m.stop(notifyDisable); } catch (Throwable ignored) {} });
     }
     private void stopAllMicsLocked() {
-        java.util.List<AudioCaptureController> old = new java.util.ArrayList<>(microphones.values());
-        microphones.clear();
+        micFailures.clear();
+        java.util.List<AudioCaptureController> old;
+        synchronized (producerLock) {
+            old = new java.util.ArrayList<>(microphones.values());
+            microphones.clear();
+        }
         for (int i = 0; i < old.size(); ++i) {
             stopMicAsync(old.get(i), i == old.size() - 1);
         }
     }
     private void restartMicSpec(String spec) {
-        if (!microphoneActive || !microphones.containsKey(spec)) return;
-        startMicSpec(spec, microphones.remove(spec));
+        AudioCaptureController prev;
+        synchronized (producerLock) {
+            if (!microphoneActive || !microphones.containsKey(spec)) return;
+            prev = microphones.remove(spec);
+        }
+        startMicSpec(spec, prev);
     }
     private void startMicSpec(String spec, AudioCaptureController oldMic) {
         final AudioCaptureController[] ref = new AudioCaptureController[1];
         AudioCaptureController nextMic = new AudioCaptureController(
             CaptureService.this, null, spec, () -> failed("microphone", ref[0]));
         ref[0] = nextMic;
-        microphones.put(spec, nextMic);
+        synchronized (producerLock) {
+            microphones.put(spec, nextMic);
+        }
         STOP_EXECUTOR.execute(() -> {
             if (oldMic != null) { try { oldMic.stop(false); } catch (Throwable ignored) {} }
             main.post(() -> {
-                if (microphones.get(spec) == nextMic && microphoneActive) nextMic.start();
+                boolean active;
+                synchronized (producerLock) {
+                    active = microphones.get(spec) == nextMic && microphoneActive;
+                }
+                if (active) nextMic.start();
             });
         });
     }
@@ -240,8 +323,11 @@ public final class CaptureService extends Service {
     }
 
     private void endProjection() {
-        ScreenController previous = screen;
-        screen = null;
+        ScreenController previous;
+        synchronized (producerLock) {
+            previous = screen;
+            screen = null;
+        }
         screenActive = false;
         stopScreenAsync(previous);
         ScreenCaptureController.captureStopped(false);
@@ -302,9 +388,13 @@ public final class CaptureService extends Service {
                             audioHotplugPrimed = true;
                             return;
                         }
-                        if (!microphoneActive || added == null || microphones.isEmpty()) return;
+                        java.util.List<String> activeSpecs;
+                        synchronized (producerLock) {
+                            if (!microphoneActive || added == null || microphones.isEmpty()) return;
+                            activeSpecs = new java.util.ArrayList<>(microphones.keySet());
+                        }
                         java.util.List<String> toRestart = new java.util.ArrayList<>();
-                        for (String spec : microphones.keySet()) {
+                        for (String spec : activeSpecs) {
                             if ("builtin".equals(spec)) continue; // Never hijack explicit phone mic
                             for (AudioDeviceInfo d : added) {
                                 if (!d.isSource()) continue;
@@ -330,9 +420,13 @@ public final class CaptureService extends Service {
                         }
                     }
                     @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
-                        if (!microphoneActive || removed == null || microphones.isEmpty()) return;
+                        java.util.List<String> activeSpecs;
+                        synchronized (producerLock) {
+                            if (!microphoneActive || removed == null || microphones.isEmpty()) return;
+                            activeSpecs = new java.util.ArrayList<>(microphones.keySet());
+                        }
                         java.util.List<String> toRestart = new java.util.ArrayList<>();
-                        for (String spec : microphones.keySet()) {
+                        for (String spec : activeSpecs) {
                             if ("builtin".equals(spec)) continue;
                             for (AudioDeviceInfo d : removed) {
                                 if (d.isSource() && AudioCaptureController.isUsbOrExternalAudio(d.getType())) {
@@ -361,9 +455,10 @@ public final class CaptureService extends Service {
         final CameraController[] ref = new CameraController[1];
         CameraController nextCam = new CameraController(this, devId, zoom, exposure, () -> failed("camera", ref[0]));
         nextCam.setOnOpenedCallback(() -> main.post(() -> {
-            if (camera == nextCam) {
-                cameraRetryAttempt = 0;
-            }
+            // A briefly opened but repeatedly failing camera must exhaust the retry budget.
+            main.postDelayed(() -> {
+                if (camera == nextCam && cameraActive) cameraRetryAttempt = 0;
+            }, 30000);
         }));
         ref[0] = nextCam;
         camera = nextCam;
@@ -475,8 +570,24 @@ public final class CaptureService extends Service {
                 }
             }
         }
+        main.removeCallbacks(wakeLockRenewRunnable);
         if (!sleeping && wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive)) {
-            try { if (!wakeLock.isHeld()) wakeLock.acquire(); } catch (Throwable ignored) {}
+            try {
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+                main.postDelayed(wakeLockRenewRunnable, WAKELOCK_RENEW_MS);
+            } catch (Throwable ignored) {}
+        } else if (wakeLock != null && wakeLock.isHeld()) {
+            try { wakeLock.release(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void renewWakeLockIfNeeded() {
+        if (instance != this || nativeShutdownRequested) return;
+        if (!sleeping && wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive)) {
+            try {
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+                main.postDelayed(wakeLockRenewRunnable, WAKELOCK_RENEW_MS);
+            } catch (Throwable ignored) {}
         } else if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Throwable ignored) {}
         }
@@ -488,14 +599,14 @@ public final class CaptureService extends Service {
                 CameraController c = camera;
                 camera = null;
                 stopCameraAsync(c);
-                if (cameraDesired && !nativeShutdownRequested) {
+                if (cameraDesired && !nativeShutdownRequested && cameraRetryAttempt < MAX_CAMERA_RETRY_ATTEMPTS) {
                     int shift = Math.min(cameraRetryAttempt, 4);
                     long delayMs = 1000L << shift; // 1s, 2s, 4s, 8s, 16s capped backoff
                     cameraRetryAttempt++;
                     Log.w("ObsCaptureService", "Camera interrupted unexpectedly; scheduling auto-reconnect in " + delayMs + "ms (attempt " + cameraRetryAttempt + ")");
                     main.removeCallbacks(cameraRetryRunnable);
                     main.postDelayed(cameraRetryRunnable, delayMs);
-                    // Keep cameraActive=true during retry window so FOREGROUND_SERVICE_TYPE_CAMERA stays alive
+                    // Keep cameraActive=true during bounded retry window so FOREGROUND_SERVICE_TYPE_CAMERA stays alive
                     return;
                 }
                 cameraActive = false;
@@ -504,17 +615,43 @@ public final class CaptureService extends Service {
                     microphoneActive = false;
                     stopAllMicsLocked();
                 } else {
-                    String foundKey = null;
-                    for (java.util.Map.Entry<String, AudioCaptureController> e : microphones.entrySet()) {
-                        if (e.getValue() == controller) { foundKey = e.getKey(); break; }
+                    AudioCaptureController m = null;
+                    synchronized (producerLock) {
+                        String foundKey = null;
+                        for (java.util.Map.Entry<String, AudioCaptureController> e : microphones.entrySet()) {
+                            if (e.getValue() == controller) { foundKey = e.getKey(); break; }
+                        }
+                        if (foundKey == null) return; // Stale callback from replaced controller
+                        final String key = foundKey;
+                        final int retries = micFailures.getOrDefault(key, 0);
+                        if (!sleeping && !nativeShutdownRequested && microphoneActive && retries < 3 &&
+                                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            micFailures.put(key, retries + 1);
+                            main.postDelayed(() -> {
+                                if (instance != this || nativeShutdownRequested || sleeping || !microphoneActive) return;
+                                synchronized (producerLock) {
+                                    if (microphones.get(key) != controller) return;
+                                }
+                                restartMicSpec(key);
+                                AudioCaptureController replacement = microphones.get(key);
+                                main.postDelayed(() -> {
+                                    if (microphones.get(key) == replacement) micFailures.remove(key);
+                                }, 30000);
+                            }, 1000L << retries);
+                            return;
+                        }
+                        micFailures.remove(key);
+                        m = microphones.remove(foundKey);
+                        microphoneActive = !microphones.isEmpty();
                     }
-                    if (foundKey == null) return; // Stale callback from replaced controller
-                    AudioCaptureController m = microphones.remove(foundKey);
-                    microphoneActive = !microphones.isEmpty();
                     stopMicAsync(m, !microphoneActive);
                 }
             } else if ("screen".equals(source) && (controller == null || controller == screen)) {
-                screenActive = false; ScreenController s = screen; screen = null; stopScreenAsync(s);
+                screenActive = false;
+                ScreenController s;
+                synchronized (producerLock) { s = screen; screen = null; }
+                stopScreenAsync(s);
                 ScreenCaptureController.captureStopped(false);
             } else if ("uvc".equals(source) && (controller == null || controller == uvc)) {
                 uvcActive = false; UsbUvcController u = uvc; uvc = null; stopUvcAsync(u);
@@ -656,23 +793,26 @@ public final class CaptureService extends Service {
                     foreground();
                     // 1) Stop any previously active mic specs no longer requested
                     java.util.List<AudioCaptureController> toStop = new java.util.ArrayList<>();
-                    java.util.Iterator<java.util.Map.Entry<String, AudioCaptureController>> it = microphones.entrySet().iterator();
-                    while (it.hasNext()) {
-                        java.util.Map.Entry<String, AudioCaptureController> entry = it.next();
-                        if (!desiredSpecs.contains(entry.getKey())) {
-                            toStop.add(entry.getValue());
-                            it.remove();
-                        }
-                    }
-                    // 2) Start any newly requested mic specs concurrently
                     java.util.List<AudioCaptureController> toStart = new java.util.ArrayList<>();
-                    for (String spec : desiredSpecs) {
-                        if (!microphones.containsKey(spec)) {
-                            final AudioCaptureController[] ref = new AudioCaptureController[1];
-                            AudioCaptureController nextMic = new AudioCaptureController(this, null, spec, () -> failed("microphone", ref[0]));
-                            ref[0] = nextMic;
-                            microphones.put(spec, nextMic);
-                            toStart.add(nextMic);
+                    synchronized (producerLock) {
+                        java.util.Iterator<java.util.Map.Entry<String, AudioCaptureController>> it = microphones.entrySet().iterator();
+                        while (it.hasNext()) {
+                            java.util.Map.Entry<String, AudioCaptureController> entry = it.next();
+                            if (!desiredSpecs.contains(entry.getKey())) {
+                                micFailures.remove(entry.getKey());
+                                toStop.add(entry.getValue());
+                                it.remove();
+                            }
+                        }
+                        // 2) Start any newly requested mic specs concurrently
+                        for (String spec : desiredSpecs) {
+                            if (!microphones.containsKey(spec)) {
+                                final AudioCaptureController[] ref = new AudioCaptureController[1];
+                                AudioCaptureController nextMic = new AudioCaptureController(this, null, spec, () -> failed("microphone", ref[0]));
+                                ref[0] = nextMic;
+                                microphones.put(spec, nextMic);
+                                toStart.add(nextMic);
+                            }
                         }
                     }
                     if (!toStop.isEmpty() || !toStart.isEmpty()) {
@@ -683,7 +823,9 @@ public final class CaptureService extends Service {
                             main.post(() -> {
                                 if (!microphoneActive) return;
                                 for (AudioCaptureController nextMic : toStart) {
-                                    if (microphones.containsValue(nextMic)) nextMic.start();
+                                    boolean present;
+                                    synchronized (producerLock) { present = microphones.containsValue(nextMic); }
+                                    if (present) nextMic.start();
                                 }
                             });
                         });
@@ -730,7 +872,9 @@ public final class CaptureService extends Service {
                     final AudioCaptureController[] ref = new AudioCaptureController[1];
                     AudioCaptureController m = new AudioCaptureController(this, null, "default", () -> failed("microphone", ref[0]));
                     ref[0] = m;
-                    microphones.put("default", m);
+                    synchronized (producerLock) {
+                        microphones.put("default", m);
+                    }
                     m.start();
                 } else {
                     stopAllMicsLocked();
@@ -751,14 +895,14 @@ public final class CaptureService extends Service {
                     foreground();
                     final ScreenController[] ref = new ScreenController[1];
                     ref[0] = new ScreenController(this, () -> failed("screen", ref[0]));
-                    screen = ref[0];
-                    screen.start(intent.getIntExtra("resultCode", 0), consent,
+                    synchronized (producerLock) { screen = ref[0]; }
+                    ref[0].start(intent.getIntExtra("resultCode", 0), consent,
                                  intent.getBooleanExtra("audio", false),
                                  intent.getIntExtra("maxDim", 1920));
                     ScreenCaptureController.started();
                 } catch (RuntimeException error) {
-                    ScreenController previous = screen;
-                    screen = null;
+                    ScreenController previous;
+                    synchronized (producerLock) { previous = screen; screen = null; }
                     screenActive = false;
                     stopScreenAsync(previous);
                     ScreenCaptureController.captureStopped(true);
@@ -806,11 +950,20 @@ public final class CaptureService extends Service {
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) != 0 && screenActive) {
             screenActive = false;
             ScreenCaptureController.captureStopped(false);
-            ScreenController oldSc = screen; screen = null;
+            ScreenController oldSc;
+            synchronized (producerLock) { oldSc = screen; screen = null; }
             stopScreenAsync(oldSc);
         }
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) != 0) {
             sessionBgActive = false;
+            // On Android 15+/targetSdk 36, keeping FGS alive with only SPECIAL_USE after SPECIAL_USE timed out
+            // triggers ForegroundServiceDidNotStopInTimeException. Stop cleanly unless a non-expired HW FGS remains.
+            if (!cameraActive && !microphoneActive && !screenActive) {
+                uvcActive = false;
+                qtBroadcastActive = false;
+                stopSelf(startId);
+                return;
+            }
         }
         if (!cameraActive && !microphoneActive && !screenActive && !uvcActive && !qtBroadcastActive && !sessionBgActive) {
             stopSelf(startId);
@@ -821,6 +974,7 @@ public final class CaptureService extends Service {
     @Override public void onDestroy() {
         main.removeCallbacks(idleCheck);
         main.removeCallbacks(cameraRetryRunnable);
+        main.removeCallbacks(wakeLockRenewRunnable);
         if (routedCameraMode) {
             routedCameraMode = false;
             cameraGroup.stop();

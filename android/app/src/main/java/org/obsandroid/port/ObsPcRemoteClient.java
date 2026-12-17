@@ -31,6 +31,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -238,7 +241,7 @@ public final class ObsPcRemoteClient {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             j.put("host", sp.getString("host", ""));
             j.put("port", sp.getInt("port", 4455));
-            j.put("password", sp.getString("password", ""));
+            j.put("password", SecretStore.decrypt(sp.getString("password", "")));
             j.put("recent", new JSONArray(sp.getString("recent", "[]")));
         } catch (Throwable t) {
             try {
@@ -267,7 +270,7 @@ public final class ObsPcRemoteClient {
             sp.edit()
                 .putString("host", cleanHost)
                 .putInt("port", port)
-                .putString("password", password != null ? password : "")
+                .putString("password", SecretStore.encrypt(password != null ? password : ""))
                 .putString("recent", next.toString())
                 .apply();
         } catch (Throwable ignored) {}
@@ -315,7 +318,11 @@ public final class ObsPcRemoteClient {
             Socket s = null;
             try {
                 if (tls) {
-                    s = SSLSocketFactory.getDefault().createSocket();
+                    SSLSocket ssl = (SSLSocket) SSLSocketFactory.getDefault().createSocket();
+                    SSLParameters sslParams = ssl.getSSLParameters();
+                    sslParams.setEndpointIdentificationAlgorithm("HTTPS");
+                    ssl.setSSLParameters(sslParams);
+                    s = ssl;
                 } else {
                     s = new Socket();
                 }
@@ -323,6 +330,13 @@ public final class ObsPcRemoteClient {
                 try { s.setReceiveBufferSize(512 * 1024); } catch (Throwable ignored) {}
                 s.connect(new InetSocketAddress(h, p), 5000);
                 s.setSoTimeout(5000);
+                if (tls) {
+                    SSLSocket ssl = (SSLSocket) s;
+                    ssl.startHandshake();
+                    if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(h, ssl.getSession())) {
+                        throw new IOException("Certificado TLS no coincide con el host: " + h);
+                    }
+                }
 
                 InputStream in = new BufferedInputStream(s.getInputStream(), 262144);
                 OutputStream out = s.getOutputStream();

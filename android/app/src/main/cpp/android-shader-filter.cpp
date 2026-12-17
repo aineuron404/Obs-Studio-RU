@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace {
 
@@ -183,6 +184,7 @@ struct ShaderFilter {
     float param_scale{1.0f};
     float elapsed_time{0.0f};
     int pixel_size{16};
+    std::string compiled;
 };
 
 const char *shader_name(void *) {
@@ -195,11 +197,46 @@ void shader_defaults(obs_data_t *settings) {
     obs_data_set_default_double(settings, "speed", 1.0);
     obs_data_set_default_double(settings, "param_scale", 1.0);
     obs_data_set_default_int(settings, "pixel_size", 16);
+    obs_data_set_default_string(settings, "expression", "float4(1.0 - src.rgb, src.a)");
 }
 
 void shader_update(void *data, obs_data_t *settings) {
     auto *f = static_cast<ShaderFilter *>(data);
-    f->preset = int(std::clamp<int64_t>(obs_data_get_int(settings, "preset"), 0, 11));
+    const int preset = int(std::clamp<int64_t>(obs_data_get_int(settings, "preset"), 0, 12));
+    std::string expr;
+    if (preset == 12) {
+        expr = obs_data_get_string(settings, "expression");
+        if (expr.empty() || expr.size() > 768 ||
+            expr.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789()_., +-*/") != std::string::npos ||
+            expr.find("//") != expr.npos || expr.find("/*") != expr.npos) return;
+    }
+    if (!f->effect || expr != f->compiled) {
+        std::string effect = kShaderFilterEffectSrc;
+        if (preset == 12) {
+            auto start = effect.find("// Sample the center");
+            auto end = effect.find("technique Draw", start);
+            effect.replace(start, end-start, "float4 src = image.Sample(linearSampler, uv);\n"
+                "return lerp(src, " + expr + ", intensity);\n}\n");
+        }
+        obs_enter_graphics();
+        char *err = nullptr;
+        auto *next = gs_effect_create(effect.c_str(), "android_shader_filter", &err);
+        if (err) { blog(LOG_WARNING,"[ShaderFilter] %s",err); bfree(err); }
+        if (next) {
+            if (f->effect) gs_effect_destroy(f->effect);
+            f->effect = next;
+            f->compiled = expr;
+            f->ep_uv_size = gs_effect_get_param_by_name(next, "uv_size");
+            f->ep_preset = gs_effect_get_param_by_name(next, "preset");
+            f->ep_intensity = gs_effect_get_param_by_name(next, "intensity");
+            f->ep_time = gs_effect_get_param_by_name(next, "elapsed_time");
+            f->ep_scale = gs_effect_get_param_by_name(next, "param_scale");
+            f->ep_pixel_size = gs_effect_get_param_by_name(next, "pixel_size");
+        }
+        obs_leave_graphics();
+        if (!next) return;
+    }
+    f->preset = preset;
     f->pixel_size = int(std::clamp<int64_t>(obs_data_get_int(settings, "pixel_size"), 2, 128));
     f->intensity = std::clamp(float(obs_data_get_double(settings, "intensity")), 0.0f, 1.0f);
     f->speed = std::clamp(float(obs_data_get_double(settings, "speed")), 0.0f, 5.0f);
@@ -210,7 +247,8 @@ bool shader_preset_changed(obs_properties_t *props, obs_property_t *, obs_data_t
     const auto preset = obs_data_get_int(settings, "preset");
     obs_property_set_visible(obs_properties_get(props, "pixel_size"), preset == 8);
     for (const char *name : {"intensity", "param_scale", "speed"})
-        obs_property_set_visible(obs_properties_get(props, name), preset < 8);
+        obs_property_set_visible(obs_properties_get(props, name), preset < 8 || preset == 12);
+    obs_property_set_visible(obs_properties_get(props, "expression"), preset == 12);
     return true;
 }
 
@@ -230,6 +268,9 @@ obs_properties_t *shader_properties(void *) {
     obs_property_list_add_int(list, "Espejo horizontal", 9);
     obs_property_list_add_int(list, "Espejo vertical", 10);
     obs_property_list_add_int(list, "Espejo horizontal y vertical", 11);
+    obs_property_list_add_int(list, "Shader personalizado · expresión float4", 12);
+    obs_property_set_visible(obs_properties_add_text(props, "expression",
+        "Código (src, uv, elapsed_time, param_scale)", OBS_TEXT_DEFAULT), false);
 
     obs_properties_add_float_slider(props, "intensity", "Intensidad", 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "param_scale", "Escala / Radio / Tono", 0.2, 3.0, 0.05);
@@ -242,22 +283,6 @@ obs_properties_t *shader_properties(void *) {
 void *shader_create(obs_data_t *settings, obs_source_t *source) {
     auto *f = new ShaderFilter();
     f->context = source;
-    obs_enter_graphics();
-    char *err = nullptr;
-    f->effect = gs_effect_create(kShaderFilterEffectSrc, "android_shader_filter", &err);
-    if (err) {
-        blog(LOG_ERROR, "[android-shader-filter] Effect compile error: %s", err);
-        bfree(err);
-    }
-    if (f->effect) {
-        f->ep_uv_size = gs_effect_get_param_by_name(f->effect, "uv_size");
-        f->ep_preset = gs_effect_get_param_by_name(f->effect, "preset");
-        f->ep_intensity = gs_effect_get_param_by_name(f->effect, "intensity");
-        f->ep_time = gs_effect_get_param_by_name(f->effect, "elapsed_time");
-        f->ep_scale = gs_effect_get_param_by_name(f->effect, "param_scale");
-        f->ep_pixel_size = gs_effect_get_param_by_name(f->effect, "pixel_size");
-    }
-    obs_leave_graphics();
     shader_update(f, settings);
     return f;
 }
@@ -276,14 +301,14 @@ void shader_destroy(void *data) {
 
 void shader_tick(void *data, float seconds) {
     auto *f = static_cast<ShaderFilter *>(data);
-    if (!f) return;
+    if (!f || f->speed == 0 || (f->preset >= 8 && f->preset < 12)) return;
     f->elapsed_time += seconds * f->speed;
     if (f->elapsed_time > 10000.0f) f->elapsed_time -= 10000.0f;
 }
 
 void shader_render(void *data, gs_effect_t *) {
     auto *f = static_cast<ShaderFilter *>(data);
-    if (!f || !f->context || !f->effect || (f->preset < 8 && f->intensity <= 0.001f)) {
+    if (!f || !f->context || !f->effect || ((f->preset < 8 || f->preset == 12) && f->intensity <= 0.001f)) {
         if (f && f->context) obs_source_skip_video_filter(f->context);
         return;
     }
@@ -330,3 +355,16 @@ void android_shader_filter_register() {
     info.video_render = shader_render;
     obs_register_source(&info);
 }
+
+#ifdef OBS_ANDROID_EGM_TEST
+bool android_test_shader_expression() {
+    auto *s = obs_data_create();
+    shader_defaults(s);
+    obs_data_set_int(s, "preset", 12);
+    auto *f = static_cast<ShaderFilter *>(shader_create(s,nullptr));
+    bool compiled = f && f->effect && f->preset == 12;
+    shader_destroy(f);
+    obs_data_release(s);
+    return compiled;
+}
+#endif

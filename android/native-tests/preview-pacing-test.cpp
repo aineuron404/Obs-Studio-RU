@@ -5,9 +5,8 @@
 int main()
 {
     for (int input = 30; input <= 60; input += 30) {
-        const int limits[] = {5, 10, 12, 15};
-        for (int index = 0; index < 4; ++index) {
-            const int limit = limits[index];
+        const int limits[] = {5, 6, 10, 12, 15, 24, 30};
+        for (int limit : limits) {
             unsigned long long next = 0;
             int rendered = 0;
             for (int frame = 0; frame < input * 10; ++frame) {

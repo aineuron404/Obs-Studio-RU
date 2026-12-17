@@ -429,7 +429,7 @@ void bg_destroy(void *data)
 	delete f;
 }
 
-void upload_and_smooth_mask_if_ready(BgRemovalFilter *f)
+void upload_and_smooth_mask_if_ready(BgRemovalFilter *f, float temporal_smooth)
 {
 	std::vector<uint8_t> local_mask;
 	uint32_t mw = 0, mh = 0;
@@ -482,7 +482,7 @@ void upload_and_smooth_mask_if_ready(BgRemovalFilter *f)
 		gs_effect_set_texture(f->p_mask_tex, f->raw_mask_tex);
 		gs_effect_set_texture(f->p_prev_mask_tex, prev_tex);
 		gs_effect_set_vec2(f->p_texel_size, &tsz);
-		gs_effect_set_float(f->p_temporal_alpha, f->smooth_initialized ? f->temporal_smooth : 0.0f);
+		gs_effect_set_float(f->p_temporal_alpha, f->smooth_initialized ? temporal_smooth : 0.0f);
 		while (gs_effect_loop(f->effect, "SmoothMask")) {
 			gs_draw_sprite(f->raw_mask_tex, 0, mw, mh);
 		}
@@ -543,7 +543,7 @@ void bg_video_render(void *data, gs_effect_t *)
 
 	// Snapshot filter settings cleanly under lock
 	int bg_mode = 0, infer_fps = 24;
-	float threshold = 0.5f, feather = 0.35f, blur_strength = 0.7f, despill = 0.2f;
+	float threshold = 0.5f, feather = 0.35f, blur_strength = 0.7f, despill = 0.2f, temporal_smooth = 0.55f;
 	vec4 bg_color{};
 	{
 		std::lock_guard<std::mutex> lock(f->settings_mutex);
@@ -553,6 +553,7 @@ void bg_video_render(void *data, gs_effect_t *)
 		feather = f->feather;
 		blur_strength = f->blur_strength;
 		despill = f->despill;
+		temporal_smooth = f->temporal_smooth;
 		bg_color = f->bg_color;
 	}
 
@@ -620,7 +621,7 @@ void bg_video_render(void *data, gs_effect_t *)
 	}
 
 	// Upload & temporally smooth newest ML Kit mask if one arrived
-	upload_and_smooth_mask_if_ready(f);
+	upload_and_smooth_mask_if_ready(f, temporal_smooth);
 
 	gs_texture_t *mask_tex = f->smooth_initialized
 		? gs_texrender_get_texture(f->smooth_tr[f->smooth_idx])
@@ -806,7 +807,8 @@ Java_org_obsandroid_port_NativeBridge_pushBgMask(JNIEnv *env, jclass, jlong inst
 	if (!maskBytes || width <= 0 || height <= 0)
 		return;
 	jsize len = env->GetArrayLength(maskBytes);
-	if (len < jsize(width * height))
+	const int64_t expected = int64_t(width) * int64_t(height);
+	if (expected <= 0 || expected > int64_t(len))
 		return;
 	jbyte *ptr = env->GetByteArrayElements(maskBytes, nullptr);
 	if (!ptr)

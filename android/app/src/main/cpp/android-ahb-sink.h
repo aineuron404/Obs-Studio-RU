@@ -14,6 +14,8 @@ enum class AndroidOesBlitMode {
     OpaqueLinear = 0,     // RGB with alpha=1.0, GL_LINEAR
     PreserveAlphaLinear,  // RGBA as-is, GL_LINEAR
     SideBySideAlphaPack,  // Left half RGB + right half alpha in R, GL_NEAREST
+    VerticalDualBgAlpha,  // Top half over black + bottom half over white -> straight RGBA, GL_NEAREST
+    ChromaKeyAlpha,       // Live page with reserved key color #0102fd -> transparent, GL_NEAREST
 };
 
 bool android_oes_ensure_ready();
@@ -44,6 +46,7 @@ struct AndroidAhbSink {
     std::unordered_map<uint64_t, std::list<CachedImage>::iterator> img_index;
 
     void clear_img_cache();
+    void release_imports();
     void destroy_gl_resources();
 
     // Blits an AHardwareBuffer into obs_tex (creating/resizing obs_tex as needed).

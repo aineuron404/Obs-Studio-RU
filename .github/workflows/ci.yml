@@ -1,0 +1,76 @@
+name: OBS Android Port CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  lock-and-native-tests:
+    name: Lockfile, C++ Host Tests & JVM Protocol Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate dependencies-lock.json & source-lock.json
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          lock = json.loads(pathlib.Path("dependencies-lock.json").read_text(encoding="utf-8"))
+          assert lock["sources"], "sources list is empty"
+          for src in lock["sources"]:
+              assert src.get("name") and src.get("url") and src.get("commit"), f"Missing pin fields in {src}"
+          for tool_name in ("w64devkit", "swigwin"):
+              tool = lock["hostTools"][tool_name]
+              assert len(tool["sha256"]) == 64, f"Missing SHA-256 for {tool_name}"
+          print(f"Validated {len(lock['sources'])} pinned sources and host tool checksums.")
+          PY
+
+      - name: Run C++ host regression tests
+        run: |
+          g++ -std=c++17 -O2 -pthread android/native-tests/session-gate-test.cpp -o /tmp/session-gate-test
+          /tmp/session-gate-test
+          g++ -std=c++17 -O2 android/native-tests/bitrate-policy-test.cpp -o /tmp/bitrate-policy-test
+          /tmp/bitrate-policy-test
+          g++ -std=c++17 -O2 android/native-tests/move-motion-test.cpp -o /tmp/move-motion-test
+          /tmp/move-motion-test
+          g++ -std=c++17 -O2 -I android/app/src/main/cpp android/native-tests/uvc-frame-rate-test.cpp -o /tmp/uvc-frame-rate-test
+          /tmp/uvc-frame-rate-test
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Run ThermalBudget & Cadence JVM tests
+        run: |
+          mkdir -p /tmp/thermal-classes /tmp/cadence-classes
+          javac -encoding UTF-8 -d /tmp/thermal-classes \
+            android/app/src/main/java/org/obsandroid/port/ThermalBudget.java \
+            android/app/src/main/java/org/obsandroid/port/BrowserFrameGate.java \
+            android/native-tests/ThermalBudgetTest.java
+          java -cp /tmp/thermal-classes org.obsandroid.port.ThermalBudgetTest
+          javac -encoding UTF-8 -d /tmp/cadence-classes \
+            android/native-tests/cadence/Handler.java \
+            android/native-tests/cadence/Looper.java \
+            android/app/src/main/java/org/obsandroid/port/FrameCadence.java \
+            android/app/src/main/java/org/obsandroid/port/LatestImagePump.java \
+            android/native-tests/cadence/CadenceTest.java
+          java -cp /tmp/cadence-classes org.obsandroid.port.CadenceTest
+
+  flutter-ui:
+    name: Flutter Analyze & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.4'
+          channel: 'stable'
+      - name: Flutter pub get, analyze & test
+        working-directory: flutter_ui
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test

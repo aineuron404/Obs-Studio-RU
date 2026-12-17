@@ -6,11 +6,14 @@ import 'services/obs_bridge.dart';
 import 'services/stream_platforms.dart';
 import 'theme/obs_theme.dart';
 import 'widgets/studio_pro_widgets.dart';
+import 'widgets/mobile_plugins.dart';
 import 'widgets/studio_sheets.dart';
 import 'widgets/text_prompt_dialog.dart';
 import 'widgets/live_graphics_panel.dart';
 import 'widgets/director_deck_sheet.dart';
 import 'widgets/pc_remote_studio_screen.dart';
+import 'widgets/production_tools_sheet.dart';
+import 'widgets/mobile_performance.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -154,6 +157,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   bool _safeLockActive = false;
   bool _safeLockPausePreview = true;
   bool _safeLockDimScreen = true;
+  bool _oneHand = false;
 
   @override
   void initState() {
@@ -161,8 +165,53 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 6, vsync: this);
     _tabController.addListener(_onTabChanged);
+    unawaited(_restoreOneHand());
     _initSession();
   }
+
+  Future<void> _restoreOneHand() async {
+    try {
+      final enabled = await _bridge.oneHand();
+      if (mounted && enabled) setState(() => _oneHand = true);
+    } on PlatformException {
+      // Leave the standard layout available during a session change.
+    } on MissingPluginException {
+      // Widget preview without the Android host.
+    }
+  }
+
+  Future<void> _openMobilePerformance() async {
+    await _withDockSuspended(() async {
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context, isScrollControlled: true, useSafeArea: true,
+        backgroundColor: _p.bgBase,
+        builder: (_) => MobilePerformanceSheet(
+          palette: _p, bridge: _bridge, oneHand: _oneHand,
+          onLayout: (enabled) { if (mounted) setState(() => _oneHand = enabled); },
+        ),
+      );
+    });
+  }
+
+  Widget _thumbBar() => Material(
+    color: _p.bgBase,
+    child: SafeArea(top: false, child: Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        for (final item in <(String,IconData,VoidCallback)>[
+          ('Escenas', Icons.layers_outlined, () => _tabController.animateTo(0)),
+          ('Audio', Icons.graphic_eq, () => _tabController.animateTo(2)),
+          ('Director', Icons.grid_view_rounded, _openDirectorDeck),
+          ('Rendimiento', Icons.speed, _openMobilePerformance),
+          ('Bloquear', Icons.lock_outline, _enterSafeLock),
+        ])
+          IconButton(tooltip: item.$1, onPressed: item.$3, color: _p.text,
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            icon: Icon(item.$2)),
+      ],
+    )),
+  );
 
   void _onTabChanged() {
     if (!mounted) return;
@@ -275,10 +324,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
     await _refreshState();
     if (!mounted) return;
-    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _syncStateTimer();
+  }
+
+  void _syncStateTimer() {
+    if (!_foreground) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      return;
+    }
+    _pollTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       if (_pollInFlight != null) return;
       final now = _pollClock.elapsedMilliseconds;
-      final reducedPolling = !_foreground || _safeLockActive;
+      final reducedPolling = _safeLockActive;
       if (reducedPolling && now - _lastPollMs < 2000) return;
       final full = !reducedPolling && now - _lastFullPollMs >= 3000;
       unawaited(_pollState(includeSceneDetails: full || !_state.connected));
@@ -403,6 +461,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    _syncStateTimer();
+    if (_foreground) _syncPcShotLoop();
     _syncVuMeterTimer();
     if (state == AppLifecycleState.resumed) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -600,6 +660,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   );
 
   void _syncPcShotLoop() {
+    // Let an outstanding screenshot finish on pause. Keeping the busy flag
+    // until the loop exits prevents two loops after a fast pause/resume.
+    if (!_foreground) return;
     final wantShots = _state.pcRemoteMode && !_safeLockActive;
     if (wantShots && !_pcShotLoopActive) {
       _pcShotLoopActive = true;
@@ -610,7 +673,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _runPcShotLoop() async {
-    while (_pcShotLoopActive && mounted && _state.pcRemoteMode && !_safeLockActive) {
+    while (_pcShotLoopActive && mounted && _foreground && _state.pcRemoteMode && !_safeLockActive) {
       final sw = Stopwatch()..start();
       final progScene = _state.activeScene;
       final studio = _state.studioMode;
@@ -692,9 +755,6 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Future<void> _confirmAndSwitchToDesktop() =>
       _confirmAndSwitchToMode('qt', 'Escritorio (Qt)');
 
-  Future<void> _confirmAndSwitchToCompose() =>
-      _confirmAndSwitchToMode('compose', 'Compose KMP (Nativo)');
-
   Future<void> _confirmAndSwitchToMode(String targetMode, String label) async {
     final outputs = await _bridge.getMultistream();
     if (!mounted) return;
@@ -744,11 +804,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         if (!recording.ok) throw StateError(recording.error);
       }
-      if (targetMode == 'compose') {
-        await _bridge.switchToCompose();
-      } else {
-        await _bridge.switchToDesktop();
-      }
+      await _bridge.switchToDesktop();
     } catch (error) {
       _showSnack('No se pudo abrir $label: $error', isError: true);
       await _ensurePreviewAttached();
@@ -981,7 +1037,6 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             onUiModeChanged: (m) => setState(() => _defaultUiMode = m),
             onThemeChanged: widget.onThemeChanged,
             onSwitchDesktop: _confirmAndSwitchToDesktop,
-            onSwitchCompose: _confirmAndSwitchToCompose,
             onOpenSafeLock: _enterSafeLock,
             onOpenPcRemote: _openPcRemoteStudio,
           ),
@@ -1102,6 +1157,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         children: [
           Scaffold(
             resizeToAvoidBottomInset: false,
+            bottomNavigationBar: _oneHand && !_dockExpanded && size.height >= 480 && size.width >= 260
+                ? _thumbBar() : null,
             body: SafeArea(
               child: _dockExpanded
                   ? Column(
@@ -1203,7 +1260,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       child: _buildMoscasBar(),
                                     ),
                                     const SizedBox(height: 6),
-                                    Padding(
+                                    if (!_oneHand || size.height < 640) Padding(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 10,
                                       ),
@@ -1221,6 +1278,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         child: _buildControlDeck(),
                                       ),
                                     ),
+                                    if (_oneHand && size.height >= 640)
+                                      Padding(padding: const EdgeInsets.symmetric(horizontal: 10),
+                                          child: _buildTransportBar()),
                                   ],
                                 ),
                         ),
@@ -1380,96 +1440,177 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 style: TextStyle(color: Color(0xFFE5AF24), fontSize: 11.5),
               ),
             ),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              backgroundColor: _p.bgButton,
-              foregroundColor: _p.text,
-              side: BorderSide(color: _p.borderStrong),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(4),
+          Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * 0.72,
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              minimumSize: const Size(0, 30),
-            ),
-            onPressed: _confirmAndSwitchToCompose,
-            icon: Icon(Icons.bolt_rounded, size: 14, color: _p.primaryLight),
-            label: const Text(
-              'Compose',
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-            ),
-          ),
-          const SizedBox(width: 4),
-          if (_hasDesktopFallback)
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                backgroundColor: _p.bgButton,
-                foregroundColor: _p.text,
-                side: BorderSide(color: _p.borderStrong),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(4),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_hasDesktopFallback)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: _p.bgButton,
+                          foregroundColor: _p.text,
+                          side: BorderSide(color: _p.borderStrong),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 4,
+                          ),
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _confirmAndSwitchToDesktop,
+                        icon: Icon(
+                          Icons.desktop_windows_rounded,
+                          size: 13,
+                          color: _p.primaryLight,
+                        ),
+                        label: Text(
+                          MediaQuery.sizeOf(context).width < 420
+                              ? 'Qt'
+                              : 'Escritorio',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 2),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      tooltip: 'Modo Directo Seguro (Bloquear pantalla)',
+                      onPressed: _enterSafeLock,
+                      icon: Icon(
+                        Icons.lock_outline_rounded,
+                        size: 18,
+                        color: _p.recAmber,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      tooltip: 'Rendimiento y modo de una mano',
+                      onPressed: _openMobilePerformance,
+                      icon: Icon(Icons.speed, size: 19, color: _p.primaryLight),
+                    ),
+                    IconButton(
+                      tooltip: 'Director Deck en Vivo',
+                      onPressed: _openDirectorDeck,
+                      icon: Icon(
+                        Icons.grid_view_rounded,
+                        size: 18,
+                        color: _p.primaryLight,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      tooltip: _state.pcRemoteMode
+                          ? 'Conectado a OBS de PC (${_state.pcRemoteHost})'
+                          : 'Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)',
+                      onPressed: _openPcRemoteStudio,
+                      icon: Icon(
+                        Icons.desktop_windows_rounded,
+                        size: 18,
+                        color: _state.pcRemoteMode ? _p.activeGreen : _p.text,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      tooltip: 'Plugins y automatización',
+                      onPressed: () => _withDockSuspended(() => showMobilePlugins(context,
+                        _state.scenes.toList(), _state.audio.map((a) => a.name).toList())),
+                      icon: Icon(Icons.extension_outlined, size: 18, color: _p.text),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      tooltip:
+                          'Herramientas de Producción (Diagnóstico, Replay, ISO, SRT, NDI, HDMI, PTZ)',
+                      onPressed: _openProductionTools,
+                      icon: Icon(
+                        Icons.handyman_rounded,
+                        size: 18,
+                        color: _p.text,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      tooltip: 'Control Remoto Web / WS v5 (QR)',
+                      onPressed: _bridge.openWebRemoteQr,
+                      icon: Icon(
+                        Icons.qr_code_2_rounded,
+                        size: 18,
+                        color: _p.text,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      tooltip: 'Ajustes',
+                      onPressed: _openFullSettingsDialog,
+                      icon: Icon(
+                        Icons.settings_rounded,
+                        size: 18,
+                        color: _p.text,
+                      ),
+                    ),
+                  ],
                 ),
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                minimumSize: const Size(0, 30),
-              ),
-              onPressed: _confirmAndSwitchToDesktop,
-              icon: Icon(
-                Icons.desktop_windows_rounded,
-                size: 14,
-                color: _p.primaryLight,
-              ),
-              label: const Text(
-                'Escritorio',
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
               ),
             ),
-          const SizedBox(width: 4),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Modo Directo Seguro (Bloquear pantalla)',
-            onPressed: _enterSafeLock,
-            icon: Icon(
-              Icons.lock_outline_rounded,
-              size: 19,
-              color: _p.recAmber,
-            ),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Director Deck en Vivo',
-            onPressed: _openDirectorDeck,
-            icon: Icon(
-              Icons.grid_view_rounded,
-              size: 19,
-              color: _p.primaryLight,
-            ),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: _state.pcRemoteMode
-                ? 'Conectado a OBS de PC (${_state.pcRemoteHost})'
-                : 'Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)',
-            onPressed: _openPcRemoteStudio,
-            icon: Icon(
-              Icons.desktop_windows_rounded,
-              size: 19,
-              color: _state.pcRemoteMode ? _p.activeGreen : _p.text,
-            ),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Control Remoto Web / WS v5 (QR)',
-            onPressed: _bridge.openWebRemoteQr,
-            icon: Icon(Icons.qr_code_2_rounded, size: 19, color: _p.text),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Ajustes',
-            onPressed: _openFullSettingsDialog,
-            icon: Icon(Icons.settings_rounded, size: 19, color: _p.text),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _openProductionTools() async {
+    await _withDockSuspended(() async {
+      await showProductionToolsSheet(
+        context: context,
+        bridge: _bridge,
+        palette: _p,
+        sceneSources: _state.sources.map((s) => s.name).toList(),
+        onOpenWebRemoteQr: _bridge.openWebRemoteQr,
+      );
+    });
   }
 
   Future<void> _openPcRemoteStudio() async {
@@ -3890,7 +4031,6 @@ class ObsSettingsScreen extends StatefulWidget {
   final ValueChanged<String> onUiModeChanged;
   final ValueChanged<String> onThemeChanged;
   final Future<void> Function() onSwitchDesktop;
-  final Future<void> Function() onSwitchCompose;
   final Future<void> Function() onOpenSafeLock;
   final Future<void> Function() onOpenPcRemote;
 
@@ -3905,7 +4045,6 @@ class ObsSettingsScreen extends StatefulWidget {
     required this.onUiModeChanged,
     required this.onThemeChanged,
     required this.onSwitchDesktop,
-    required this.onSwitchCompose,
     required this.onOpenSafeLock,
     required this.onOpenPcRemote,
   });
@@ -4631,17 +4770,12 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
               label: Text('Flutter'),
             ),
             ButtonSegment(
-              value: 'compose',
-              icon: Icon(Icons.bolt_rounded),
-              label: Text('Compose'),
-            ),
-            ButtonSegment(
               value: 'qt',
               icon: Icon(Icons.desktop_windows_rounded),
               label: Text('Qt'),
             ),
           ],
-          selected: {_uiMode},
+          selected: {_uiMode == 'qt' ? 'qt' : 'flutter'},
           onSelectionChanged: (s) => setState(() => _uiMode = s.first),
         ),
         const SizedBox(height: 16),
@@ -4691,15 +4825,6 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           label: const Text('Vista Flotante PiP (Programa / Cámara)'),
         ),
         const SizedBox(height: 12),
-        FilledButton.tonalIcon(
-          onPressed: () async {
-            Navigator.pop(context);
-            await widget.onSwitchCompose();
-          },
-          icon: const Icon(Icons.bolt_rounded),
-          label: const Text('Cambiar ahora a Compose KMP (Nativo)'),
-        ),
-        const SizedBox(height: 8),
         if (widget.hasDesktopFallback)
           FilledButton.tonalIcon(
             onPressed: () async {
@@ -4796,6 +4921,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
   Timer? _clockTimer;
   Timer? _holdTimer;
   String _clockText = '';
+  bool _blackout = false;
   int _elapsedSecs = 0;
   bool _holding = false;
   double _holdProgress = 0.0;
@@ -4804,6 +4930,11 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
   void initState() {
     super.initState();
     _clockText = _formatNow();
+    _startClock();
+  }
+
+  void _startClock() {
+    _clockTimer?.cancel();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() {
@@ -4890,6 +5021,19 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
       badgeColor = const Color(0xFF60A5FA);
     }
 
+    if (_blackout) {
+      return Semantics(
+        label: 'Toca para mostrar los controles de bloqueo',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            setState(() => _blackout = false);
+            _startClock();
+          },
+          child: const ColoredBox(color: Colors.black, child: SizedBox.expand()),
+        ),
+      );
+    }
     final dim = widget.dimScreen;
     final textAlpha = dim ? 0.78 : 1.0;
     final drift = _driftOffsets[(_elapsedSecs ~/ 60) % _driftOffsets.length];
@@ -5055,6 +5199,16 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                   fontSize: 11,
                                 ),
                               ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () {
+                                if (!widget.dimScreen) widget.onDimScreenChanged(true);
+                                if (!widget.pausePreview) widget.onPausePreviewChanged(true);
+                                _clockTimer?.cancel();
+                                setState(() => _blackout = true);
+                              },
+                              icon: const Icon(Icons.brightness_1),
+                              label: const Text('Pantalla negra · toca para volver'),
                             ),
                             CheckboxListTile(
                               dense: true,

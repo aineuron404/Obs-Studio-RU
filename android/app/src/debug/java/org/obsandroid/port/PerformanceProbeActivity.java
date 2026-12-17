@@ -56,6 +56,31 @@ public final class PerformanceProbeActivity extends Activity {
         java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
             java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
+
+    // Reuse the append-only trace. Holding an hour of JSON objects in memory
+    // during the run distorts the very memory measurement we want to collect.
+    private static void finishTrace(File destination, JSONObject report, File trace, int count) throws Exception {
+        File temporary = new File(destination.getPath() + ".tmp");
+        String metadata = report.toString();
+        try (java.io.BufferedWriter writer = java.nio.file.Files.newBufferedWriter(temporary.toPath())) {
+            writer.write(metadata, 0, metadata.length() - 1);
+            if (report.length() > 0) writer.write(',');
+            writer.write("\"samples\":[");
+            if (count > 0) {
+                try (java.io.BufferedReader reader = java.nio.file.Files.newBufferedReader(trace.toPath())) {
+                    for (int i = 0; i < count; i++) {
+                        String line = reader.readLine();
+                        if (line == null) throw new java.io.IOException("Missing sample " + i);
+                        if (i > 0) writer.write(',');
+                        writer.write(line);
+                    }
+                }
+            }
+            writer.write("]}");
+        }
+        java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -83,6 +108,17 @@ public final class PerformanceProbeActivity extends Activity {
         final String selectedMode = mode;
         final int duration = Math.max(12, Math.min(3600, getIntent().getIntExtra("seconds", 15)));
         WebRemoteServer.ensureStarted(this);
+        if ("mobile_plugins".equals(selectedMode) && getPackageName().equals("org.obsandroid.port.egmtest")) {
+            new Thread(()->{
+                try {
+                    JSONObject result = new JSONObject(command("{\"action\":\"mobile_plugins\"}"));
+                    result.put("run_id",System.currentTimeMillis());
+                    writeAtomic(new File(getFilesDir(),"mobile-plugins.json"),result);
+                } catch(Exception e) { android.util.Log.e("ObsMobilePlugins","Probe failed",e); }
+                runOnUiThread(this::finish);
+            },"OBS-PluginCheck").start();
+            return;
+        }
         if ("editor".equals(selectedMode) || "vertical_editor".equals(selectedMode)) {
             boolean vertical = "vertical_editor".equals(selectedMode);
             String testAction = vertical ? "test_vertical_layout" : "test_editor_transform";
@@ -104,7 +140,8 @@ public final class PerformanceProbeActivity extends Activity {
         attach(run);
         new Thread(() -> {
             JSONObject report = new JSONObject();
-            JSONArray samples = new JSONArray();
+            int count = 0;
+            File traceFile = new File(getFilesDir(), "performance-" + selectedMode + ".ndjson");
             File destination = new File(getFilesDir(), "performance-" + selectedMode + ".json");
             boolean ownsProbe = false;
             try {
@@ -133,7 +170,10 @@ public final class PerformanceProbeActivity extends Activity {
                     JSONObject sample = new JSONObject(command("{\"action\":\"sample\"}"));
                     sample.put("second", second + 1);
                     sample.put("health", new JSONObject(QtObsActivity.getDeviceHealthJson()));
-                    samples.put(sample);
+                    try (FileOutputStream trace = new FileOutputStream(traceFile, second != 0)) {
+                        trace.write((sample.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                    ++count;
                     if (!sample.optBoolean("ok"))
                         throw new IllegalStateException(sample.optString("error", "La prueba de OBS dejó de responder."));
                     if (second >= 15 && ("camera".equals(selectedMode) || "screen_camera".equals(selectedMode)) && sample.optInt("camera_width") == 0)
@@ -166,12 +206,8 @@ public final class PerformanceProbeActivity extends Activity {
                         if (second == 9) command("{\"action\":\"visibility\",\"visible\":true}");
                         if (second == 15) command("{\"action\":\"resize\",\"width\":640,\"height\":360}");
                     }
-                    report.put("samples", samples);
-                    try (FileOutputStream trace = new FileOutputStream(new File(getFilesDir(), "performance-" + selectedMode + ".ndjson"), second != 0)) {
-                        trace.write((sample.toString() + "\n").getBytes(StandardCharsets.UTF_8));
-                    }
                     JSONObject progress = new JSONObject().put("run_id", report.getLong("run_id"))
-                        .put("mode", selectedMode).put("count", samples.length()).put("last", sample);
+                        .put("mode", selectedMode).put("count", count).put("last", sample);
                     writeAtomic(new File(getFilesDir(), "performance-" + selectedMode + "-progress.json"), progress);
                 }
                 report.put("completed", !run.stopRequested);
@@ -184,7 +220,7 @@ public final class PerformanceProbeActivity extends Activity {
                     catch (Exception ignored) { }
                 }
             }
-            try { writeAtomic(destination, report); } catch (Exception error) { android.util.Log.e("ObsPerformanceProbe", "Report write failed", error); }
+            try { finishTrace(destination, report, traceFile, count); } catch (Exception error) { android.util.Log.e("ObsPerformanceProbe", "Report write failed", error); }
             runOnUiThread(() -> {
                 activeRun.compareAndSet(run, null);
                 PerformanceProbeActivity screen = visibleProbe.get();

@@ -1,0 +1,628 @@
+diff --git a/libobs/media-io/video-io.c b/libobs/media-io/video-io.c
+--- a/libobs/media-io/video-io.c
++++ b/libobs/media-io/video-io.c
+@@ -226,12 +226,14 @@
+ 	if (video->info.cache_size > MAX_CACHE_SIZE)
+ 		video->info.cache_size = MAX_CACHE_SIZE;
+ 
++#ifndef __ANDROID__
+ 	for (size_t i = 0; i < video->info.cache_size; i++) {
+ 		struct video_frame *frame;
+ 		frame = (struct video_frame *)&video->cache[i];
+ 
+ 		video_frame_init(frame, video->info.format, video->info.width, video->info.height);
+ 	}
++#endif
+ 
+ 	video->available_frames = video->info.cache_size;
+ }
+@@ -530,6 +532,13 @@
+ 		}
+ 
+ 		cfi = &video->cache[video->last_added];
++#ifdef __ANDROID__
++		/* Surface encoders bypass this CPU cache. Allocate only slots
++		 * actually requested by a raw consumer, under data_mutex. */
++		if (!cfi->frame.data[0])
++			video_frame_init((struct video_frame *)&cfi->frame, video->info.format, video->info.width,
++					 video->info.height);
++#endif
+ 		cfi->frame.timestamp = timestamp;
+ 		cfi->count = count;
+ 		cfi->skipped = 0;
+diff --git a/libobs/obs-android.c b/libobs/obs-android.c
+--- a/libobs/obs-android.c
++++ b/libobs/obs-android.c
+@@ -1,18 +1,47 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later */
+ #include "obs-internal.h"
+ #include "util/platform-android.h"
++#include "util/android-live.h"
+ #include <android/keycodes.h>
+ #include <sys/utsname.h>
+ #include <unistd.h>
+ 
+ static volatile long android_preview_fps = 15;
+ static volatile long android_app_foreground = 1;
++static pthread_mutex_t preview_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t preview_changed = PTHREAD_COND_INITIALIZER_MONOTONIC_NP;
++static volatile long preview_generation;
++
++long obs_android_preview_generation(void)
++{
++    return os_atomic_load_long(&preview_generation);
++}
++
++void obs_android_wake_preview(void)
++{
++    pthread_mutex_lock(&preview_mutex);
++    os_atomic_inc_long(&preview_generation);
++    pthread_cond_signal(&preview_changed);
++    pthread_mutex_unlock(&preview_mutex);
++}
++
++void obs_android_wait_preview(long generation, uint64_t deadline)
++{
++    struct timespec end = {.tv_sec = deadline / 1000000000ULL, .tv_nsec = deadline % 1000000000ULL};
++    pthread_mutex_lock(&preview_mutex);
++    while (generation == obs_android_preview_generation()) {
++        if (pthread_cond_timedwait(&preview_changed, &preview_mutex, &end) != 0)
++            break;
++    }
++    pthread_mutex_unlock(&preview_mutex);
++}
+ 
+ void obs_android_set_preview_fps(int fps)
+ {
+     if (fps < 5) fps = 5;
+     if (fps > 30) fps = 30;
+     os_atomic_set_long(&android_preview_fps, fps);
++    obs_android_wake_preview();
+ }
+ 
+ int obs_android_get_preview_fps(void)
+@@ -23,6 +52,7 @@
+ void obs_android_set_app_foreground(bool foreground)
+ {
+     os_atomic_set_long(&android_app_foreground, foreground ? 1 : 0);
++    obs_android_wake_preview();
+ }
+ 
+ bool obs_android_is_app_foreground(void)
+diff --git a/libobs/obs-display.c b/libobs/obs-display.c
+--- a/libobs/obs-display.c
++++ b/libobs/obs-display.c
+@@ -21,6 +21,25 @@
+ #ifdef __ANDROID__
+ #include "util/platform-android.h"
+ #include "util/android-preview-pacing.h"
++#include "util/android-live.h"
++
++static volatile long program_displays;
++
++bool obs_android_program_display_active(void)
++{
++	return os_atomic_load_long(&program_displays) > 0;
++}
++
++void obs_android_mark_program_display(struct obs_display *display)
++{
++	pthread_mutex_lock(&display->draw_info_mutex);
++	if (!display->android_program) {
++		display->android_program = true;
++		os_atomic_inc_long(&program_displays);
++	}
++	pthread_mutex_unlock(&display->draw_info_mutex);
++	obs_android_wake_preview();
++}
+ #endif
+ 
+ bool obs_display_init(struct obs_display *display, const struct gs_init_data *graphics_data)
+@@ -92,6 +111,10 @@
+ 
+ void obs_display_free(obs_display_t *display)
+ {
++#ifdef __ANDROID__
++	if (display->android_program)
++		os_atomic_dec_long(&program_displays);
++#endif
+ 	pthread_mutex_destroy(&display->draw_callbacks_mutex);
+ 	pthread_mutex_destroy(&display->draw_info_mutex);
+ 	da_free(display->draw_callbacks);
+@@ -256,7 +279,9 @@
+ 
+ #ifdef __ANDROID__
+ 	const uint64_t now = os_gettime_ns();
+-	const bool urgent = cx != display->cx || cy != display->cy || update_color_space;
++	const unsigned fps = (unsigned)obs_android_get_preview_fps();
++	const bool urgent = display->android_program || fps > display->last_preview_fps ||
++			    cx != display->cx || cy != display->cy || update_color_space;
+ 	if (!obs_android_preview_due(now, display->next_preview_render_ns, urgent)) {
+ 		pthread_mutex_unlock(&display->draw_info_mutex);
+ 		return;
+@@ -271,7 +296,8 @@
+ 
+ 	if (render_display_begin(display, cx, cy, update_color_space)) {
+ #ifdef __ANDROID__
+-		const uint64_t interval = 1000000000ULL / (unsigned)obs_android_get_preview_fps();
++		const uint64_t interval = 1000000000ULL / fps;
++		display->last_preview_fps = fps;
+ 		display->next_preview_render_ns = urgent ? now + interval
+ 			: obs_android_preview_next(now, display->next_preview_render_ns, interval);
+ #endif
+diff --git a/libobs/obs-encoder.c b/libobs/obs-encoder.c
+--- a/libobs/obs-encoder.c
++++ b/libobs/obs-encoder.c
+@@ -366,7 +366,7 @@
+ 	return (a / gcd(a, b)) * b;
+ }
+ 
+-static void add_connection(struct obs_encoder *encoder)
++static bool add_connection(struct obs_encoder *encoder)
+ {
+ 	if (encoder->info.type == OBS_ENCODER_AUDIO) {
+ 		struct audio_convert_info audio_info = {0};
+@@ -378,7 +378,11 @@
+ 		get_video_info(encoder, &info);
+ 
+ 		if (gpu_encode_available(encoder)) {
+-			start_gpu_encode(encoder);
++#ifdef __ANDROID__
++			os_atomic_set_bool(&encoder->gpu_error_pending, false);
++#endif
++			if (!start_gpu_encode(encoder))
++				return false;
+ 		} else {
+ 			start_raw_video(encoder->media, &info, encoder->frame_rate_divisor, receive_video, encoder);
+ 		}
+@@ -407,6 +411,7 @@
+ 	}
+ 
+ 	set_encoder_active(encoder, true);
++	return true;
+ }
+ 
+ void obs_encoder_group_actually_destroy(obs_encoder_group_t *group);
+@@ -806,13 +811,17 @@
+ 	pthread_mutex_unlock(&pause->mutex);
+ }
+ 
+-static inline void obs_encoder_start_internal(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
++static inline bool obs_encoder_start_internal(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
+ {
+ 	struct encoder_callback cb = {false, new_packet, param};
+ 	bool first = false;
+ 
+ 	if (!encoder->context.data || !encoder->media)
+-		return;
++		return false;
++#ifdef __ANDROID__
++	if (encoder_active(encoder) && os_atomic_load_bool(&encoder->gpu_error_pending))
++		return false;
++#endif
+ 
+ 	pthread_mutex_lock(&encoder->callbacks_mutex);
+ 
+@@ -829,20 +838,30 @@
+ 		pause_reset(&encoder->pause);
+ 
+ 		encoder->cur_pts = 0;
+-		add_connection(encoder);
+-	}
+-}
+-
+-void obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
++		if (!add_connection(encoder)) {
++			pthread_mutex_lock(&encoder->callbacks_mutex);
++			da_clear(encoder->callbacks);
++			pthread_mutex_unlock(&encoder->callbacks_mutex);
++			obs_encoder_shutdown(encoder);
++			encoder->initialized = false;
++			obs_encoder_set_last_error(encoder, "GPU encoder initialization failed");
++			return false;
++		}
++	}
++	return true;
++}
++
++bool obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
+ {
+ 	if (!obs_encoder_valid(encoder, "obs_encoder_start"))
+-		return;
++		return false;
+ 	if (!obs_ptr_valid(new_packet, "obs_encoder_start"))
+-		return;
++		return false;
+ 
+ 	pthread_mutex_lock(&encoder->init_mutex);
+-	obs_encoder_start_internal(encoder, new_packet, param);
++	bool started = obs_encoder_start_internal(encoder, new_packet, param);
+ 	pthread_mutex_unlock(&encoder->init_mutex);
++	return started;
+ }
+ 
+ void obs_encoder_stop(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
+diff --git a/libobs/obs-internal.h b/libobs/obs-internal.h
+--- a/libobs/obs-internal.h
++++ b/libobs/obs-internal.h
+@@ -293,6 +293,8 @@
+ struct obs_display {
+ #ifdef __ANDROID__
+ 	uint64_t next_preview_render_ns;
++	unsigned int last_preview_fps;
++	bool android_program;
+ #endif
+ 	bool update_color_space;
+ 	bool enabled;
+@@ -1410,6 +1412,9 @@
+ 	volatile bool active;
+ 	volatile bool paused;
+ 	bool initialized;
++#ifdef __ANDROID__
++	volatile bool gpu_error_pending;
++#endif
+ 
+ 	/* indicates ownership of the info.id buffer */
+ 	bool owns_info_id;
+@@ -1482,7 +1487,7 @@
+ extern bool obs_encoder_initialize(obs_encoder_t *encoder);
+ extern void obs_encoder_shutdown(obs_encoder_t *encoder);
+ 
+-extern void obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param);
++extern bool obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param);
+ extern void obs_encoder_stop(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param);
+ 
+ extern void obs_encoder_add_output(struct obs_encoder *encoder, struct obs_output *output);
+diff --git a/libobs/obs-output.c b/libobs/obs-output.c
+--- a/libobs/obs-output.c
++++ b/libobs/obs-output.c
+@@ -2448,13 +2448,19 @@
+ 	}
+ }
+ 
+-static inline void start_video_encoders(struct obs_output *output, encoded_callback_t encoded_callback)
++static inline bool start_video_encoders(struct obs_output *output, encoded_callback_t encoded_callback)
+ {
+ 	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
+-		if (output->video_encoders[i]) {
+-			obs_encoder_start(output->video_encoders[i], encoded_callback, output);
+-		}
+-	}
++		obs_encoder_t *video = output->video_encoders[i];
++		if (video && !obs_encoder_start(video, encoded_callback, output)) {
++			obs_output_set_last_error(output, obs_encoder_get_last_error(video));
++			for (size_t j = 0; j < i; j++)
++				if (output->video_encoders[j])
++					obs_encoder_stop(output->video_encoders[j], encoded_callback, output);
++			return false;
++		}
++	}
++	return true;
+ }
+ 
+ static inline void start_raw_audio(obs_output_t *output)
+@@ -2501,7 +2507,9 @@
+ 	return (output->delay_flags & OBS_OUTPUT_DELAY_PRESERVE) != 0;
+ }
+ 
+-static void hook_data_capture(struct obs_output *output)
++static inline void stop_audio_encoders(obs_output_t *, encoded_callback_t);
++
++static bool hook_data_capture(struct obs_output *output)
+ {
+ 	encoded_callback_t encoded_callback;
+ 	bool has_video = flag_video(output);
+@@ -2529,8 +2537,16 @@
+ 
+ 		if (has_audio)
+ 			start_audio_encoders(output, encoded_callback);
+-		if (has_video)
+-			start_video_encoders(output, encoded_callback);
++		if (has_video && !start_video_encoders(output, encoded_callback)) {
++			os_atomic_set_bool(&output->data_active, false);
++			if (has_audio)
++				stop_audio_encoders(output, encoded_callback);
++			if (output->active_delay_ns) {
++				os_atomic_set_bool(&output->delay_active, false);
++				obs_output_cleanup_delay(output);
++			}
++			return false;
++		}
+ 	} else {
+ 		if (has_video)
+ 			start_raw_video(output->video, obs_output_get_video_conversion(output), 1,
+@@ -2538,6 +2554,7 @@
+ 		if (has_audio)
+ 			start_raw_audio(output);
+ 	}
++	return true;
+ }
+ 
+ static inline void signal_start(struct obs_output *output)
+@@ -2795,7 +2812,8 @@
+ 		pair_encoders(output);
+ 
+ 	os_atomic_set_bool(&output->data_active, true);
+-	hook_data_capture(output);
++	if (!hook_data_capture(output))
++		return false;
+ 
+ 	calculate_batch_size(output);
+ 
+diff --git a/libobs/obs-video-gpu-encode.c b/libobs/obs-video-gpu-encode.c
+--- a/libobs/obs-video-gpu-encode.c
++++ b/libobs/obs-video-gpu-encode.c
+@@ -24,6 +24,42 @@
+ #endif
+ 
+ void handle_encoder_group_reconfigure_request(obs_encoder_t *encoder);
++
++#ifdef __ANDROID__
++/* The GPU thread cannot stop its own connection: stop_gpu_encode waits for
++ * gpu_encode_inactive and joins that thread. Only notify attached outputs
++ * and let their usual end-capture path remove each callback exactly once. */
++static void android_stop_failed_gpu(void *param)
++{
++	obs_encoder_t *encoder = param;
++	DARRAY(obs_output_t *) outputs;
++	da_init(outputs);
++	pthread_mutex_lock(&encoder->init_mutex);
++	if (obs_encoder_active(encoder) && os_atomic_load_bool(&encoder->gpu_error_pending)) {
++		pthread_mutex_lock(&encoder->callbacks_mutex);
++		for (size_t i = 0; i < encoder->callbacks.num; ++i) {
++			obs_output_t *out = obs_output_get_ref(encoder->callbacks.array[i].param);
++			if (out)
++				da_push_back(outputs, &out);
++		}
++		pthread_mutex_unlock(&encoder->callbacks_mutex);
++	}
++	pthread_mutex_unlock(&encoder->init_mutex);
++	for (size_t i = 0; i < outputs.num; ++i) {
++		obs_output_t *out = outputs.array[i];
++		if (os_atomic_load_bool(&out->data_active) && os_atomic_load_bool(&encoder->gpu_error_pending)) {
++			obs_output_force_stop(out);
++			pthread_mutex_lock(&out->interleaved_mutex);
++			if (os_atomic_load_bool(&out->data_active) && out->info.encoded_packet)
++				out->info.encoded_packet(out->context.data, NULL);
++			pthread_mutex_unlock(&out->interleaved_mutex);
++		}
++		obs_output_release(out);
++	}
++	da_free(outputs);
++	obs_encoder_release(encoder);
++}
++#endif
+ 
+ #define NBSP "\xC2\xA0"
+ static const char *gpu_encode_frame_name = "gpu_encode_frame";
+@@ -89,6 +125,10 @@
+ 			uint32_t skip = 0;
+ 
+ 			obs_encoder_t *encoder = encoders.array[i];
++#ifdef __ANDROID__
++			if (os_atomic_load_bool(&encoder->gpu_error_pending))
++				continue;
++#endif
+ 			obs_weak_encoder_t **paired = encoder->paired_encoders.array;
+ 			size_t num_paired = encoder->paired_encoders.num;
+ 
+@@ -199,6 +239,16 @@
+ 				ept->fer = fer_ts;
+ 			}
+ 
++#ifdef __ANDROID__
++			if (!success) {
++				blog(LOG_ERROR, "GPU encoding failed for '%s'", encoder->context.name);
++				os_atomic_set_bool(&encoder->gpu_error_pending, true);
++				obs_encoder_t *ref = obs_encoder_get_ref(encoder);
++				if (ref)
++					obs_queue_task(OBS_TASK_DESTROY, android_stop_failed_gpu, ref, false);
++				continue;
++			}
++#endif
+ 			send_off_encoder_packet(encoder, success, received, &pkt);
+ 
+ 			lock_key = next_key;
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -35,6 +35,7 @@
+ #include "util/platform-android.h"
+ #include "util/android-encoder-pool.h"
+ #include "util/android-preview-pacing.h"
++#include "util/android-live.h"
+ #endif
+ 
+ static uint64_t tick_sources(uint64_t cur_time, uint64_t last_time)
+@@ -596,6 +597,11 @@
+ 		gs_texture_t *output_texture = render_output_texture(video);
+ 
+ 		if (gpu_active) {
++#ifdef __ANDROID__
++			/* RGBA MediaCodec uses the scene or scale target. Simultaneous
++			 * raw consumers use the regular conversion planes. */
++			if (video->using_p010_tex)
++#endif
+ 			convert_textures = video->convert_textures_encode;
+ #ifdef _WIN32
+ 			copy_surfaces = video->copy_surfaces_encode;
+@@ -1181,7 +1187,8 @@
+ 				urgent = true;
+ 			}
+ 			const uint64_t dl = display->next_preview_render_ns;
+-			if (!dl)
++			if (!dl || display->android_program ||
++			    (unsigned)obs_android_get_preview_fps() > display->last_preview_fps)
+ 				urgent = true;
+ 			pthread_mutex_unlock(&display->draw_info_mutex);
+ 			if (dl > 0 && (earliest == 0 || dl < earliest))
+@@ -1207,7 +1214,8 @@
+ 	update_active_states();
+ 
+ #ifdef __ANDROID__
+-	const bool android_output_active = android_any_video_output_active();
++	const long preview_generation = obs_android_preview_generation();
++	const bool android_output_active = android_any_video_output_active() || obs_android_program_display_active();
+ 	const bool android_fg = obs_android_is_app_foreground();
+ 	const bool android_bg_idle = !android_output_active && !android_fg && !android_query_displays(NULL, NULL);
+ #endif
+@@ -1295,7 +1303,7 @@
+ 	if (!android_output_active && !android_any_video_output_active()) {
+ 		const uint64_t now_ns = os_gettime_ns();
+ 		if (android_bg_idle && !obs_android_is_app_foreground()) {
+-			os_sleep_ms(100);
++			obs_android_wait_preview(preview_generation, now_ns + 100000000ULL);
+ 			obs->video.video_time = os_gettime_ns();
+ 			obs->video.video_avg_frame_time_ns = frame_time_ns;
+ 			return !stop_requested();
+@@ -1321,7 +1329,7 @@
+ 			if (target_ns < min_target)
+ 				target_ns = min_target;
+ 			if (target_ns > now_ns)
+-				os_sleepto_ns(target_ns);
++				obs_android_wait_preview(preview_generation, target_ns);
+ 
+ 			obs->video.video_time = os_gettime_ns();
+ 			obs->video.video_avg_frame_time_ns = frame_time_ns;
+diff --git a/libobs/obs.c b/libobs/obs.c
+--- a/libobs/obs.c
++++ b/libobs/obs.c
+@@ -23,6 +23,9 @@
+ 
+ #include "obs.h"
+ #include "obs-internal.h"
++#ifdef __ANDROID__
++#include "util/android-live.h"
++#endif
+ 
+ struct obs_core *obs = NULL;
+ 
+@@ -177,10 +180,12 @@
+ 	video->convert_textures_encode[1] = NULL;
+ 	video->convert_textures_encode[2] = NULL;
+ 	if (video->using_nv12_tex) {
++#ifndef __ANDROID__
+ 		if (!gs_texture_create_nv12(&video->convert_textures_encode[0], &video->convert_textures_encode[1],
+ 					    info->width, info->height, GS_RENDER_TARGET | GS_SHARED_KM_TEX)) {
+ 			return false;
+ 		}
++#endif
+ 	} else if (video->using_p010_tex) {
+ 		if (!gs_texture_create_p010(&video->convert_textures_encode[0], &video->convert_textures_encode[1],
+ 					    info->width, info->height, GS_RENDER_TARGET | GS_SHARED_KM_TEX)) {
+@@ -3156,8 +3161,12 @@
+ 	// TODO: Make affected outputs use views/canvasses, and revert this later.
+ 	// https://github.com/obsproject/obs-studio/pull/12379
+ 	// https://github.com/obsproject/obs-studio/issues/12366
+-	if (video_output_connect2(v, conversion, frame_rate_divisor, callback, param) && video)
++	if (video_output_connect2(v, conversion, frame_rate_divisor, callback, param) && video) {
+ 		os_atomic_inc_long(&video->raw_active);
++#ifdef __ANDROID__
++		obs_android_wake_preview();
++#endif
++	}
+ }
+ 
+ void stop_raw_video(video_t *v, void (*callback)(void *param, struct video_data *frame), void *param)
+@@ -3250,6 +3259,9 @@
+ 	if (success) {
+ 		os_atomic_inc_long(&video->gpu_encoder_active);
+ 		video_output_inc_texture_encoders(video->video);
++#ifdef __ANDROID__
++		obs_android_wake_preview();
++#endif
+ 	}
+ 
+ 	return success;
+diff --git a/libobs/util/android-live.h b/libobs/util/android-live.h
+new file mode 100644
+--- /dev/null
++++ b/libobs/util/android-live.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#pragma once
++#include "c99defs.h"
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct obs_display;
++EXPORT void obs_android_mark_program_display(struct obs_display *display);
++EXPORT bool obs_android_program_display_active(void);
++void obs_android_wake_preview(void);
++long obs_android_preview_generation(void);
++void obs_android_wait_preview(long generation, uint64_t deadline);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/plugins/obs-outputs/flv-output.c b/plugins/obs-outputs/flv-output.c
+--- a/plugins/obs-outputs/flv-output.c
++++ b/plugins/obs-outputs/flv-output.c
+@@ -491,7 +491,12 @@
+ 
+ 	/* write headers and start capture */
+ 	os_atomic_set_bool(&stream->active, true);
+-	obs_output_begin_data_capture(stream->output, 0);
++	if (!obs_output_begin_data_capture(stream->output, 0)) {
++		os_atomic_set_bool(&stream->active, false);
++		fclose(stream->file);
++		stream->file = NULL;
++		return false;
++	}
+ 
+ 	info("Writing FLV file '%s'...", stream->path.array);
+ 	return true;
+diff --git a/plugins/obs-outputs/mp4-output.c b/plugins/obs-outputs/mp4-output.c
+--- a/plugins/obs-outputs/mp4-output.c
++++ b/plugins/obs-outputs/mp4-output.c
+@@ -325,7 +325,18 @@
+ 	/* Initialise muxer and start capture */
+ 	out->muxer = mp4_mux_create(out->output, &out->serializer, out->flags, out->muxer_flavor);
+ 	os_atomic_set_bool(&out->active, true);
+-	obs_output_begin_data_capture(out->output, 0);
++	if (!obs_output_begin_data_capture(out->output, 0)) {
++		os_atomic_set_bool(&out->active, false);
++		obs_output_remove_packet_callback(out->output, mp4_pkt_callback, out);
++		if (out->enable_bpm) {
++			obs_output_remove_packet_callback(out->output, bpm_inject, NULL);
++			bpm_destroy(out->output);
++		}
++		buffered_file_serializer_free(&out->serializer);
++		mp4_mux_destroy(out->muxer);
++		out->muxer = NULL;
++		return false;
++	}
+ 
+ 	info("Writing Hybrid MP4/MOV file '%s'...", out->path.array);
+ 	return true;
+diff --git a/plugins/obs-outputs/null-output.c b/plugins/obs-outputs/null-output.c
+--- a/plugins/obs-outputs/null-output.c
++++ b/plugins/obs-outputs/null-output.c
+@@ -59,8 +59,7 @@
+ 	if (context->stop_thread_active)
+ 		pthread_join(context->stop_thread, NULL);
+ 
+-	obs_output_begin_data_capture(context->output, 0);
+-	return true;
++	return obs_output_begin_data_capture(context->output, 0);
+ }
+ 
+ static void *stop_thread(void *data)
+diff --git a/plugins/obs-outputs/rtmp-stream.c b/plugins/obs-outputs/rtmp-stream.c
+--- a/plugins/obs-outputs/rtmp-stream.c
++++ b/plugins/obs-outputs/rtmp-stream.c
+@@ -1085,7 +1085,14 @@
+ 		return OBS_OUTPUT_DISCONNECTED;
+ 	}
+ 
+-	obs_output_begin_data_capture(stream->output, 0);
++	if (!obs_output_begin_data_capture(stream->output, 0)) {
++		/* The sender already exists. Let it close RTMP and signal the
++		 * encoder error once, just like a failed packet during capture. */
++		stream->stop_ts = 0;
++		os_atomic_set_bool(&stream->encode_error, true);
++		os_event_signal(stream->stop_event);
++		os_sem_post(stream->send_sem);
++	}
+ 
+ 	return OBS_OUTPUT_SUCCESS;
+ }

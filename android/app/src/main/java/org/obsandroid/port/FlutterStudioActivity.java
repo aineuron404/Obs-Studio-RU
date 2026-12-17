@@ -53,18 +53,36 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     private final ExecutorService mEngineExec =
         Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterCore"));
+    private final ExecutorService mDisplayExec =
+        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterDisplay"));
+    private final ExecutorService mAuxExec =
+        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterAux"));
     private final ExecutorService mMeterExec =
         Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterVU"));
     private final ExecutorService mImportExec = Executors.newSingleThreadExecutor();
     private final ExecutorService mPcRemoteExec = Executors.newFixedThreadPool(2);
     private final ExecutorService mPcShotExec = Executors.newFixedThreadPool(2);
+    private final Object mPreviewLock = new Object();
+    private final java.util.concurrent.atomic.AtomicLong mProgramPreviewGen = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong mStudioPreviewGen = new java.util.concurrent.atomic.AtomicLong();
     private volatile java.util.Set<String> mLocalFilterIds;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private boolean profilingSources;
+    private final Runnable stopProfiler = () -> {
+        if (!profilingSources) return;
+        profilingSources = false;
+        if (!mEngineExec.isShutdown()) mEngineExec.execute(() -> NativeBridge.sourceTimings(false));
+    };
     private TextureRegistry.SurfaceTextureEntry mPreviewEntry;
     private Surface mPreviewSurface;
     private TextureRegistry.SurfaceTextureEntry mStudioPreviewEntry;
     private Surface mStudioPreviewSurface;
     private volatile boolean mEngineReady = false;
+    private StudioAutomation automation;
+    private BondedSrt bond; // accessed on mEngineExec
+    private void closeBond() {
+        if (bond != null) { bond.close(); bond = null; }
+    }
     private volatile boolean mSafeLockActive = false;
     private boolean mSwitchingMode = false;
     private MethodChannel.Result mPendingBugMediaResult;
@@ -148,6 +166,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 boolean ok = NativeBridge.flutterStartEngine(
                     files.getAbsolutePath(), data.getAbsolutePath(), libs);
                 mEngineReady = ok;
+                if (ok) {
+                    DeviceDiagnostics.applyReplayBudgetForDevice(FlutterStudioActivity.this);
+                    NdiDiscoveryManager.startDiscovery(FlutterStudioActivity.this);
+                }
                 Log.i(TAG, "Direct libobs boot (zero Qt6) ok=" + ok);
             } catch (Throwable t) {
                 Log.e(TAG, "Direct libobs boot failed", t);
@@ -168,6 +190,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
             return;
         }
         switch (call.method) {
+            case "mobilePluginState":
+            case "mobilePluginApply":
+                if (automation==null) automation=new StudioAutomation(this,mEngineExec);
+                if (call.method.equals("mobilePluginState")) result.success(automation.state());
+                else if (ObsPcRemoteClient.get().isConnected()) result.error("remote","Solo disponible en el estudio local",null);
+                else automation.configure(call.argument("config"),result);
+                break;
             case "getState": {
                 if (ObsPcRemoteClient.get().isConnected()) {
                     mPcRemoteExec.execute(() -> {
@@ -219,7 +248,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "graphicsGetState":
-                mEngineExec.execute(() -> {
+                mAuxExec.execute(() -> {
                     String json = "{}";
                     try {
                         json = LiveGraphicsManager.buildStateJsonObject(getApplicationContext()).toString();
@@ -233,7 +262,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "graphicsExecuteAction": {
                 final String actionJson = call.argument("json");
-                mEngineExec.execute(() -> {
+                mAuxExec.execute(() -> {
                     String resp = "{\"ok\":false}";
                     if (actionJson != null) {
                         try {
@@ -255,7 +284,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "graphicsSearchBible": {
                 final String query = call.argument("query");
-                mEngineExec.execute(() -> {
+                mAuxExec.execute(() -> {
                     String json = "[]";
                     try {
                         json = LiveGraphicsManager.searchBibleJson(getApplicationContext(), query != null ? query : "");
@@ -321,76 +350,120 @@ public final class FlutterStudioActivity extends FlutterActivity {
             case "attachPreview": {
                 Integer wObj = call.argument("width");
                 Integer hObj = call.argument("height");
-                int width = (wObj != null && wObj > 0) ? wObj : 1280;
-                int height = (hObj != null && hObj > 0) ? hObj : 720;
-                if (!mEngineReady) {
+                final int width = (wObj != null && wObj > 0) ? wObj : 1280;
+                final int height = (hObj != null && hObj > 0) ? hObj : 720;
+                if (!mEngineReady || mSwitchingMode) {
                     result.success(null);
                     return;
                 }
-                releasePreviewLocked();
+                final TextureRegistry.SurfaceTextureEntry entry;
+                final Surface surface;
+                final long gen = mProgramPreviewGen.incrementAndGet();
+                final Surface oldSurface;
+                final TextureRegistry.SurfaceTextureEntry oldEntry;
                 try {
-                    TextureRegistry.SurfaceTextureEntry entry = engine.getRenderer().createSurfaceTexture();
+                    entry = engine.getRenderer().createSurfaceTexture();
                     SurfaceTexture st = entry.surfaceTexture();
                     st.setDefaultBufferSize(width, height);
-                    Surface surface = new Surface(st);
-                    boolean ok = NativeBridge.attachFlutterPreview(surface, width, height);
-                    if (ok) {
-                        mPreviewEntry = entry;
+                    surface = new Surface(st);
+                    synchronized (mPreviewLock) {
+                        oldSurface = mPreviewSurface;
+                        oldEntry = mPreviewEntry;
                         mPreviewSurface = surface;
-                        result.success((int) entry.id());
-                    } else {
-                        surface.release();
-                        entry.release();
-                        result.success(null);
+                        mPreviewEntry = entry;
                     }
                 } catch (Throwable t) {
-                    Log.e(TAG, "attachPreview failed", t);
-                    releasePreviewLocked();
+                    Log.e(TAG, "attachPreview texture creation failed", t);
                     result.success(null);
+                    return;
                 }
+                mDisplayExec.execute(() -> {
+                    try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored) {}
+                    releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
+                    boolean ok = false;
+                    if (mProgramPreviewGen.get() == gen && mEngineReady && !mSwitchingMode && surface.isValid()) {
+                        try { ok = NativeBridge.attachFlutterPreview(surface, width, height); }
+                        catch (Throwable t) { Log.e(TAG, "attachPreview native failed", t); }
+                    }
+                    if (ok) {
+                        final int texId = (int) entry.id();
+                        mMainHandler.post(() -> result.success(texId));
+                    } else {
+                        synchronized (mPreviewLock) {
+                            if (mPreviewSurface == surface) {
+                                mPreviewSurface = null;
+                                mPreviewEntry = null;
+                            }
+                        }
+                        releaseSurfaceAndEntryOnMain(surface, entry);
+                        mMainHandler.post(() -> result.success(null));
+                    }
+                });
                 break;
             }
 
             case "detachPreview":
-                releasePreviewLocked();
+                releaseProgramPreviewAsync();
                 result.success(null);
                 break;
 
             case "attachStudioPreview": {
                 Integer wObj = call.argument("width");
                 Integer hObj = call.argument("height");
-                int width = (wObj != null && wObj > 0) ? wObj : 960;
-                int height = (hObj != null && hObj > 0) ? hObj : 540;
-                if (!mEngineReady) {
+                final int width = (wObj != null && wObj > 0) ? wObj : 960;
+                final int height = (hObj != null && hObj > 0) ? hObj : 540;
+                if (!mEngineReady || mSwitchingMode) {
                     result.success(null);
                     return;
                 }
-                releaseStudioPreviewLocked();
+                final TextureRegistry.SurfaceTextureEntry entry;
+                final Surface surface;
+                final long gen = mStudioPreviewGen.incrementAndGet();
+                final Surface oldSurface;
+                final TextureRegistry.SurfaceTextureEntry oldEntry;
                 try {
-                    TextureRegistry.SurfaceTextureEntry entry = engine.getRenderer().createSurfaceTexture();
+                    entry = engine.getRenderer().createSurfaceTexture();
                     SurfaceTexture st = entry.surfaceTexture();
                     st.setDefaultBufferSize(width, height);
-                    Surface surface = new Surface(st);
-                    boolean ok = NativeBridge.attachFlutterStudioPreview(surface, width, height);
-                    if (ok) {
-                        mStudioPreviewEntry = entry;
+                    surface = new Surface(st);
+                    synchronized (mPreviewLock) {
+                        oldSurface = mStudioPreviewSurface;
+                        oldEntry = mStudioPreviewEntry;
                         mStudioPreviewSurface = surface;
-                        result.success((int) entry.id());
-                    } else {
-                        surface.release();
-                        entry.release();
-                        result.success(null);
+                        mStudioPreviewEntry = entry;
                     }
                 } catch (Throwable t) {
-                    Log.e(TAG, "attachStudioPreview failed", t);
-                    releaseStudioPreviewLocked();
+                    Log.e(TAG, "attachStudioPreview texture creation failed", t);
                     result.success(null);
+                    return;
                 }
+                mDisplayExec.execute(() -> {
+                    try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored) {}
+                    releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
+                    boolean ok = false;
+                    if (mStudioPreviewGen.get() == gen && mEngineReady && !mSwitchingMode && surface.isValid()) {
+                        try { ok = NativeBridge.attachFlutterStudioPreview(surface, width, height); }
+                        catch (Throwable t) { Log.e(TAG, "attachStudioPreview native failed", t); }
+                    }
+                    if (ok) {
+                        final int texId = (int) entry.id();
+                        mMainHandler.post(() -> result.success(texId));
+                    } else {
+                        synchronized (mPreviewLock) {
+                            if (mStudioPreviewSurface == surface) {
+                                mStudioPreviewSurface = null;
+                                mStudioPreviewEntry = null;
+                            }
+                        }
+                        releaseSurfaceAndEntryOnMain(surface, entry);
+                        mMainHandler.post(() -> result.success(null));
+                    }
+                });
                 break;
             }
 
             case "detachStudioPreview":
-                releaseStudioPreviewLocked();
+                releaseStudioPreviewAsync();
                 result.success(null);
                 break;
 
@@ -536,23 +609,18 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 shutdownAndSwitchToMode("qt", result);
                 break;
 
-            case "switchToCompose":
-                if (mSwitchingMode) { result.error("busy", "Ya se está cambiando la interfaz", null); break; }
-                mSwitchingMode = true;
-                shutdownAndSwitchToMode("compose", result);
-                break;
-
             case "getDefaultUiMode": {
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                result.success(prefs.getString(KEY_UI_MODE, "flutter"));
+                String saved = prefs.getString(KEY_UI_MODE, "flutter");
+                result.success("qt".equals(saved) ? "qt" : "flutter");
                 break;
             }
 
             case "setDefaultUiMode": {
                 String mode = call.argument("mode");
-                if ("qt".equals(mode) || "flutter".equals(mode) || "compose".equals(mode)) {
+                if ("qt".equals(mode) || "flutter".equals(mode)) {
                     SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                    prefs.edit().putString(KEY_UI_MODE, mode).apply();
+                    prefs.edit().putString(KEY_UI_MODE, mode).commit();
                 }
                 result.success(null);
                 break;
@@ -1023,6 +1091,282 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 result.success(true);
                 break;
 
+            case "mobilePolicy": {
+                final String requested = call.argument("profile");
+                if (requested != null) {
+                    try { ThermalController.setProfile(this, requested); }
+                    catch (IllegalArgumentException invalid) {
+                        result.error("profile", "Perfil desconocido", null);
+                        break;
+                    }
+                }
+                result.success(ThermalController.statusJson());
+                break;
+            }
+            case "oneHand": {
+                android.content.SharedPreferences prefs = getSharedPreferences("obs_android_prefs", MODE_PRIVATE);
+                final Boolean enabled = call.argument("enabled");
+                if (enabled != null) prefs.edit().putBoolean("one_hand", enabled).apply();
+                result.success(prefs.getBoolean("one_hand", false));
+                break;
+            }
+            case "sourceTimings": {
+                boolean enabled = Boolean.TRUE.equals(call.argument("enabled"));
+                mMainHandler.removeCallbacks(stopProfiler);
+                if (!enabled || !mEngineReady || !sForeground) {
+                    stopProfiler.run();
+                    result.success("[]");
+                    break;
+                }
+                profilingSources = true;
+                // Stop after a missed polling cycle, even if Flutter is detached.
+                mMainHandler.postDelayed(stopProfiler, 6000);
+                mEngineExec.execute(() -> {
+                    String data = mEngineReady ? NativeBridge.sourceTimings(true) : "[]";
+                    mMainHandler.post(() -> result.success(data));
+                });
+                break;
+            }
+            case "getDiagnostics": {
+                mAuxExec.execute(() -> {
+                    final String out = DeviceDiagnostics.getDiagnosticsJson(FlutterStudioActivity.this);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "pickCubismCore":
+                pickLive2dCubismCore();
+                result.success(true);
+                break;
+
+            case "replayAction": {
+                final String op = call.argument("op");
+                final String source = call.argument("source");
+                final int maxSec = call.argument("maxSec") instanceof Number ? ((Number) call.argument("maxSec")).intValue() : 30;
+                final int clipSec = call.argument("clipSec") instanceof Number ? ((Number) call.argument("clipSec")).intValue() : 15;
+                final int bitrate = call.argument("bitrateKbps") instanceof Number ? ((Number) call.argument("bitrateKbps")).intValue() : 4500;
+                mEngineExec.execute(() -> {
+                    boolean ok = false;
+                    String msg = "";
+                    String savedPath = "";
+                    if ("start".equals(op)) {
+                        CaptureService.prepareOutput();
+                        ok = NativeBridge.replayStart(source != null ? source : "__PROGRAM__", maxSec, 1280, 720, bitrate);
+                        msg = ok ? "Buffer de Replay iniciado." : "No se pudo iniciar Instant Replay (verifica MediaCodec).";
+                    } else if ("stop".equals(op)) {
+                        NativeBridge.replayStop();
+                        ok = true;
+                        msg = "Buffer de Replay detenido.";
+                    } else if ("save".equals(op)) {
+                        File dir = new File(getFilesDir(), "obs-studio/replays");
+                        if (!dir.isDirectory()) dir.mkdirs();
+                        String ts = new java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new java.util.Date());
+                        File out = new File(dir, "replay_" + ts + ".mp4");
+                        ok = NativeBridge.replaySaveClip(clipSec, out.getAbsolutePath());
+                        savedPath = ok ? out.getAbsolutePath() : "";
+                        msg = ok ? ("Clip guardado: " + out.getName()) : "Buffer vacío o inactivo.";
+                    } else {
+                        ok = true;
+                    }
+                    final String stats = NativeBridge.replayGetStats();
+                    final boolean fOk = ok;
+                    final String fMsg = msg;
+                    final String fPath = savedPath;
+                    mMainHandler.post(() -> {
+                        try {
+                            org.json.JSONObject r = new org.json.JSONObject();
+                            r.put("ok", fOk);
+                            r.put("message", fMsg);
+                            r.put("path", fPath);
+                            r.put("stats", new org.json.JSONObject(stats != null ? stats : "{}"));
+                            result.success(r.toString());
+                        } catch (Throwable t) {
+                            result.success("{\"ok\":false}");
+                        }
+                    });
+                });
+                break;
+            }
+
+            case "isoAction": {
+                final String op = call.argument("op");
+                final String configJson = call.argument("configJson");
+                mEngineExec.execute(() -> {
+                    boolean ok = false;
+                    String msg = "";
+                    if ("start".equals(op)) {
+                        CaptureService.prepareOutput();
+                        String cfg = configJson != null ? configJson.trim() : "";
+                        try {
+                            org.json.JSONObject obj = cfg.isEmpty() ? new org.json.JSONObject() : new org.json.JSONObject(cfg);
+                            if (!obj.has("dir") || obj.optString("dir", "").isEmpty()) {
+                                File dir = new File(getFilesDir(), "obs-studio/iso");
+                                if (!dir.isDirectory()) dir.mkdirs();
+                                obj.put("dir", dir.getAbsolutePath());
+                            }
+                            cfg = obj.toString();
+                        } catch (Throwable ignored) {}
+                        ok = NativeBridge.isoStart(cfg);
+                        msg = ok ? "Grabación ISO iniciada." : "Selecciona al menos 1 fuente de video para iniciar ISO.";
+                    } else if ("stop".equals(op)) {
+                        NativeBridge.isoStop();
+                        ok = true;
+                        msg = "Grabación ISO detenida.";
+                    } else {
+                        ok = true;
+                    }
+                    final String stats = NativeBridge.isoGetStats();
+                    final boolean fOk = ok;
+                    final String fMsg = msg;
+                    mMainHandler.post(() -> {
+                        try {
+                            org.json.JSONObject r = new org.json.JSONObject();
+                            r.put("ok", fOk);
+                            r.put("message", fMsg);
+                            r.put("stats", new org.json.JSONObject(stats != null ? stats : "{}"));
+                            result.success(r.toString());
+                        } catch (Throwable t) {
+                            result.success("{\"ok\":false}");
+                        }
+                    });
+                });
+                break;
+            }
+
+            case "srtAction": {
+                final String op = call.argument("op");
+                final String mode = call.argument("mode");
+                final String host = call.argument("host");
+                final int port = call.argument("port") instanceof Number ? ((Number) call.argument("port")).intValue() : 9999;
+                final int latency = call.argument("latencyMs") instanceof Number ? ((Number) call.argument("latencyMs")).intValue() : 250;
+                final String streamId = call.argument("streamId");
+                final String passphrase = call.argument("passphrase");
+                final int bitrate = call.argument("bitrateKbps") instanceof Number ? ((Number) call.argument("bitrateKbps")).intValue() : 3500;
+                mEngineExec.execute(() -> {
+                    boolean ok = false;
+                    String msg = "";
+                    if ("start".equals(op)) {
+                        CaptureService.prepareOutput();
+                        closeBond();
+                        if ("srtla".equals(mode)) {
+                            try { bond = new BondedSrt(getApplicationContext(),host,port); }
+                            catch (java.io.IOException e) {
+                                mMainHandler.post(() -> result.error("srtla",e.getMessage(),null));
+                                return;
+                            }
+                        }
+                        ok = NativeBridge.srtOutputStart(
+                            bond != null ? "caller" : mode != null ? mode : "caller",
+                            bond != null ? "127.0.0.1" : host != null ? host : "",
+                            bond != null ? bond.port() : port, latency,
+                            streamId != null ? streamId : "",
+                            passphrase != null ? passphrase : "",
+                            bitrate);
+                        if (!ok) closeBond();
+                        msg = ok ? "Salida SRT iniciada." : "No se pudo iniciar la salida SRT.";
+                    } else if ("stop".equals(op)) {
+                        NativeBridge.srtOutputStop();
+                        closeBond();
+                        ok = true;
+                        msg = "Salida SRT detenida.";
+                    } else {
+                        ok = true;
+                    }
+                    final String status = NativeBridge.srtOutputStatus();
+                    final int bondedPaths = bond != null ? bond.paths() : -1;
+                    final boolean fOk = ok;
+                    final String fMsg = msg;
+                    mMainHandler.post(() -> {
+                        try {
+                            org.json.JSONObject r = new org.json.JSONObject();
+                            r.put("ok", fOk);
+                            r.put("message", fMsg);
+                            org.json.JSONObject state = new org.json.JSONObject(status != null ? status : "{}");
+                            if (bondedPaths >= 0) state.put("bondedPaths",bondedPaths);
+                            r.put("status",state);
+                            result.success(r.toString());
+                        } catch (Throwable t) {
+                            result.success("{\"ok\":false}");
+                        }
+                    });
+                });
+                break;
+            }
+
+            case "ndiAction": {
+                final String op = call.argument("op");
+                final String name = call.argument("name");
+                mEngineExec.execute(() -> {
+                    boolean ok = false;
+                    String msg = "";
+                    if ("start".equals(op)) {
+                        CaptureService.prepareOutput();
+                        ok = NativeBridge.ndiOutputStart(name != null && !name.trim().isEmpty() ? name.trim() : "OBS Android");
+                        msg = ok ? "Salida NDI iniciada." : "No se pudo iniciar NDI (importa libndi.so ARM64 con soporte de envío).";
+                    } else if ("stop".equals(op)) {
+                        NativeBridge.ndiOutputStop();
+                        ok = true;
+                        msg = "Salida NDI detenida.";
+                    } else {
+                        ok = true;
+                    }
+                    final String status = NativeBridge.ndiOutputStatus();
+                    final boolean fOk = ok;
+                    final String fMsg = msg;
+                    mMainHandler.post(() -> {
+                        try {
+                            org.json.JSONObject r = new org.json.JSONObject();
+                            r.put("ok", fOk);
+                            r.put("message", fMsg);
+                            r.put("status", new org.json.JSONObject(status != null ? status : "{}"));
+                            result.success(r.toString());
+                        } catch (Throwable t) {
+                            result.success("{\"ok\":false}");
+                        }
+                    });
+                });
+                break;
+            }
+
+            case "hdmiAction": {
+                final String op = call.argument("op");
+                final int displayId = call.argument("displayId") instanceof Number ? ((Number) call.argument("displayId")).intValue() : -1;
+                boolean ok = true;
+                if ("start".equals(op)) {
+                    ok = ExternalDisplayManager.start(FlutterStudioActivity.this, displayId);
+                } else if ("stop".equals(op)) {
+                    ExternalDisplayManager.stop(FlutterStudioActivity.this);
+                }
+                final String displays = ExternalDisplayManager.listExternalDisplaysJson(FlutterStudioActivity.this);
+                try {
+                    org.json.JSONObject r = new org.json.JSONObject();
+                    r.put("ok", ok);
+                    r.put("displays", new org.json.JSONArray(displays));
+                    result.success(r.toString());
+                } catch (Throwable t) {
+                    result.success("{\"ok\":false,\"displays\":[]}");
+                }
+                break;
+            }
+
+            case "ptzGetState": {
+                mAuxExec.execute(() -> {
+                    final String out = PtzControlManager.getStateJson();
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "ptzAction": {
+                final String body = call.argument("json");
+                mAuxExec.execute(() -> {
+                    final String out = PtzControlManager.executeActionJson(body != null ? body : "{}");
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
             default:
                 result.notImplemented();
                 break;
@@ -1104,7 +1448,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 });
                 return;
             }
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).apply();
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).commit();
             shutdownDirectRuntimeLocked();
             NativeBridge.prepareUiSwitch();
             mMainHandler.post(() -> {
@@ -1117,6 +1461,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     private void shutdownDirectRuntimeLocked() {
         mEngineReady = false;
+        NativeBridge.sourceTimings(false);
         try { NativeBridge.quiesceCallbacks(); } catch (Throwable ignored) {}
         try { CaptureService.prepareForNativeShutdown(); } catch (Throwable ignored) {}
         try { FloatingSceneOverlay.hide(); } catch (Throwable ignored) {}
@@ -1127,37 +1472,103 @@ public final class FlutterStudioActivity extends FlutterActivity {
         try { VtuberSourceManager.destroyAll(); } catch (Throwable ignored) {}
         try { LiveGraphicsManager.destroyAll(); } catch (Throwable ignored) {}
         try { PtzControlManager.shutdown(); } catch (Throwable ignored) {}
+        try { NdiDiscoveryManager.stopDiscovery(); } catch (Throwable ignored) {}
         try { BrowserSourceManager.destroyAll(); } catch (Throwable ignored) {}
         try { NativeChatManager.destroyAll(); } catch (Throwable ignored) {}
         try { CustomBrowserDockManager.destroyAll(); } catch (Throwable ignored) {}
+        try { ExternalDisplayManager.stop(this); } catch (Throwable ignored) {}
         try { ThermalController.stop(); } catch (Throwable ignored) {}
+        try { detachAllPreviewsSync(); } catch (Throwable ignored) {}
         try { NativeBridge.flutterStopEngine(); } catch (Throwable ignored) {}
         try { stopService(new Intent(this, CaptureService.class)); } catch (Throwable ignored) {}
     }
 
-    private void releaseStudioPreviewLocked() {
-        try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored) {}
-        if (mStudioPreviewSurface != null) {
-            try { mStudioPreviewSurface.release(); } catch (Throwable ignored) {}
-            mStudioPreviewSurface = null;
+    private void releaseSurfaceAndEntryOnMain(Surface surface, TextureRegistry.SurfaceTextureEntry entry) {
+        if (surface == null && entry == null) return;
+        Runnable r = () -> {
+            if (surface != null) {
+                try { surface.release(); } catch (Throwable ignored) {}
+            }
+            if (entry != null) {
+                try { entry.release(); } catch (Throwable ignored) {}
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+        else mMainHandler.post(r);
+    }
+
+    private void releaseProgramPreviewAsync() {
+        mProgramPreviewGen.incrementAndGet();
+        final Surface oldSurface;
+        final TextureRegistry.SurfaceTextureEntry oldEntry;
+        synchronized (mPreviewLock) {
+            oldSurface = mPreviewSurface;
+            oldEntry = mPreviewEntry;
+            mPreviewSurface = null;
+            mPreviewEntry = null;
         }
-        if (mStudioPreviewEntry != null) {
-            try { mStudioPreviewEntry.release(); } catch (Throwable ignored) {}
-            mStudioPreviewEntry = null;
+        try {
+            mDisplayExec.execute(() -> {
+                try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored) {}
+                releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
+            });
+        } catch (Throwable ignored) {
+            try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored2) {}
+            releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
         }
     }
 
+    private void releaseStudioPreviewAsync() {
+        mStudioPreviewGen.incrementAndGet();
+        final Surface oldSurface;
+        final TextureRegistry.SurfaceTextureEntry oldEntry;
+        synchronized (mPreviewLock) {
+            oldSurface = mStudioPreviewSurface;
+            oldEntry = mStudioPreviewEntry;
+            mStudioPreviewSurface = null;
+            mStudioPreviewEntry = null;
+        }
+        try {
+            mDisplayExec.execute(() -> {
+                try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored) {}
+                releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
+            });
+        } catch (Throwable ignored) {
+            try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored2) {}
+            releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
+        }
+    }
+
+    private void detachAllPreviewsSync() {
+        mProgramPreviewGen.incrementAndGet();
+        mStudioPreviewGen.incrementAndGet();
+        final Surface pSurf, sSurf;
+        final TextureRegistry.SurfaceTextureEntry pEntry, sEntry;
+        synchronized (mPreviewLock) {
+            pSurf = mPreviewSurface; pEntry = mPreviewEntry;
+            sSurf = mStudioPreviewSurface; sEntry = mStudioPreviewEntry;
+            mPreviewSurface = null; mPreviewEntry = null;
+            mStudioPreviewSurface = null; mStudioPreviewEntry = null;
+        }
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        try {
+            mDisplayExec.execute(() -> {
+                try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored) {}
+                try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored) {}
+                latch.countDown();
+            });
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+            try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored2) {}
+            try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored2) {}
+        }
+        releaseSurfaceAndEntryOnMain(sSurf, sEntry);
+        releaseSurfaceAndEntryOnMain(pSurf, pEntry);
+    }
+
     private void releasePreviewLocked() {
-        releaseStudioPreviewLocked();
-        try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored) {}
-        if (mPreviewSurface != null) {
-            try { mPreviewSurface.release(); } catch (Throwable ignored) {}
-            mPreviewSurface = null;
-        }
-        if (mPreviewEntry != null) {
-            try { mPreviewEntry.release(); } catch (Throwable ignored) {}
-            mPreviewEntry = null;
-        }
+        releaseStudioPreviewAsync();
+        releaseProgramPreviewAsync();
     }
 
     @Override
@@ -1408,6 +1819,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        StudioIdle.interact();
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) ObsHost.reapplyImmersiveMode(this);
@@ -1443,6 +1860,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     @Override
     protected void onPause() {
+        mMainHandler.removeCallbacks(stopProfiler);
+        stopProfiler.run();
         // Promote SPECIAL_USE keepalive while still foreground/TOP on Android 14-17.
         if (!mSwitchingMode && !isFinishing() && !CaptureService.hasHardwareOrBroadcastForeground()) {
             try {
@@ -1475,6 +1894,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     @Override
     protected void onDestroy() {
+        if (automation!=null) automation.close();
         sForeground = false;
         mSafeLockActive = false;
         try {
@@ -1489,7 +1909,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
         if (isFinishing() && !mSwitchingMode) {
             mEngineExec.execute(this::shutdownDirectRuntimeLocked);
         }
+        mEngineExec.execute(this::closeBond);
         mEngineExec.shutdown();
+        mDisplayExec.shutdown();
+        mAuxExec.shutdown();
         mMeterExec.shutdown();
         mImportExec.shutdown();
         mPcRemoteExec.shutdownNow();

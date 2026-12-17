@@ -50,14 +50,16 @@ final class ExternalDisplayManager {
                     int w = surfaceView.getWidth();
                     int h = surfaceView.getHeight();
                     if (w > 0 && h > 0) {
-                        NativeBridge.attachExternalDisplay(holder.getSurface(), w, h);
+                        if (NativeBridge.attachExternalDisplay(holder.getSurface(), w, h))
+                            CaptureService.prepareOutput();
                     }
                 }
 
                 @Override
                 public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
                     if (width > 0 && height > 0) {
-                        NativeBridge.attachExternalDisplay(holder.getSurface(), width, height);
+                        if (NativeBridge.attachExternalDisplay(holder.getSurface(), width, height))
+                            CaptureService.prepareOutput();
                     }
                 }
 

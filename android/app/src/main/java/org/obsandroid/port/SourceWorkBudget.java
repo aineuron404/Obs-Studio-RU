@@ -44,6 +44,21 @@ final class SourceWorkBudget {
     synchronized double workMs() { return workNs / 1_000_000.0; }
     synchronized long samples() { return samples; }
 
+    // Only request a slower display when every source deadline still lands
+    // on an exact display tick. Never derive this from a temporary thermal cap.
+    static int browserDisplayHz(int sourceFps, boolean browser) {
+        return browser && sourceFps > 0 && 30 % sourceFps == 0 ? 30 : 0;
+    }
+
+    static int hardwareFps(int requested, int cap, int sources, boolean browser,
+                           float displayHz, boolean preserveMotion) {
+        // A single 30 Hz display already produces the exact 30 requested frames.
+        // Avoid a second, uneven 24 Hz cadence under moderate load only.
+        if (preserveMotion && browser && sources == 1 && requested == 30
+                && cap == 24 && Math.abs(displayHz - 30f) < 0.1f) return 30;
+        return Math.min(Math.min(requested, cap), sources >= 3 ? 24 : 60);
+    }
+
     static int captureDimension(int logical, float scale) {
         if (!Float.isFinite(scale) || scale <= 0) scale = 1;
         return Math.max(64, Math.min(logical, (int) Math.ceil(logical * Math.min(1, scale))));

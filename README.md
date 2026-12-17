@@ -13,7 +13,7 @@ El menú **Herramientas** está organizado en 4 categorías:
 - **Producción en Vivo:**
   - **Director Deck (Control táctil en vivo):** switcher en vivo de un toque con cuadrícula de escenas (Programa verde / Vista previa ámbar), Transición/Corte, Transmitir, Grabar, Replay 15s (0.5x), Título al aire, Silenciar Micrófono y telemetría térmica/batería.
   - **Control VTuber en Vivo (Gestos y Expresiones):** panel táctil (dock independiente y diálogo) para disparar gestos 1 toque, activar toggles Live2D (`.cdi3.json`), cambiar encuadre (`Busto sin pies` / `Primer plano` / `Cuerpo completo`) y estados `.veadomini`.
-  - **Plugins de producción integrados (ARM64/GLES 3.2):** `obs-composite-blur` (desenfoque GPU Gaussian/Kawase/Tilt-Shift/Pixelate), `obs-source-clone` (clonar fuentes con filtros independientes), `obs-downstream-keyer` (capas DSK siempre encima de todas las escenas), `obs-advanced-masks`, `obs-stroke-glow-shadow`, `OMT` y `Advanced Scene Switcher`.
+  - **Plugins de producción integrados (ARM64/GLES 3.2):** `obs-composite-blur` (desenfoque GPU Gaussian/Kawase/Tilt-Shift/Pixelate), `obs-source-clone` (clonar fuentes con filtros independientes), `obs-downstream-keyer` (capas DSK siempre encima de todas las escenas), `obs-advanced-masks`, `obs-stroke-glow-shadow`, más los módulos opcionales de compilación `OMT` (`-WithOmt`) y `Advanced Scene Switcher` (`-WithSceneSwitcher`).
   - **Llamadas e Invitados en Vivo (WebRTC):** sala automática en 1 toque (QR / WhatsApp, conserva fondo transparente) o invitados individuales con captura **GPU zero-copy (`HardwareBuffer` → `EGLImageKHR`)** y disposiciones automáticas (`Pantalla completa`, `Lado a lado 640×720`, `Cuadrícula 2×2`, `PIP`).
   - **Generador Avanzado de Títulos Animados:** motor 30 FPS en GPU (`AndroidRgbaFrame`) con 8 plantillas, 7 animaciones de entrada, 4 de salida, selectores de color visuales (`QColorDialog`), shimmer, ticker y presets.
   - **Control de Gráficos:** Marcador Deportivo, Lower Third, Cronómetro/Temporizador, Biblia RV1909 offline y fuente **Fecha, Hora y Clima** (Open-Meteo, 6 diseños, auto-tamaño horizontal/vertical).
@@ -23,15 +23,15 @@ El menú **Herramientas** está organizado en 4 categorías:
   - **Repetición Instantánea (Instant Replay):** ring buffer de hasta 60 s con exportación MP4 asíncrona y reproducción en cámara lenta al aire.
 - **Salidas y Red:** Salida SRT (Caller/Listener Wi-Fi o datos móviles), Salida NDI en red, Salida HDMI / Pantalla Wi-Fi (Miracast) y Control Remoto Web (QR en puerto 4455 con token efímero por sesión).
 - **Audio y Color:** Audio Pro (cadena de voz limpia en 1 toque) y Ruedas de color (LGG). *(El filtro GPU **Quitar Fondo / Bokeh IA** con MediaPipe GPU Delegate + PBO doble asíncrono se agrega desde **Filtros** en cualquier fuente de video).*
-- **Sistema y Seguridad:** Modo Directo Seguro (bloqueo táctil en vivo), Botón flotante de escenas, Diagnóstico de rendimiento/térmica, Respaldar / Restaurar configuración asíncrono (`.zip` con redacción automática de claves RTMP/SRT/PTZ) y Recuperar paneles en pantalla. *(Los codificadores MediaCodec aplican además un gobernador térmico dinámico de bitrate en niveles térmicos elevados).*
+- **Sistema y Seguridad:** Modo Directo Seguro (bloqueo táctil en vivo), Botón flotante de escenas, Diagnóstico de rendimiento/térmica, Respaldar / Restaurar configuración asíncrono (`.zip` con redacción automática de claves RTMP/SRT/PTZ) y Recuperar paneles en pantalla. *(Los codificadores MediaCodec H.264/HEVC/AV1 —junto con `android_cpu_h264` y `obs_x264`— admiten además un gobernador térmico dinámico de bitrate opt-in mediante `android_thermal_bitrate`, desactivado por defecto).*
 
 ## Compilar y probar el port actual
 
-**Waveform y HTML Source:** disponibles en **Agregar fuente** en Qt, Compose y Flutter. Waveform 1.9.1 analiza una fuente de audio o la mezcla de salida y ofrece espectro, barras, medidores y forma de onda. HTML Source 0.1.0 acepta código HTML, archivo local o URL con actualización automática, transparencia, tamaño fijo/automático y controles de tipografía. Su adaptación Android utiliza el compositor Firefox GeckoView compartido y no necesita cargar Qt en Compose o Flutter. [Fuentes, compilación y pruebas](docs/PLUGINS-WAVEFORM-HTML-SOURCE.md).
+**Waveform y HTML Source:** disponibles en **Agregar fuente** en Qt y Flutter. Waveform 1.9.1 analiza una fuente de audio o la mezcla de salida y ofrece espectro, barras, medidores y forma de onda. HTML Source 0.1.0 acepta código HTML, archivo local o URL con actualización automática, transparencia, tamaño fijo/automático y controles de tipografía. Su adaptación Android utiliza el compositor Firefox GeckoView compartido y no necesita cargar Qt en Flutter. [Fuentes, compilación y pruebas](docs/PLUGINS-WAVEFORM-HTML-SOURCE.md).
 
-**Multichat:** en las propiedades de **Chat en Vivo**, activa **Multichat · combinar varios canales** y configura hasta seis URLs de YouTube, Twitch o Kick. Cada canal se activa y reconecta por separado; los mensajes se mezclan por llegada con iconos de plataforma y nombre de canal opcionales. Conserva los diez diseños y el modo de una URL, en Qt, Compose y Flutter. **Interactuar** permite elegir el canal para iniciar sesión o verificar su conexión. [Funcionamiento y pruebas](docs/MULTICHAT.md).
+**Multichat:** en las propiedades de **Chat en Vivo**, activa **Multichat · combinar varios canales** y configura hasta seis URLs de YouTube, Twitch o Kick. Cada canal se activa y reconecta por separado; los mensajes se mezclan por llegada con iconos de plataforma y nombre de canal opcionales. Conserva los diez diseños y el modo de una URL, en Qt y Flutter. **Interactuar** permite elegir el canal para iniciar sesión o verificar su conexión. [Funcionamiento y pruebas](docs/MULTICHAT.md).
 
-**Recorte sin teclado ni mouse:** selecciona una fuente y pulsa **Recortar** en Qt, Flutter o Compose. Los cuatro bordes tienen deslizadores y botones **− / +**, con pasos de **1 o 10 píxeles**, vista previa en vivo, **Quitar recorte** y **Volver al inicial**. Se conserva al menos un píxel de imagen y se respetan las fuentes bloqueadas. En Qt también está en **Herramientas → Recorte táctil de fuente…** y se puede deshacer la sesión de recorte después de cerrar el panel. [Implementación y verificación](docs/VERIFICACION-RECORTE-TACTIL-2026-12-04.md).
+**Recorte sin teclado ni mouse:** selecciona una fuente y pulsa **Recortar** en Qt o Flutter. Los cuatro bordes tienen deslizadores y botones **− / +**, con pasos de **1 o 10 píxeles**, vista previa en vivo, **Quitar recorte** y **Volver al inicial**. Se conserva al menos un píxel de imagen y se respetan las fuentes bloqueadas. En Qt también está en **Herramientas → Recorte táctil de fuente…** y se puede deshacer la sesión de recorte después de cerrar el panel. [Implementación y verificación](docs/VERIFICACION-RECORTE-TACTIL-2026-12-04.md).
 
 Requiere Git, Android SDK 36, NDK `29.0.14206865`, JDK 21, Ninja, Gradle 8.13 y **Flutter 3.44.4 / Dart 3.12.2**, revisión `ad70ec4617166f1c38e5d2bfd388af71fda14f06`. Instala Qt 6.9.3 para Android ARM64 y su Qt anfitrión MinGW en `tools/qt6/6.9.3/android_arm64_v8a` y `tools/qt6/6.9.3/mingw_64`. En Windows puedes configurar `ANDROID_SDK_ROOT`, `JAVA_HOME`, `FLUTTER_ROOT` y, si es necesario, `GIT_BASH`. `build-apk.ps1 -FlutterPath <raíz-o-flutter.bat>` permite seleccionar otro SDK local y verifica la revisión fijada aun si hay AAR en caché. El AAR es generado: se reconstruye si cambian los hashes de fuentes, assets, pubspec/lock o el lock de dependencias. La preparación del SDK está en [Dependencias](docs/DEPENDENCIAS.md). CMake 3.30.8 se descarga con checksum mediante bootstrap. Las versiones de fuentes están fijadas en `source-lock.json` y `dependencies-lock.json`.
 
@@ -42,10 +42,13 @@ Requiere Git, Android SDK 36, NDK `29.0.14206865`, JDK 21, Ninja, Gradle 8.13 y 
 & .\scripts\build-stream-dependencies.ps1
 & .\scripts\build-frontend-dependencies.ps1
 & .\scripts\build-srt.ps1
+& .\scripts\build-rist.ps1
 & .\scripts\build-vlc-dependencies.ps1
 & .\scripts\prepare-source.ps1
 & .\scripts\build-libobs.ps1 -Frontend
 & .\scripts\build-apk.ps1
+# Para compilación de producción (R8/ProGuard + firma por variables de entorno):
+# & .\scripts\build-apk.ps1 -BuildType Release
 & .\scripts\test-core-device.ps1 -Serial '<serial ADB>'
 & .\scripts\test-graphics-device.ps1 -Serial '<serial ADB>'
 ```
@@ -93,6 +96,8 @@ El resultado completo queda en `out/phase1/report.json`, con comandos y errores 
 
 ## Documentación
 
+- [Índice completo de documentación](docs/README.md).
+- [Base común móvil (contrato de medios Android/iOS)](docs/PLATAFORMAS-MOVILES.md).
 - [Consolidación móvil: recorte, permisos y resultados de rendimiento](docs/VERIFICACION-CONSOLIDACION-MOVIL-2026-12-04.md).
 - [Plan de consolidación móvil](docs/PLAN-CONSOLIDACION-MOVIL-2026-12-04.md).
 - [Prueba de viabilidad iOS (requiere macOS/Xcode)](ios/README.md).

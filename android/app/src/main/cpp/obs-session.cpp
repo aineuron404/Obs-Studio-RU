@@ -28,6 +28,9 @@
 #include "android-scene-warmup.h"
 #include <GLES3/gl3.h>
 #include <util/platform-android.h>
+#include <util/android-live.h>
+#include <util/source-profiler.h>
+#include <nlohmann/json.hpp>
 #include <malloc.h>
 #include <atomic>
 #include <chrono>
@@ -85,6 +88,48 @@ static void detach_pip_preview_locked();
 static std::atomic<bool> g_shutdown_prepared{false};
 static std::atomic<int> g_thermal_tier{0};
 
+namespace {
+struct MobileTimings {
+    nlohmann::json rows = nlohmann::json::array();
+    void add(obs_source_t *source, const char *parent) {
+        profiler_result_t p{};
+        if (!source_profiler_fill_result(source, &p)) return;
+        const char *name = obs_source_get_name(source);
+        rows.push_back({{"name", name ? name : ""}, {"parent", parent ? parent : ""},
+            {"tickMs", p.tick_avg / 1e6}, {"renderMs", p.render_sum / 1e6},
+            {"maxMs", p.render_max / 1e6}, {"inputFps", p.async_input},
+            {"visible", obs_source_showing(source)}});
+    }
+};
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_sourceTimings(JNIEnv *env, jclass, jboolean enabled)
+{
+    AndroidCallbackScope callback;
+    if (!callback || !obs_initialized()) return env->NewStringUTF("[]");
+    // CPU-side elapsed time only. Avoid synchronous GPU queries on GLES.
+    source_profiler_enable(enabled);
+    if (!enabled) return env->NewStringUTF("[]");
+    MobileTimings sample;
+    // Drop libobs's global sources mutex before acquiring any filter locks.
+    std::vector<obs_source_t *> inputs;
+    obs_enum_sources([](void *ctx, obs_source_t *source) {
+        if (auto *ref = obs_source_get_ref(source))
+            static_cast<std::vector<obs_source_t *> *>(ctx)->push_back(ref);
+        return true;
+    }, &inputs);
+    for (auto *source : inputs) {
+        sample.add(source, nullptr);
+        obs_source_enum_filters(source, [](obs_source_t *parent, obs_source_t *filter, void *data) {
+            static_cast<MobileTimings *>(data)->add(filter, obs_source_get_name(parent));
+        }, &sample);
+        obs_source_release(source);
+    }
+    auto json = sample.rows.dump(-1, ' ', true, nlohmann::json::error_handler_t::replace);
+    return env->NewStringUTF(json.c_str());
+}
+
 static void detach_external_display_locked();
 static void detach_flutter_preview_locked();
 extern "C" void obs_android_vtuber_set_framing(const char *framing);
@@ -105,6 +150,11 @@ Java_org_obsandroid_port_NativeBridge_setThermalTier(JNIEnv *, jclass, jint tier
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_trimMemory(JNIEnv *, jclass, jint level)
 {
+    if (level >= 15) { // TRIM_MEMORY_RUNNING_CRITICAL or higher
+        obs_android_replay_set_budget_mb(32);
+    } else if (level >= 10) { // TRIM_MEMORY_RUNNING_LOW
+        obs_android_replay_set_budget_mb(64);
+    }
 #if defined(M_PURGE_ALL)
     if (level >= 15) { // TRIM_MEMORY_RUNNING_CRITICAL or higher
         mallopt(M_PURGE_ALL, 0);
@@ -117,6 +167,121 @@ Java_org_obsandroid_port_NativeBridge_trimMemory(JNIEnv *, jclass, jint level)
 #else
     (void)level;
 #endif
+}
+
+namespace {
+std::string session_j2s(JNIEnv *env, jstring s)
+{
+    if (!s) return "";
+    const char *utf = env->GetStringUTFChars(s, nullptr);
+    std::string out = utf ? utf : "";
+    if (utf) env->ReleaseStringUTFChars(s, utf);
+    return out;
+}
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_setReplayMemoryBudgetMb(JNIEnv *, jclass, jint mb)
+{
+    obs_android_replay_set_budget_mb(int(mb));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_replayStart(JNIEnv *env, jclass,
+                                                  jstring source, jint maxSec, jint w, jint h, jint bitrateKbps)
+{
+    std::string s = session_j2s(env, source);
+    return obs_android_replay_start(s.c_str(), int(maxSec), int(w), int(h), int(bitrateKbps)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_replayStop(JNIEnv *, jclass)
+{
+    obs_android_replay_stop();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_replaySaveClip(JNIEnv *env, jclass, jint seconds, jstring outPath)
+{
+    std::string p = session_j2s(env, outPath);
+    return obs_android_replay_save_clip(int(seconds), p.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_replayGetStats(JNIEnv *env, jclass)
+{
+    char buf[4096]{};
+    obs_android_replay_get_stats(buf, sizeof(buf));
+    return env->NewStringUTF(buf[0] ? buf : "{\"active\":false}");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_isoStart(JNIEnv *env, jclass, jstring configJson)
+{
+    std::string c = session_j2s(env, configJson);
+    return obs_android_iso_start(c.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_isoStop(JNIEnv *, jclass)
+{
+    obs_android_iso_stop();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_isoGetStats(JNIEnv *env, jclass)
+{
+    char buf[8192]{};
+    obs_android_iso_get_stats(buf, sizeof(buf));
+    return env->NewStringUTF(buf[0] ? buf : "{\"active\":false}");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_srtOutputStart(JNIEnv *env, jclass,
+                                                     jstring mode, jstring host, jint port, jint latencyMs,
+                                                     jstring streamId, jstring passphrase, jint bitrateKbps)
+{
+    std::string m = session_j2s(env, mode);
+    std::string h = session_j2s(env, host);
+    std::string sid = session_j2s(env, streamId);
+    std::string pass = session_j2s(env, passphrase);
+    return obs_android_srt_output_start(m.c_str(), h.c_str(), int(port), int(latencyMs),
+                                        sid.c_str(), pass.c_str(), int(bitrateKbps)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_srtOutputStop(JNIEnv *, jclass)
+{
+    obs_android_srt_output_stop();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_srtOutputStatus(JNIEnv *env, jclass)
+{
+    char buf[4096]{};
+    obs_android_srt_output_status(buf, sizeof(buf));
+    return env->NewStringUTF(buf[0] ? buf : "{\"active\":false}");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_ndiOutputStart(JNIEnv *env, jclass, jstring name)
+{
+    std::string n = session_j2s(env, name);
+    return obs_android_ndi_output_start(n.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_ndiOutputStop(JNIEnv *, jclass)
+{
+    obs_android_ndi_output_stop();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_ndiOutputStatus(JNIEnv *env, jclass)
+{
+    char buf[4096]{};
+    obs_android_ndi_output_status(buf, sizeof(buf));
+    return env->NewStringUTF(buf[0] ? buf : "{\"active\":false}");
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -135,7 +300,7 @@ Java_org_obsandroid_port_NativeBridge_getPerformanceHintsStats(JNIEnv *env, jcla
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_hasActiveVideoOutputs(JNIEnv *, jclass)
 {
-    return obs_initialized() && obs_video_active() ? JNI_TRUE : JNI_FALSE;
+    return obs_initialized() && (obs_video_active() || obs_android_program_display_active()) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -220,7 +385,6 @@ int g_prog_w = 0;
 int g_prog_h = 0;
 bool g_prog_attached = false;
 int64_t g_prog_last_req_ms = 0;
-int64_t g_prog_last_copy_ms = 0;
 constexpr int kProgSnapW = 480;
 constexpr int kProgSnapH = 270;
 
@@ -263,8 +427,7 @@ void on_program_raw_video(void *, struct video_data *frame)
         const int64_t now_ms = now_ms_steady();
         if (now_ms - g_prog_last_req_ms > 2500) {
             idle = true;
-        } else if (now_ms - g_prog_last_copy_ms >= 160) {
-            g_prog_last_copy_ms = now_ms;
+        } else {
             const int row_bytes = kProgSnapW * 4;
             const uint32_t stride = frame->linesize[0];
             if (stride < uint32_t(row_bytes)) return;
@@ -305,7 +468,10 @@ void ensure_program_snapshot_attached()
         vsi.height = kProgSnapH;
         vsi.range = VIDEO_RANGE_FULL;
         vsi.colorspace = VIDEO_CS_709;
-        obs_add_raw_video_callback(&vsi, on_program_raw_video, nullptr);
+        // Skip before libobs scales to RGBA. Avoid a second time gate in the callback.
+        const uint64_t interval = obs_get_frame_interval_ns();
+        const uint32_t divisor = interval ? uint32_t(std::max<uint64_t>(1, (160000000ULL + interval / 2) / interval)) : 1;
+        obs_add_raw_video_callback2(&vsi, divisor, on_program_raw_video, nullptr);
         g_prog_attached = true;
     }
 }
@@ -1055,6 +1221,7 @@ Java_org_obsandroid_port_NativeBridge_attachExternalDisplay(JNIEnv *env, jclass,
         return JNI_FALSE;
     }
     obs_display_add_draw_callback(disp, draw_external_program, nullptr);
+    obs_android_mark_program_display(disp);
     g_ext_window = win;
     g_ext_display = disp;
     return JNI_TRUE;
@@ -1395,7 +1562,7 @@ Java_org_obsandroid_port_NativeBridge_remoteGetState(JNIEnv *env, jclass)
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_org_obsandroid_port_NativeBridge_remoteExecuteAction(JNIEnv *env, jclass, jstring jBody)
+Java_org_obsandroid_port_NativeBridge_remoteExecuteActionNative(JNIEnv *env, jclass, jstring jBody)
 {
     bool (*cb)(const char *, char *, size_t) = nullptr;
     {
@@ -1473,6 +1640,7 @@ bool obs_module_load(void)
     android_freeze_filter_register();
     android_shader_filter_register();
     android_audio_monitor_register();
+    android_localvocal_register();
     android_scene_warmup_start();
     return true;
 }

@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+const _channel = MethodChannel('org.obsandroid.port/studio');
+
+Future<void> showMobilePlugins(
+  BuildContext context,
+  List<String> scenes,
+  List<String> audio,
+) async {
+  final state =
+      await _channel.invokeMapMethod<String, dynamic>('mobilePluginState') ??
+      {};
+  if (!context.mounted) return;
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: const Color(0xff101825),
+    builder: (context) => FractionallySizedBox(
+      heightFactor: .91,
+      child: Theme(
+        data: ThemeData.dark(useMaterial3: true),
+        child: _Controls(state: state, scenes: scenes, audio: audio),
+      ),
+    ),
+  );
+}
+
+class _Controls extends StatefulWidget {
+  const _Controls({
+    required this.state,
+    required this.scenes,
+    required this.audio,
+  });
+  final Map<String, dynamic> state;
+  final List<String> scenes, audio;
+  @override
+  State<_Controls> createState() => _ControlsState();
+}
+
+class _ControlsState extends State<_Controls> {
+  late final values = Map<String, dynamic>.from(widget.state)
+    ..remove('devices')
+    ..remove('connected');
+  late final devices = {
+    for (final d in widget.state['devices'] as List)
+      d['key'] as String: d['label'] as String,
+  };
+  String get mode => values['mode'] ?? 'off';
+  bool busy = false;
+  String error = '';
+  Widget choice(
+    String key,
+    String label,
+    List<String> items, {
+    Map<String, String>? names,
+  }) {
+    final options = items.toSet();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: DropdownButtonFormField<String>(
+        key: ValueKey(key),
+        isExpanded: true,
+        initialValue: options.contains(values[key]) ? values[key] : null,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+        ),
+        items: [
+          for (final item in options)
+            DropdownMenuItem(
+              value: item,
+              child: Text(
+                names?[item] ?? item,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: (s) => setState(() => values[key] = s),
+      ),
+    );
+  }
+
+  Widget toggle(String key, String title, String detail) => SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    title: Text(title),
+    subtitle: Text(detail),
+    value: values[key] == true,
+    onChanged: (v) => setState(() => values[key] = v),
+  );
+  Widget number(String key, String label, int initial, int min, int max) =>
+      TextFormField(
+        key: ValueKey(key),
+        decoration: InputDecoration(labelText: label),
+        initialValue: '${values[key] ?? initial}',
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        onChanged: (s) => values[key] = int.tryParse(s) ?? -1,
+      );
+  Future<void> apply() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      if (mode != 'off' &&
+          (!widget.scenes.contains(values['sceneA']) ||
+              !widget.scenes.contains(values['sceneB']) ||
+              values['sceneA'] == values['sceneB'])) {
+        throw 'Elige dos escenas diferentes.';
+      }
+      if (mode == 'voice' &&
+          (!widget.audio.contains(values['inputA']) ||
+              !widget.audio.contains(values['inputB']) ||
+              values['inputA'] == values['inputB'])) {
+        throw 'Elige dos canales de audio diferentes.';
+      }
+      if (mode == 'midi') {
+        int a = values['keyA'] ?? 60, b = values['keyB'] ?? 62;
+        if (!devices.containsKey(values['device'])) {
+          throw 'Conecta un dispositivo MIDI y selecciona el puerto.';
+        }
+        if (a == b || a < 0 || b < 0 || a > 127 || b > 127) {
+          throw 'Usa dos números distintos entre 0 y 127.';
+        }
+      }
+      if (mode == 'timer' &&
+          ((values['seconds'] ?? 15) < 3 || (values['seconds'] ?? 15) > 3600)) {
+        throw 'Usa entre 3 y 3600 segundos.';
+      }
+      await _channel.invokeMethod('mobilePluginApply', {'config': values});
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = e is PlatformException ? e.message ?? e.code : '$e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const modes = {
+      'off': 'Desactivado',
+      'timer': 'Temporizador',
+      'voice': 'Por nivel de voz',
+      'midi': 'MIDI',
+    };
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        18,
+        12,
+        18,
+        MediaQuery.viewInsetsOf(context).bottom + 12,
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Plugins y automatización',
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          Expanded(
+            child: ListView(
+              children: [
+                const Text(
+                  'El director cambia la escena al aire. Se apaga al cerrar el estudio.',
+                ),
+                choice(
+                  'mode',
+                  'Director móvil',
+                  modes.keys.toList(),
+                  names: modes,
+                ),
+                if (mode != 'off') ...[
+                  choice('sceneA', 'Escena A', widget.scenes),
+                  choice('sceneB', 'Escena B', widget.scenes),
+                ],
+                if (mode == 'timer')
+                  number(
+                    'seconds',
+                    'Alternar cada 3–3600 segundos',
+                    15,
+                    3,
+                    3600,
+                  ),
+                if (mode == 'voice') ...[
+                  const Text(
+                    'Usa dos micrófonos activos. El cambio requiere voz sostenida y una diferencia de 5 dB.',
+                  ),
+                  choice('inputA', 'Micrófono A', widget.audio),
+                  choice('inputB', 'Micrófono B', widget.audio),
+                ],
+                if (mode == 'midi') ...[
+                  if (devices.isEmpty)
+                    const Text(
+                      'Conecta un controlador MIDI y vuelve a abrir el panel.',
+                    ),
+                  choice(
+                    'device',
+                    'Puerto MIDI',
+                    devices.keys.toList(),
+                    names: devices,
+                  ),
+                  const Text('Nota, programa o control MIDI (0–127).'),
+                  Row(
+                    children: [
+                      Expanded(child: number('keyA', 'A', 60, 0, 127)),
+                      const SizedBox(width: 12),
+                      Expanded(child: number('keyB', 'B', 62, 0, 127)),
+                    ],
+                  ),
+                ],
+                toggle(
+                  'alerts',
+                  'Avisos térmicos',
+                  'Avisa al subir el riesgo térmico sin modificar el bitrate.',
+                ),
+                toggle(
+                  'reconnect',
+                  'Reconexión rápida SRT y RIST',
+                  'Reintenta una salida interrumpida cuando Android recupera la red.',
+                ),
+                const Divider(),
+                const ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.closed_caption_outlined),
+                  title: Text('LocalVocal'),
+                  subtitle: Text(
+                    'Crea una fuente Texto. En Filtros del micrófono agrega LocalVocal y elige esa fuente como destino.',
+                  ),
+                ),
+                const ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.tune),
+                  title: Text('Shader y monitor de audio'),
+                  subtitle: Text(
+                    'Agrega Filtro Shader GPU a una fuente de video o Monitor de Audio a una fuente de sonido.',
+                  ),
+                ),
+                const ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.router_outlined),
+                  title: Text('Red y macros'),
+                  subtitle: Text(
+                    'SRTLA está en Herramientas de producción → Salidas. En Qt, abre Herramientas para las macros avanzadas y la salida OMT. Requiere módulos incluidos en la APK.',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (error.isNotEmpty)
+            Text(error, style: const TextStyle(color: Colors.orangeAccent)),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: busy ? null : apply,
+              child: const Text('Aplicar a esta sesión'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

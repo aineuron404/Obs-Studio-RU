@@ -51,7 +51,7 @@ Se añadieron scripts de fetch, bootstrap y auditoría, no un script de compilac
 ```powershell
 & .\scripts\fetch-source.ps1 -VerifyOnly
 & .\scripts\bootstrap-tools.ps1
-& .\scripts\audit-phase1.ps1 -SdkRoot 'C:\Users\derli\AppData\Local\Android\Sdk'
+& .\scripts\audit-phase1.ps1 -SdkRoot $env:ANDROID_SDK_ROOT
 Get-Content .\out\phase1\report.json
 ```
 

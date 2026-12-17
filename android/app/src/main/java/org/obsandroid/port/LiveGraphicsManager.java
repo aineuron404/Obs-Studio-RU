@@ -32,6 +32,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -66,6 +67,8 @@ public final class LiveGraphicsManager {
                     inst.bitmap = null;
                     inst.canvas = null;
                     inst.rgba = null;
+                    inst.uploadedText = null;
+                    inst.uploadedStyle = null;
                 }
             }
         });
@@ -144,6 +147,8 @@ public final class LiveGraphicsManager {
 
         // Bible
         boolean bbVisible = true;
+        String bbVersion = BibleDatabase.BUILTIN_ID;
+        boolean bbShowVersion = true;
         int bbBook = 42; // Juan
         int bbChapter = 3;
         int bbVerse = 16;
@@ -256,6 +261,15 @@ public final class LiveGraphicsManager {
         JSONObject localLowerThird;
         JSONObject localDtwConfig;
         JSONObject localAtConfig;
+        JSONObject localTextFt2;
+        String uploadedText;
+        JSONObject uploadedStyle;
+        int deliveryFailures;
+        boolean submitFrame(int w, int h) {
+            boolean ok = NativeBridge.pushGraphicsFrame(id, rgba, w, h, System.nanoTime());
+            deliveryFailures = ok ? 0 : Math.min(5, deliveryFailures + 1);
+            return ok;
+        }
         // Advanced Title animation state machine
         float atProgress = 0f;
         boolean atWasOnAir = false;
@@ -273,6 +287,8 @@ public final class LiveGraphicsManager {
                 if (destroyed || studioIdle || !showing) return;
                 long startedNs = System.nanoTime();
                 long next = renderFrame(GfxSourceInstance.this);
+                if (deliveryFailures > 0 && next == 0)
+                    next = MobilePolicy.retryDelayMs(deliveryFailures);
                 long finishedNs = System.nanoTime();
                 workBudget.observe(finishedNs - startedNs, finishedNs - startedNs);
                 int active = 0;
@@ -291,8 +307,10 @@ public final class LiveGraphicsManager {
         }
 
         void ensureBuffers() {
-            int cw = Math.max(256, Math.min(1920, width));
-            int ch = Math.max(120, Math.min(1080, height));
+            int minW = "text_ft2".equals(kind) ? 16 : 256;
+            int minH = "text_ft2".equals(kind) ? 16 : 120;
+            int cw = Math.max(minW, Math.min(1920, width));
+            int ch = Math.max(minH, Math.min(1080, height));
             if (bitmap != null && bitmap.getWidth() == cw && bitmap.getHeight() == ch && rgba != null) return;
             if (bitmap != null) bitmap.recycle();
             bitmap = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
@@ -375,6 +393,8 @@ public final class LiveGraphicsManager {
                 JSONObject bb = j.optJSONObject("bible");
                 if (bb != null) {
                     sState.bbVisible = bb.optBoolean("visible", true);
+                    sState.bbVersion = bb.optString("version", BibleDatabase.BUILTIN_ID);
+                    sState.bbShowVersion = bb.optBoolean("showVersion", true);
                     sState.bbBook = bb.optInt("book", 42);
                     sState.bbChapter = bb.optInt("chapter", 3);
                     sState.bbVerse = bb.optInt("verse", 16);
@@ -385,6 +405,10 @@ public final class LiveGraphicsManager {
                     sState.bbAccent = bb.optString("accentColor", "#D97706");
                     sState.bbStyle = bb.optInt("style", 0);
                     sState.bbFontSize = bb.optInt("fontSize", 32);
+                    if (sAppCtx != null) {
+                        BibleDatabase.setActiveVersion(sAppCtx, sState.bbVersion);
+                        sState.bbVersion = BibleDatabase.getActiveVersionId(sAppCtx);
+                    }
                 }
                 JSONObject at = j.optJSONObject("advancedTitle");
                 if (at != null) {
@@ -480,9 +504,11 @@ public final class LiveGraphicsManager {
             JSONObject localLowerThird = null;
             JSONObject localDtwConfig = null;
             JSONObject localAtConfig = null;
+            JSONObject localTextFt2 = null;
             try {
                 JSONObject obj = new JSONObject(configJson != null ? configJson : "{}");
                 if ("lowerthird".equals(kind) && obj.optBoolean("localContent")) localLowerThird = obj;
+                if ("text_ft2".equals(kind)) localTextFt2 = obj;
                 if ("datetime_weather".equals(kind)) {
                     localDtwConfig = obj;
                     if (obj.optBoolean("autoWeather", true)) {
@@ -533,6 +559,13 @@ public final class LiveGraphicsManager {
                         sState.bbFontSize = Math.max(18, Math.min(64, obj.optInt("fontSize", sState.bbFontSize)));
                         String ac = obj.optString("accentColor", "");
                         if (!ac.isEmpty()) sState.bbAccent = ac;
+                        if (obj.has("showVersion")) sState.bbShowVersion = obj.optBoolean("showVersion", sState.bbShowVersion);
+                        String ver = obj.optString("version", "");
+                        if (!ver.isEmpty() && sAppCtx != null && !ver.equals(sState.bbVersion)) {
+                            BibleDatabase.setActiveVersion(sAppCtx, ver);
+                            sState.bbVersion = BibleDatabase.getActiveVersionId(sAppCtx);
+                            saveState();
+                        }
                     }
                 }
             } catch (Throwable ignored) {}
@@ -549,6 +582,7 @@ public final class LiveGraphicsManager {
             inst.localLowerThird = localLowerThird;
             inst.localDtwConfig = localDtwConfig;
             inst.localAtConfig = localAtConfig;
+            inst.localTextFt2 = localTextFt2;
             if ("advanced_title".equals(kind) && localAtConfig != null) {
                 // Local standalone title plays its entrance animation when updated/shown
                 inst.atProgress = 0f;
@@ -576,6 +610,8 @@ public final class LiveGraphicsManager {
                 if (inst.bitmap != null) { inst.bitmap.recycle(); inst.bitmap = null; }
                 inst.canvas = null;
                 inst.rgba = null;
+                inst.uploadedText = null;
+                inst.uploadedStyle = null;
             }
         });
     }
@@ -624,16 +660,145 @@ public final class LiveGraphicsManager {
         return stats;
     }
 
-    private static void refreshFrames() {
+    private static void refreshFrames(String kind) {
         for (GfxSourceInstance instance : sInstances.values()) {
             if (instance == null || instance.destroyed || !instance.showing) continue;
+            if (kind != null && !kind.equals(instance.kind)) continue;
             sRender.removeCallbacks(instance.tick);
             sRender.post(instance.tick);
         }
     }
 
+    private static int obsAbgrToAndroidArgb(long abgr, int fallback) {
+        if (abgr == 0L) return fallback;
+        int r = (int) (abgr & 0xFFL);
+        int g = (int) ((abgr >> 8) & 0xFFL);
+        int b = (int) ((abgr >> 16) & 0xFFL);
+        int a = (int) ((abgr >> 24) & 0xFFL);
+        if (a == 0) a = 255;
+        return Color.argb(a, r, g, b);
+    }
+
+    private static long renderTextFt2(GfxSourceInstance inst) {
+        JSONObject cfg = inst.localTextFt2 != null ? inst.localTextFt2 : new JSONObject();
+        String text = cfg.optString("text", "");
+        boolean fromFile = cfg.optBoolean("fromFile", false);
+        if (fromFile) {
+            String path = cfg.optString("textFile", "").trim();
+            if (!path.isEmpty()) {
+                try {
+                    File f = new File(path);
+                    if (f.isFile() && f.canRead() && f.length() <= 128L * 1024L) {
+                        byte[] buf = new byte[(int) f.length()];
+                        try (FileInputStream fis = new FileInputStream(f)) {
+                            int n = fis.read(buf);
+                            if (n > 0) text = new String(buf, 0, n, StandardCharsets.UTF_8);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (text == null) text = "";
+        // Configuration objects are replaced on update. Keep the existing OBS
+        // texture when a file poll returns identical content and style.
+        if (fromFile && inst.uploadedStyle == cfg && text.equals(inst.uploadedText)) return 2000L;
+        int fontSize = Math.max(12, Math.min(220, cfg.optInt("fontSize", 48)));
+        boolean bold = cfg.optBoolean("bold", false);
+        boolean italic = cfg.optBoolean("italic", false);
+        int color1 = obsAbgrToAndroidArgb(cfg.optLong("color1", 0xFFFFFFFFL), Color.WHITE);
+        int color2 = obsAbgrToAndroidArgb(cfg.optLong("color2", 0xFFFFFFFFL), color1);
+        boolean outline = cfg.optBoolean("outline", false);
+        int outlineSize = Math.max(1, Math.min(20, cfg.optInt("outlineSize", 2)));
+        int outlineColor = obsAbgrToAndroidArgb(cfg.optLong("outlineColor", 0xFF000000L), Color.BLACK);
+        boolean dropShadow = cfg.optBoolean("dropShadow", false);
+        int customWidth = Math.max(0, Math.min(1920, cfg.optInt("customWidth", 0)));
+        boolean wordWrap = cfg.optBoolean("wordWrap", false);
+        String alignStr = cfg.optString("align", "left").toLowerCase(Locale.ROOT);
+        Layout.Alignment align = "center".equals(alignStr)
+            ? Layout.Alignment.ALIGN_CENTER
+            : ("right".equals(alignStr) ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL);
+
+        TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        tp.setTextSize(fontSize);
+        int styleFlags = (bold ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0);
+        String face = cfg.optString("fontFace", "");
+        Typeface baseTf = face.toLowerCase(Locale.ROOT).contains("serif") && !face.toLowerCase(Locale.ROOT).contains("sans")
+            ? Typeface.SERIF
+            : (face.toLowerCase(Locale.ROOT).contains("mono") ? Typeface.MONOSPACE : Typeface.SANS_SERIF);
+        tp.setTypeface(Typeface.create(baseTf, styleFlags));
+
+        int pad = (outline ? outlineSize * 2 : 0) + (dropShadow ? 10 : 0) + 12;
+        String renderStr = text.isEmpty() ? " " : text;
+        int maxLinePx = 0;
+        for (String line : renderStr.split("\\r?\\n")) {
+            maxLinePx = Math.max(maxLinePx, (int) Math.ceil(tp.measureText(line)));
+        }
+        int contentW = (customWidth > 0 && wordWrap)
+            ? Math.max(32, customWidth - pad * 2)
+            : Math.max(32, Math.min(1920 - pad * 2, customWidth > 0 ? Math.max(customWidth - pad * 2, maxLinePx) : maxLinePx + 4));
+
+        StaticLayout layout = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), tp, contentW)
+            .setAlignment(align)
+            .setIncludePad(true)
+            .setLineSpacing(0f, 1.08f)
+            .build();
+
+        int outW = Math.max(16, Math.min(1920, ((contentW + pad * 2 + 3) & ~3)));
+        int outH = Math.max(16, Math.min(1080, ((layout.getHeight() + pad * 2 + 3) & ~3)));
+        inst.width = outW;
+        inst.height = outH;
+        inst.ensureBuffers();
+
+        Canvas c = inst.canvas;
+        c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+        if (!text.isEmpty()) {
+            c.save();
+            c.translate(pad, pad);
+            if (dropShadow) {
+                TextPaint sp = new TextPaint(tp);
+                sp.setStyle(Paint.Style.FILL);
+                sp.setColor(Color.argb(170, 0, 0, 0));
+                StaticLayout sLay = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), sp, contentW)
+                    .setAlignment(align).setIncludePad(true).setLineSpacing(0f, 1.08f).build();
+                c.save();
+                c.translate(Math.max(2f, fontSize * 0.06f), Math.max(2f, fontSize * 0.07f));
+                sLay.draw(c);
+                c.restore();
+            }
+            if (outline) {
+                TextPaint op = new TextPaint(tp);
+                op.setStyle(Paint.Style.STROKE);
+                op.setStrokeWidth(outlineSize * 2f);
+                op.setStrokeJoin(Paint.Join.ROUND);
+                op.setColor(outlineColor);
+                StaticLayout oLay = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), op, contentW)
+                    .setAlignment(align).setIncludePad(true).setLineSpacing(0f, 1.08f).build();
+                oLay.draw(c);
+            }
+            tp.setStyle(Paint.Style.FILL);
+            if (color1 != color2) {
+                tp.setShader(new LinearGradient(0f, 0f, 0f, Math.max(1f, layout.getHeight()), color1, color2, Shader.TileMode.CLAMP));
+            } else {
+                tp.setColor(color1);
+            }
+            StaticLayout fillLay = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), tp, contentW)
+                .setAlignment(align).setIncludePad(true).setLineSpacing(0f, 1.08f).build();
+            fillLay.draw(c);
+            c.restore();
+        }
+        inst.rgba.clear();
+        inst.bitmap.copyPixelsToBuffer(inst.rgba);
+        if (!inst.submitFrame(outW, outH)) return MobilePolicy.retryDelayMs(inst.deliveryFailures);
+        inst.uploadedText = text;
+        inst.uploadedStyle = cfg;
+        return fromFile ? 2000L : 0L;
+    }
+
     private static long renderFrame(GfxSourceInstance inst) {
         try {
+            if ("text_ft2".equals(inst.kind)) {
+                return renderTextFt2(inst);
+            }
             inst.ensureBuffers();
             Canvas c = inst.canvas;
             int w = inst.width, h = inst.height;
@@ -746,7 +911,7 @@ public final class LiveGraphicsManager {
                 }
                 inst.rgba.clear();
                 inst.bitmap.copyPixelsToBuffer(inst.rgba);
-                NativeBridge.pushGraphicsFrame(inst.id, inst.rgba, w, h, System.nanoTime());
+                inst.submitFrame(w, h);
 
                 boolean animating = (atWantOnAir && inst.atProgress < 0.999f) || (!atWantOnAir && inst.atProgress > 0.001f);
                 long frameMs = sThermalTier >= 2 ? 50L : 33L;
@@ -775,7 +940,7 @@ public final class LiveGraphicsManager {
 
             inst.rgba.clear();
             inst.bitmap.copyPixelsToBuffer(inst.rgba);
-            NativeBridge.pushGraphicsFrame(inst.id, inst.rgba, w, h, System.nanoTime());
+            inst.submitFrame(w, h);
             if (inst.animAlpha != targetAlpha) return 66L;
             return targetVis ? clockDelay : 0;
         } catch (Throwable t) {
@@ -1386,7 +1551,16 @@ public final class LiveGraphicsManager {
                 ref = sState.bbCustomRef.trim();
                 verseText = sState.bbCustomText.trim();
             } else {
+                if (sAppCtx != null) {
+                    BibleDatabase.setActiveVersion(sAppCtx, sState.bbVersion);
+                }
                 ref = BibleDatabase.formatRef(sState.bbBook, sState.bbChapter, sState.bbVerse, sState.bbVerseEnd);
+                if (sState.bbShowVersion && sAppCtx != null) {
+                    BibleDatabase.BibleVersionInfo vi = BibleDatabase.getActiveVersion(sAppCtx);
+                    if (vi != null && vi.abbr != null && !vi.abbr.isEmpty()) {
+                        ref = ref + " · " + vi.abbr;
+                    }
+                }
                 verseText = sAppCtx != null
                     ? BibleDatabase.getRangeText(sAppCtx, sState.bbBook, sState.bbChapter, sState.bbVerse, sState.bbVerseEnd)
                     : "";
@@ -1525,7 +1699,23 @@ public final class LiveGraphicsManager {
                 root.put("timer", tm);
 
                 JSONObject bb = new JSONObject();
+                if (sAppCtx != null) {
+                    BibleDatabase.setActiveVersion(sAppCtx, sState.bbVersion);
+                    sState.bbVersion = BibleDatabase.getActiveVersionId(sAppCtx);
+                }
+                BibleDatabase.BibleVersionInfo activeVer = sAppCtx != null ? BibleDatabase.getActiveVersion(sAppCtx) : null;
                 bb.put("visible", sState.bbVisible);
+                bb.put("version", sState.bbVersion);
+                bb.put("versionName", activeVer != null ? activeVer.name : "Reina-Valera 1909");
+                bb.put("versionAbbr", activeVer != null ? activeVer.abbr : "RV1909");
+                bb.put("showVersion", sState.bbShowVersion);
+                JSONArray versArr = new JSONArray();
+                if (sAppCtx != null) {
+                    for (BibleDatabase.BibleVersionInfo vi : BibleDatabase.listVersions(sAppCtx)) {
+                        versArr.put(vi.toJson());
+                    }
+                }
+                bb.put("versions", versArr);
                 bb.put("book", sState.bbBook);
                 bb.put("chapter", sState.bbChapter);
                 bb.put("verse", sState.bbVerse);
@@ -1575,7 +1765,18 @@ public final class LiveGraphicsManager {
 
     public static String getBibleBooksJson() {
         JSONArray arr = new JSONArray();
-        for (String b : BibleDatabase.BOOK_NAMES) arr.put(b);
+        String[] books = sAppCtx != null ? BibleDatabase.getActiveBookNames(sAppCtx) : BibleDatabase.BOOK_NAMES;
+        for (String b : books) arr.put(b);
+        return arr.toString();
+    }
+
+    public static String getBibleVersionsJsonStatic() {
+        JSONArray arr = new JSONArray();
+        if (sAppCtx != null) {
+            for (BibleDatabase.BibleVersionInfo vi : BibleDatabase.listVersions(sAppCtx)) {
+                arr.put(vi.toJson());
+            }
+        }
         return arr.toString();
     }
 
@@ -1613,6 +1814,26 @@ public final class LiveGraphicsManager {
         try {
             JSONObject req = new JSONObject(body != null ? body : "{}");
             String act = req.optString("action", "");
+            if ("bb_import".equals(act)) {
+                String path = req.optString("path", "").trim();
+                String name = req.optString("name", "").trim();
+                String abbr = req.optString("abbr", "").trim();
+                BibleDatabase.ImportResult res = BibleDatabase.importBible(sAppCtx, path, name, abbr);
+                if (res.ok) {
+                    synchronized (sStateLock) {
+                        sState.bbVersion = res.id;
+                        sState.bbUseCustom = false;
+                    }
+                    sRender.post(() -> refreshFrames("bible"));
+                    saveState();
+                }
+                JSONObject resp = new JSONObject();
+                resp.put("ok", res.ok);
+                resp.put("message", res.message);
+                resp.put("importResult", res.toJson());
+                resp.put("graphics", buildStateJsonObject(sAppCtx));
+                return resp.toString();
+            }
             synchronized (sStateLock) {
                 switch (act) {
                     case "sb_score": {
@@ -1715,7 +1936,7 @@ public final class LiveGraphicsManager {
                         if (req.has("visible")) sState.tmVisible = req.optBoolean("visible", sState.tmVisible);
                         break;
                     case "bb_set":
-                        sState.bbBook = Math.max(0, Math.min(65, req.optInt("book", sState.bbBook)));
+                        sState.bbBook = Math.max(0, Math.min(BibleDatabase.BOOK_COUNT - 1, req.optInt("book", sState.bbBook)));
                         sState.bbChapter = Math.max(1, req.optInt("chapter", sState.bbChapter));
                         sState.bbVerse = Math.max(1, req.optInt("verse", sState.bbVerse));
                         sState.bbVerseEnd = Math.max(sState.bbVerse, req.optInt("verseEnd", sState.bbVerse));
@@ -1742,6 +1963,30 @@ public final class LiveGraphicsManager {
                         sState.bbUseCustom = !sState.bbCustomText.trim().isEmpty();
                         if (req.has("visible")) sState.bbVisible = req.optBoolean("visible", sState.bbVisible);
                         break;
+                    case "bb_set_version": {
+                        if (req.has("version")) {
+                            String ver = req.optString("version", BibleDatabase.BUILTIN_ID);
+                            if (sAppCtx != null) {
+                                BibleDatabase.setActiveVersion(sAppCtx, ver);
+                                sState.bbVersion = BibleDatabase.getActiveVersionId(sAppCtx);
+                            } else {
+                                sState.bbVersion = ver;
+                            }
+                            sState.bbUseCustom = false;
+                        }
+                        if (req.has("showVersion")) {
+                            sState.bbShowVersion = req.optBoolean("showVersion", sState.bbShowVersion);
+                        }
+                        break;
+                    }
+                    case "bb_delete_version": {
+                        String ver = req.optString("version", "");
+                        if (sAppCtx != null && BibleDatabase.deleteVersion(sAppCtx, ver)) {
+                            sState.bbVersion = BibleDatabase.getActiveVersionId(sAppCtx);
+                            sState.bbUseCustom = false;
+                        }
+                        break;
+                    }
                     case "at_update":
                         if (req.has("template")) sState.atTemplate = req.optInt("template", sState.atTemplate);
                         if (req.has("animIn")) sState.atAnimIn = req.optInt("animIn", sState.atAnimIn);
@@ -1832,7 +2077,7 @@ public final class LiveGraphicsManager {
                         return "{\"ok\":false}";
                 }
             }
-            sRender.post(LiveGraphicsManager::refreshFrames);
+            sRender.post(() -> refreshFrames(MobilePolicy.graphicForAction(act)));
             saveState();
             JSONObject resp = new JSONObject();
             resp.put("ok", true);
@@ -2073,11 +2318,113 @@ public final class LiveGraphicsManager {
 
     private static void buildBibleUi(Activity act, LinearLayout p, Runnable refresh) {
         BibleDatabase.ensureLoaded(act);
+        final List<BibleDatabase.BibleVersionInfo> versions = BibleDatabase.listVersions(act);
+        final String activeVerId = BibleDatabase.getActiveVersionId(act);
+
+        LinearLayout verRow = new LinearLayout(act);
+        verRow.setOrientation(LinearLayout.HORIZONTAL);
+        Spinner spVer = new Spinner(act);
+        String[] verLabels = new String[versions.size()];
+        int activeIdx = 0;
+        for (int i = 0; i < versions.size(); ++i) {
+            BibleDatabase.BibleVersionInfo vi = versions.get(i);
+            verLabels[i] = vi.abbr + " — " + vi.name + (vi.builtin ? " (Integrada)" : "");
+            if (vi.id.equals(activeVerId)) activeIdx = i;
+        }
+        spVer.setAdapter(new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, verLabels));
+        spVer.setSelection(activeIdx);
+        final int initialVerIdx = activeIdx;
+        spVer.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            boolean first = true;
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int pos, long id) {
+                if (first) { first = false; if (pos == initialVerIdx) return; }
+                if (pos >= 0 && pos < versions.size()) {
+                    try {
+                        JSONObject req = new JSONObject();
+                        req.put("action", "bb_set_version");
+                        req.put("version", versions.get(pos).id);
+                        executeActionJson(act, req.toString());
+                        refresh.run();
+                    } catch (Throwable ignored) {}
+                }
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        verRow.addView(spVer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        verRow.addView(makeBtn(act, "Importar Biblia", v -> {
+            ObsHost.pickBibleFile(pickedPath -> {
+                if (pickedPath == null || pickedPath.isEmpty()) return;
+                act.runOnUiThread(() -> {
+                    LinearLayout box = new LinearLayout(act);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    int pad = Math.round(16 * act.getResources().getDisplayMetrics().density);
+                    box.setPadding(pad, pad / 2, pad, 0);
+                    EditText edName = new EditText(act);
+                    edName.setHint("Nombre de versión (opcional, ej. Reina-Valera 1960)");
+                    EditText edAbbr = new EditText(act);
+                    edAbbr.setHint("Sigla (opcional, ej. RVR60, NVI, NTV)");
+                    box.addView(edName);
+                    box.addView(edAbbr);
+                    new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Importar versión de Biblia")
+                        .setView(box)
+                        .setPositiveButton("Importar", (d, which) -> {
+                            final String vName = edName.getText().toString().trim();
+                            final String vAbbr = edAbbr.getText().toString().trim();
+                            new Thread(() -> {
+                                try {
+                                    JSONObject req = new JSONObject();
+                                    req.put("action", "bb_import");
+                                    req.put("path", pickedPath);
+                                    req.put("name", vName);
+                                    req.put("abbr", vAbbr);
+                                    JSONObject res = new JSONObject(executeActionJson(act, req.toString()));
+                                    final boolean ok = res.optBoolean("ok");
+                                    final String msg = res.optString("message", ok ? "Biblia importada" : "No se pudo importar la Biblia");
+                                    act.runOnUiThread(() -> {
+                                        if (ok) {
+                                            Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
+                                            refresh.run();
+                                        } else if (!act.isFinishing() && !act.isDestroyed()) {
+                                            new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                                .setTitle("No se pudo importar la Biblia")
+                                                .setMessage(msg)
+                                                .setPositiveButton("Entendido", null)
+                                                .show();
+                                        } else {
+                                            Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
+                                        }
+                                    });
+                                } catch (Throwable t) {
+                                    act.runOnUiThread(() -> Toast.makeText(act, "Error importando Biblia: " + t.getMessage(), Toast.LENGTH_LONG).show());
+                                }
+                            }, "obs-bible-import").start();
+                        })
+                        .setNegativeButton("Cancelar", null)
+                        .show();
+                });
+            });
+        }));
+        if (!BibleDatabase.BUILTIN_ID.equals(activeVerId)) {
+            verRow.addView(makeBtn(act, "Eliminar", v -> {
+                try {
+                    JSONObject req = new JSONObject();
+                    req.put("action", "bb_delete_version");
+                    req.put("version", activeVerId);
+                    executeActionJson(act, req.toString());
+                    refresh.run();
+                } catch (Throwable ignored) {}
+            }));
+        }
+        p.addView(verRow);
+
         TextView preview = new TextView(act);
         preview.setTextColor(Color.WHITE);
         preview.setTextSize(14f);
         synchronized (sStateLock) {
+            BibleDatabase.BibleVersionInfo curV = BibleDatabase.getActiveVersion(act);
             String ref = BibleDatabase.formatRef(sState.bbBook, sState.bbChapter, sState.bbVerse, sState.bbVerseEnd);
+            if (curV != null && !curV.abbr.isEmpty()) ref += " · " + curV.abbr;
             String txt = BibleDatabase.getRangeText(act, sState.bbBook, sState.bbChapter, sState.bbVerse, sState.bbVerseEnd);
             preview.setText(ref + "\n" + txt);
         }
@@ -2090,9 +2437,10 @@ public final class LiveGraphicsManager {
         p.addView(navRow);
 
         Spinner spBook = new Spinner(act);
-        ArrayAdapter<String> bookAdapter = new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, BibleDatabase.BOOK_NAMES);
+        String[] activeBooks = BibleDatabase.getActiveBookNames(act);
+        ArrayAdapter<String> bookAdapter = new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, activeBooks);
         spBook.setAdapter(bookAdapter);
-        spBook.setSelection(Math.max(0, Math.min(65, sState.bbBook)));
+        spBook.setSelection(Math.max(0, Math.min(activeBooks.length - 1, sState.bbBook)));
         p.addView(spBook);
 
         LinearLayout cvRow = new LinearLayout(act);
@@ -2256,7 +2604,7 @@ public final class LiveGraphicsManager {
                     sWeatherRetryAfter.remove(key);
                 }
                 ok = true;
-                sRender.post(LiveGraphicsManager::refreshFrames);
+                sRender.post(() -> refreshFrames("datetime_weather"));
             } catch (Throwable t) {
                 Log.w(TAG, "Weather fetch skipped for " + city + ": " + t.getMessage());
             } finally {

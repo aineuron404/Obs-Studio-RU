@@ -20,6 +20,9 @@ public:
     }
 
     ~JniAttachGuard() {
+        if (env_ && env_->ExceptionCheck()) {
+            env_->ExceptionClear();
+        }
         if (attached_ && jvm_) {
             jvm_->DetachCurrentThread();
         }

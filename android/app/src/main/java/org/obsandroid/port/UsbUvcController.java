@@ -28,6 +28,12 @@ final class UsbUvcController {
     private BroadcastReceiver receiver;
     private String preferredSpec = "default";
     private int requestedHeight = 720;
+    private final java.util.concurrent.ExecutorService worker =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "OBS-UsbUvc");
+            t.setDaemon(true);
+            return t;
+        });
     private volatile boolean stopped;
     private volatile boolean waitingReconnect;
 
@@ -133,7 +139,7 @@ final class UsbUvcController {
                     UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
                     if (granted && dev != null) {
                         UsbManager mgr = context.getSystemService(UsbManager.class);
-                        if (mgr != null) openAndStream(mgr, dev);
+                        if (mgr != null) worker.execute(() -> openAndStream(mgr, dev));
                     } else {
                         Log.w("ObsUsbUvc", "USB UVC permission denied");
                         failure.run();
@@ -143,14 +149,14 @@ final class UsbUvcController {
                     if (dev != null && activeDevice != null && dev.getDeviceName().equals(activeDevice.getDeviceName())) {
                         Log.i("ObsUsbUvc", "USB UVC device detached; waiting for hot-plug reconnect");
                         waitingReconnect = true;
-                        new Thread(() -> closeActiveConnectionOnly(), "obs-uvc-detach").start();
+                        worker.execute(() -> closeActiveConnectionOnly());
                     }
                 } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(act)) {
                     UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
                     if (dev != null && isUvcDevice(dev) && (waitingReconnect || activeDevice == null)) {
                         Log.i("ObsUsbUvc", "USB UVC device attached (" + dev.getProductName() + "); auto-reconnecting");
                         UsbManager mgr = context.getSystemService(UsbManager.class);
-                        if (mgr != null) connectDevice(mgr, dev);
+                        if (mgr != null) worker.execute(() -> connectDevice(mgr, dev));
                     }
                 }
             }
@@ -221,8 +227,18 @@ final class UsbUvcController {
     void stop() {
         stopped = true;
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            new Thread(this::stopInternal, "obs-uvc-stop").start();
-        } else stopInternal();
+            try {
+                worker.execute(() -> {
+                    stopInternal();
+                    worker.shutdown();
+                });
+            } catch (Throwable ignored) {
+                new Thread(this::stopInternal, "obs-uvc-stop").start();
+            }
+        } else {
+            stopInternal();
+            worker.shutdown();
+        }
     }
 
     private synchronized void closeActiveConnectionOnly() {

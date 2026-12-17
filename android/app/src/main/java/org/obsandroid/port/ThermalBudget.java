@@ -3,6 +3,26 @@ package org.obsandroid.port;
 
 /** Limits auxiliary work only; output/encoder resolution and FPS are independent. */
 final class ThermalBudget {
+    enum StudioMode { INTERACTIVE, MONITOR, IDLE }
+    static final int IDLE_FPS = 5;
+
+    static StudioMode unattendedMode(boolean busy, boolean overlayExpanded, boolean usbCamera) {
+        if (overlayExpanded || usbCamera) return StudioMode.INTERACTIVE;
+        return busy ? StudioMode.MONITOR : StudioMode.IDLE;
+    }
+
+    static int studioPreviewFps(int status, boolean eco, boolean usbCamera, StudioMode mode) {
+        int normal = previewFps(status);
+        if (usbCamera) return normal;
+        if (mode == StudioMode.IDLE) return IDLE_FPS;
+        if (mode == StudioMode.MONITOR) {
+            if (status >= 3) return 6;
+            if (eco || status >= 2) return 10;
+            return status == 1 ? 12 : 15;
+        }
+        return eco ? Math.min(normal, 15) : normal;
+    }
+
     static int effectiveStatus(int status, float headroom, boolean powerSave) {
         int effective = Math.max(0, Math.min(6, status));
         // Headroom 1.0 corresponds to the severe throttling threshold. NaN

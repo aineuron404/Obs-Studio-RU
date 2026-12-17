@@ -160,7 +160,7 @@ final class FirefoxPage extends GeckoView {
     }
     void loadDataWithBaseURL(String base, String html, String mime, String charset, String unused) {
         WebRemoteServer.ensureStarted(getContext());
-        String key = "/obs-document/" + java.util.UUID.randomUUID();
+        String key = "/obs-document/" + WebRemoteServer.getLocalToken() + "/" + java.util.UUID.randomUUID();
         String prefix = "<meta name=referrer content=no-referrer><base href='" + android.text.TextUtils.htmlEncode(base) + "'>";
         documents.put(key,(prefix + html).getBytes(StandardCharsets.UTF_8));
         loadUrl(WebRemoteServer.getLocalLoopbackBase() + key);

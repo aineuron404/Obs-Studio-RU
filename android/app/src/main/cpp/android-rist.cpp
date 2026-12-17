@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-rist.h"
+#include "mobile-reconnect.h"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -501,6 +502,7 @@ struct RistOutputInstance {
     std::mutex q_mutex;
     std::condition_variable q_cv;
     std::deque<RistEncodedPkt> queue;
+    bool recovering{};
     bool waiting_for_keyframe{true};
 
     std::vector<uint8_t> v_extradata;
@@ -546,6 +548,7 @@ int RistAvioWritePacket(void *opaque, const uint8_t *buf, int buf_size)
 
 void RistOutputSenderLoop(RistOutputInstance *o)
 {
+    MobileReconnect retry;
     std::string url = NormalizeRistUrl(o->url);
     if (url.empty()) {
         obs_output_set_last_error(o->output, "URL RIST vacia (ej: rist://host:1968?buffer=500)");
@@ -589,6 +592,7 @@ void RistOutputSenderLoop(RistOutputInstance *o)
         std::vector<uint8_t> videoConfig, audioConfig;
         {
             std::unique_lock<std::mutex> lock(o->q_mutex);
+            o->recovering = false;
             o->q_cv.wait(lock, [&] {
                 return !o->running.load() ||
                     (!o->queue.empty() && !o->v_extradata.empty() && !o->a_extradata.empty());
@@ -688,6 +692,7 @@ void RistOutputSenderLoop(RistOutputInstance *o)
                     __android_log_print(ANDROID_LOG_WARN, kTag, "RIST write error, restarting sender");
                     break;
                 }
+                if (epkt.is_video) retry.sentVideo();
             }
         }
 
@@ -704,8 +709,7 @@ void RistOutputSenderLoop(RistOutputInstance *o)
         rist_destroy(sctx);
 
         if (!o->running.load()) break;
-        for (int i = 0; i < 12 && o->running.load(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        retry.wait(o);
     }
 }
 
@@ -734,8 +738,13 @@ void *rist_out_create(obs_data_t *s, obs_output_t *output)
 
 void rist_out_stop_internal(RistOutputInstance *o)
 {
-    o->running.store(false);
+    {
+        std::lock_guard<std::mutex> lock(o->q_mutex);
+        o->running.store(false);
+        o->recovering = false;
+    }
     o->q_cv.notify_all();
+    MobileReconnect::stopping();
     if (o->sender_thread.joinable()) o->sender_thread.join();
     std::lock_guard<std::mutex> lock(o->q_mutex);
     o->queue.clear();
@@ -808,7 +817,10 @@ bool rist_out_start(void *data)
     o->waiting_for_keyframe = true;
     o->running.store(true);
     o->sender_thread = std::thread(RistOutputSenderLoop, o);
-    obs_output_begin_data_capture(o->output, 0);
+    if (!obs_output_begin_data_capture(o->output, 0)) {
+        rist_out_stop_internal(o);
+        return false;
+    }
     return true;
 }
 
@@ -842,9 +854,16 @@ void rist_out_encoded_packet(void *data, struct encoder_packet *packet)
         }
     }
 
-    if (o->queue.size() > 300) {
-        o->queue.pop_front();
-        o->dropped_frames.fetch_add(1, std::memory_order_relaxed);
+    if (o->recovering || !o->running.load()) return;
+    if (o->queue.size() >= 180) {
+        for (const auto &item : o->queue)
+            if (item.is_video) o->dropped_frames.fetch_add(1, std::memory_order_relaxed);
+        o->queue.clear();
+        o->waiting_for_keyframe = true;
+    }
+    if (o->waiting_for_keyframe) {
+        if (packet->type != OBS_ENCODER_VIDEO || !packet->keyframe || o->v_extradata.empty()) return;
+        o->waiting_for_keyframe = false;
     }
 
     RistEncodedPkt ep;

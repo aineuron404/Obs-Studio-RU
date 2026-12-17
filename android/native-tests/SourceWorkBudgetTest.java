@@ -20,6 +20,22 @@ public final class SourceWorkBudgetTest {
         check(SourceWorkBudget.captureDimension(64, .25f) == 64);
         check(SourceWorkBudget.captureDimension(1920, Float.NaN) == 1920);
         check(SourceWorkBudget.captureDimension(1920, 4) == 1920);
+        for (int fps = 1; fps <= 60; fps++) {
+            int hz = SourceWorkBudget.browserDisplayHz(fps, true);
+            check(hz == 0 || (hz >= fps && hz % fps == 0));
+            check(SourceWorkBudget.browserDisplayHz(fps, false) == 0);
+        }
+        check(SourceWorkBudget.browserDisplayHz(0, true) == 0);
+        check(SourceWorkBudget.browserDisplayHz(30, true) == 30);
+        check(SourceWorkBudget.browserDisplayHz(24, true) == 0);
+        check(SourceWorkBudget.browserDisplayHz(60, true) == 0);
+        check(SourceWorkBudget.hardwareFps(30, 24, 1, true, 30, true) == 30);
+        check(SourceWorkBudget.hardwareFps(30, 24, 1, true, 30, false) == 24);
+        check(SourceWorkBudget.hardwareFps(30, 24, 1, false, 30, true) == 24);
+        check(SourceWorkBudget.hardwareFps(30, 24, 2, true, 30, true) == 24);
+        check(SourceWorkBudget.hardwareFps(30, 24, 1, true, 60, true) == 24);
+        check(SourceWorkBudget.hardwareFps(30, 15, 1, true, 30, true) == 15);
+        check(SourceWorkBudget.hardwareFps(60, 60, 3, true, 60, true) == 24);
         Thread worker = new Thread(() -> { for (int i=0;i<10000;++i) light.observe(2_000_000, 100_000); });
         worker.start();
         for (int i=0;i<10000;++i) check(light.intervalMs(30,60,2,i,true) >= 34);

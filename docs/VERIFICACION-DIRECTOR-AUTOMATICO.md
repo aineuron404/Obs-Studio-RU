@@ -32,7 +32,7 @@ selección. Los nombres de demostración existentes nunca se reemplazan.
 ./scripts/build-scene-switcher.ps1
 ./scripts/build-libobs.ps1 -Frontend
 ./scripts/build-apk.ps1 -WithSceneSwitcher
-adb -s RFCY71VX7YV install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s '<serial ADB>' install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 El plugin es opcional en el APK. El cargador Android solo lo descubre si existe

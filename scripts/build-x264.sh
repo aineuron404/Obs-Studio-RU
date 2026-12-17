@@ -7,9 +7,16 @@ if [[ "$root_raw" == *" "* ]]; then
 else
   root="$root_raw"
 fi
-ndk=${ANDROID_NDK_ROOT:-/c/Users/derli/AppData/Local/Android/Sdk/ndk/29.0.14206865}
-ndk=$(cygpath -u "$ndk")
-llvm="$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin"
+: "${ANDROID_NDK_ROOT:?Set ANDROID_NDK_ROOT to Android NDK 29.0.14206865}"
+if command -v cygpath >/dev/null 2>&1; then
+  ndk=$(cygpath -u "$ANDROID_NDK_ROOT")
+  host_tag="windows-x86_64"
+else
+  ndk="$ANDROID_NDK_ROOT"
+  host_tag="linux-x86_64"
+fi
+llvm="$ndk/toolchains/llvm/prebuilt/$host_tag/bin"
+jobs=$(nproc 2>/dev/null || echo 6)
 src="$root/upstream/deps/x264"
 build="$root/out/build/x264-arm64"
 prefix="$root/out/deps/arm64-v8a"
@@ -62,5 +69,5 @@ make_shell=$(cygpath -m "$(cygpath -d /usr/bin/sh.exe)")
 if [[ "$make_shell" == *" "* && -x /c/msys64/usr/bin/sh.exe ]]; then
   make_shell="C:/msys64/usr/bin/sh.exe"
 fi
-"$make_bin" -j6 "SHELL=$make_shell" lib-static
+"$make_bin" -j"$jobs" "SHELL=$make_shell" lib-static
 "$make_bin" "SHELL=$make_shell" install-lib-static

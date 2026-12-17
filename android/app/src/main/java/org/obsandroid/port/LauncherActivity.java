@@ -18,11 +18,8 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String mode = prefs.getString(KEY_UI_MODE, "compose");
-        Class<?> target;
-        if ("qt".equals(mode)) target = QtObsActivity.class;
-        else if ("flutter".equals(mode)) target = FlutterStudioActivity.class;
-        else target = ComposeStudioActivity.class;
+        String mode = prefs.getString(KEY_UI_MODE, "flutter");
+        Class<?> target = "qt".equals(mode) ? QtObsActivity.class : FlutterStudioActivity.class;
         Intent intent = new Intent(this, target);
         // The editor activities are singleTask. Reuse a background studio when
         // launched from the icon or capture notification, including live outputs.

@@ -15,19 +15,28 @@
 #include <thread>
 #include <vector>
 #include <cstdio>
+#include <jni.h>
+#include <string>
 
 namespace {
+std::mutex devices_lock;
+std::vector<std::pair<int, std::string>> devices;
 std::atomic<uint64_t> monitor_callbacks{0}, monitor_starved_frames{0}, monitor_dropped_frames{0}, monitor_reopens{0};
 std::atomic<uint64_t> monitor_peak_callback_ns{0};
 std::atomic<int> monitor_driver_xruns{0};
 
 constexpr uint32_t kRingFrames = monitor_ring_frames; // power of 2 (~170ms at 48kHz)
+constexpr uint64_t kIdleNs = 250000000ULL;
 
 
 struct AudioMonitorFilter {
     obs_source_t *context{nullptr};
     AAudioStream *stream{nullptr};
     int32_t stream_rate{48000};
+    std::atomic<int> requested_device{0};
+    int open_device{0};
+    std::atomic<uint64_t> last_audio{0};
+    std::atomic<uint64_t> retry_at{0};
     std::atomic<bool> enabled{true};
     std::atomic<float> gain{1.0f};
     std::atomic<bool> stream_open{false};
@@ -92,6 +101,10 @@ struct AudioMonitorFilter {
         if (to_read < want) {
             std::memset(out + to_read * 2, 0, size_t(want - to_read) * 2 * sizeof(float));
             monitor_starved_frames.fetch_add(want - to_read, std::memory_order_relaxed);
+            // The source stopped providing PCM. Wake the owner once to close
+            // its stream, never stop or close AAudio on the callback thread.
+            if (started > self->last_audio.load(std::memory_order_relaxed) + kIdleNs &&
+                self->stream_open.load(std::memory_order_acquire)) self->kick_worker();
         }
         self->read_pos.store(r + to_read, std::memory_order_release);
         monitor_callbacks.fetch_add(1, std::memory_order_relaxed);
@@ -135,11 +148,12 @@ struct AudioMonitorFilter {
         read_pos.store(write_pos.load(std::memory_order_acquire), std::memory_order_release);
     }
 
-    bool open_stream_on_worker(int32_t sample_rate) {
+    bool open_stream_on_worker(int32_t sample_rate, int device) {
         close_stream_on_worker();
         AAudioStreamBuilder *builder = nullptr;
         if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) return false;
         AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+        if (device) AAudioStreamBuilder_setDeviceId(builder, device);
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
         AAudioStreamBuilder_setChannelCount(builder, 2);
         AAudioStreamBuilder_setSampleRate(builder, sample_rate);
@@ -156,7 +170,7 @@ struct AudioMonitorFilter {
             blog(LOG_WARNING, "[android-audio-monitor] AAudio openStream failed: %d", int(res));
             return false;
         }
-        if (AAudioStream_getSampleRate(s) != sample_rate) {
+        if (AAudioStream_getSampleRate(s) != sample_rate || (device && AAudioStream_getDeviceId(s) != device)) {
             AAudioStream_close(s);
             return false;
         }
@@ -173,6 +187,7 @@ struct AudioMonitorFilter {
             return false;
         }
         stream = s;
+        open_device = device;
         stream_rate = sample_rate;
         open_rate.store(sample_rate, std::memory_order_relaxed);
         stream_open.store(true, std::memory_order_release);
@@ -186,15 +201,18 @@ struct AudioMonitorFilter {
     void worker_loop() {
         while (!stop_worker.load(std::memory_order_acquire)) {
             worker_kick_pending.store(false, std::memory_order_release);
-            const bool want_open = enabled.load(std::memory_order_acquire);
+            const uint64_t now = os_gettime_ns();
+            const auto recent = last_audio.load();
+            const bool want_open = enabled.load() && recent && now < recent + kIdleNs;
+            const int device = requested_device.load();
             const int32_t rate = desired_rate.load(std::memory_order_relaxed);
             const bool is_disc = disconnected.load(std::memory_order_acquire);
 
             int wait_ms = 500;
             if (!want_open) {
                 if (stream) close_stream_on_worker();
-                wait_ms = 2000;
-            } else if (!stream || stream_rate != rate || is_disc) {
+                wait_ms = 0;
+            } else if (!stream || stream_rate != rate || is_disc || open_device != device) {
                 if (is_disc) {
                     close_stream_on_worker();
                     std::unique_lock<std::mutex> lock(ctrl_mutex);
@@ -204,8 +222,9 @@ struct AudioMonitorFilter {
                     if (stop_worker.load(std::memory_order_acquire) || !enabled.load(std::memory_order_acquire))
                         continue;
                 }
-                if (!open_stream_on_worker(rate)) {
-                    wait_ms = 500;
+                if (!open_stream_on_worker(rate, device)) {
+                    retry_at.store(os_gettime_ns() + 3000000000ULL);
+                    wait_ms = 0;
                 } else {
                     wait_ms = 1000;
                 }
@@ -215,10 +234,12 @@ struct AudioMonitorFilter {
             }
 
             std::unique_lock<std::mutex> lock(ctrl_mutex);
-            ctrl_cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&]() {
+            auto awake = [&]() {
                 return stop_worker.load(std::memory_order_acquire) ||
                        worker_kick_pending.load(std::memory_order_acquire);
-            });
+            };
+            if (wait_ms) ctrl_cv.wait_for(lock, std::chrono::milliseconds(wait_ms), awake);
+            else ctrl_cv.wait(lock, awake);
         }
         close_stream_on_worker();
     }
@@ -241,6 +262,8 @@ void monitor_update(void *data, obs_data_t *settings) {
     {
         std::lock_guard<std::mutex> lock(f->ctrl_mutex);
         f->enabled.store(en, std::memory_order_release);
+        f->requested_device.store(int(obs_data_get_int(settings, "monitor_device")));
+        f->retry_at.store(0);
         f->worker_kick_pending.store(true, std::memory_order_release);
     }
     f->ctrl_cv.notify_one();
@@ -248,9 +271,16 @@ void monitor_update(void *data, obs_data_t *settings) {
 
 obs_properties_t *monitor_properties(void *) {
     obs_properties_t *props = obs_properties_create();
-    obs_properties_add_bool(props, "monitor_enabled", "Activar monitorizaciÃ³n por auriculares (AAudio)");
+    obs_properties_add_bool(props, "monitor_enabled", "Activar monitorización (AAudio)");
+    auto *outputs = obs_properties_add_list(props, "monitor_device", "Salida de esta fuente",
+                                           OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(outputs, "Predeterminada del sistema", 0);
+    {
+        std::lock_guard<std::mutex> lock(devices_lock);
+        for (const auto &d : devices) obs_property_list_add_int(outputs,d.second.c_str(),d.first);
+    }
     obs_property_t *vol = obs_properties_add_float_slider(
-        props, "monitor_volume", "Volumen de monitorizaciÃ³n", 0.0, 200.0, 1.0);
+        props, "monitor_volume", "Volumen de monitorización", 0.0, 200.0, 1.0);
     obs_property_float_set_suffix(vol, " %");
     return props;
 }
@@ -285,10 +315,12 @@ struct obs_audio_data *monitor_filter_audio(void *data, struct obs_audio_data *a
         if (sr >= 8000 && sr <= 96000) rate = int32_t(sr);
     }
     f->desired_rate.store(rate, std::memory_order_relaxed);
+    auto now = os_gettime_ns();
+    f->last_audio.store(now);
     if (!f->stream_open.load(std::memory_order_acquire) ||
         f->open_rate.load(std::memory_order_relaxed) != rate ||
         f->disconnected.load(std::memory_order_acquire)) {
-        f->kick_worker();
+        if (now >= f->retry_at.load()) f->kick_worker();
         return audio;
     }
 
@@ -303,6 +335,22 @@ struct obs_audio_data *monitor_filter_audio(void *data, struct obs_audio_data *a
 }
 
 } // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_monitorDevices(JNIEnv *env, jclass, jintArray ids, jobjectArray labels) {
+    std::vector<std::pair<int, std::string>> next;
+    for (int i=0; i<env->GetArrayLength(ids); ++i) {
+        jint id;
+        env->GetIntArrayRegion(ids,i,1,&id);
+        auto label = (jstring)env->GetObjectArrayElement(labels,i);
+        auto chars = env->GetStringUTFChars(label,nullptr);
+        next.emplace_back(id,chars);
+        env->ReleaseStringUTFChars(label,chars);
+        env->DeleteLocalRef(label);
+    }
+    std::lock_guard<std::mutex> lock(devices_lock);
+    devices.swap(next);
+}
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_audio_monitor_stats(char *out, size_t cap) {
     if (!out || !cap) return false;

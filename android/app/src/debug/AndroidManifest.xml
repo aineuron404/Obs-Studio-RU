@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <application>
         <activity android:name=".MultichatRegressionActivity" android:permission="android.permission.DUMP" android:exported="true" android:label="OBS Multichat verification" />
         <activity android:name=".VisualSourcePluginTestActivity" android:process=":visualplugins" android:exported="true" android:enabled="@bool/obs_regression_probes" android:label="OBS visual source plugin test" />

@@ -22,25 +22,15 @@ final class GpuImageLease implements AutoCloseable {
     });
     final Image image;
     private final AtomicInteger readerInFlight;
-    private final boolean reserved;
+    private final int maxAsyncInFlight;
+    private boolean reserved;
     private int fence = -1;
     private boolean closed;
 
     private GpuImageLease(Image image, AtomicInteger readerInFlight, int maxAsyncInFlight) {
         this.image = image;
         this.readerInFlight = readerInFlight;
-        boolean ok = false;
-        if (image != null) {
-            if (readerInFlight != null) {
-                if (readerInFlight.get() < maxAsyncInFlight && BUDGET.tryAcquire()) {
-                    readerInFlight.incrementAndGet();
-                    ok = true;
-                }
-            } else {
-                ok = BUDGET.tryAcquire();
-            }
-        }
-        this.reserved = ok;
+        this.maxAsyncInFlight = maxAsyncInFlight;
     }
     static GpuImageLease acquire(ImageReader reader) {
         return new GpuImageLease(reader.acquireLatestImage(), null, Integer.MAX_VALUE);
@@ -60,7 +50,17 @@ final class GpuImageLease implements AutoCloseable {
         if (img == null) return null;
         return new GpuImageLease(img, readerInFlight, Math.max(1, maxAsyncInFlight));
     }
-    boolean allowAsync() { return reserved; }
+    // Pending images can be replaced without ever reaching the GPU. Reserve
+    // capacity only on submission, on the reader's single producer thread.
+    boolean allowAsync() {
+        if (closed || image == null) return false;
+        if (reserved) return true;
+        if (readerInFlight != null && readerInFlight.get() >= maxAsyncInFlight) return false;
+        if (!BUDGET.tryAcquire()) return false;
+        if (readerInFlight != null) readerInFlight.incrementAndGet();
+        reserved = true;
+        return true;
+    }
     // -2 means rejected; -1 means accepted and already synchronized; fd >= 0 is owned here.
     boolean submitted(int result) {
         if (result >= 0) fence = result;

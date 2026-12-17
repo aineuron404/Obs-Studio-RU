@@ -158,7 +158,13 @@ public final class PluginInstaller {
         return null;
     }
 
+    private static boolean isDebuggable(Context ctx) {
+        return ctx != null && ctx.getApplicationInfo() != null
+            && (ctx.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
     public static void syncExternalDropInPlugins(Context ctx) {
+        if (!isDebuggable(ctx)) return;
         try {
             File dropIn = getExternalDropInDir(ctx);
             if (dropIn == null || !dropIn.isDirectory()) return;
@@ -203,6 +209,9 @@ public final class PluginInstaller {
             imported = new File(importDirectory, src.getName());
             copyFile(src, imported); src = imported;
             String hash = PluginTransaction.sha256(src);
+            if (!isDebuggable(ctx) && (expectedSha256 == null || expectedSha256.isEmpty())) {
+                return "ERR\tEn compilaciones de producción se requiere un SHA-256 verificado del editor del plugin.";
+            }
             if (expectedSha256 != null && (!expectedSha256.matches("[a-fA-F0-9]{64}")
                     || !hash.equalsIgnoreCase(expectedSha256))) return "ERR\tEl SHA-256 del plugin no coincide.";
             if (lower.endsWith(".so")) {

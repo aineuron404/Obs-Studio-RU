@@ -122,14 +122,41 @@
     {
       "name": "waveform",
       "url": "https://github.com/phandasm/waveform.git",
-      "commit": "0af3367d5def951405264bcb71d14f2845c5e292"
+      "commit": "0af3367d5def951405264bcb71d14f2845c5e292",
+      "license": "GPL-3.0-or-later"
     },
     {
       "name": "html-source",
       "url": "https://github.com/exeldro/obs-html-source.git",
-      "commit": "0e8101175e9bfab262b21061b1aab3a686304fa4"
+      "commit": "0e8101175e9bfab262b21061b1aab3a686304fa4",
+      "license": "GPL-2.0-or-later"
+    },
+    {
+      "name": "librist",
+      "url": "https://code.videolan.org/rist/librist.git",
+      "tag": "v0.2.9",
+      "commit": "8fc343a3bc12a3f631d7f38c817604328b7ec7e1",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "luajit",
+      "url": "https://github.com/LuaJIT/LuaJIT.git",
+      "commit": "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180",
+      "license": "MIT"
     }
   ],
+  "hostTools": {
+    "w64devkit": {
+      "version": "2.12.0",
+      "url": "https://github.com/skeeto/w64devkit/releases/download/v2.12.0/w64devkit-x64-2.12.0.7z.exe",
+      "sha256": "1d4842404cc394b15e49978707e8995c8ba29da366bcd2c34561381ddd556d5e"
+    },
+    "swigwin": {
+      "version": "4.3.0",
+      "url": "https://downloads.sourceforge.net/project/swig/swigwin/swigwin-4.3.0/swigwin-4.3.0.zip",
+      "sha256": "a6de6891a213ade0f993ec43d8737c3e13d9f4d6ce544a417407ade0eeb7976d"
+    }
+  },
   "geckoview": {
     "coordinate": "org.mozilla.geckoview:geckoview-arm64-v8a:148.0.20260309125808",
     "license": "MPL-2.0",

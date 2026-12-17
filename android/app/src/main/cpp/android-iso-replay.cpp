@@ -33,7 +33,19 @@ namespace {
 
 // Includes resources moved out of the global vectors by detached stop/export jobs.
 // Separate from the producer gate: module unload must drain these jobs too.
-AndroidSessionGate g_iso_operations;
+// Process-lifetime immortal gate so static destruction order cannot race detached workers.
+AndroidSessionGate &iso_operations()
+{
+    static auto *gate = new AndroidSessionGate;
+    return *gate;
+}
+
+bool is_safe_iso_dir(const std::string &dir)
+{
+    if (dir.empty() || dir[0] != '/') return false;
+    if (dir.find("..") != std::string::npos) return false;
+    return dir.rfind("/storage/", 0) == 0 || dir.rfind("/data/", 0) == 0;
+}
 
 std::string sanitize_filename(const std::string &in)
 {
@@ -282,7 +294,10 @@ struct ReplayBufferState {
     std::vector<uint8_t> video_csd;
     std::vector<uint8_t> audio_csd;
     std::deque<ReplayPacket> packets;
+    size_t total_bytes{0};
 };
+
+static std::atomic<size_t> g_max_replay_bytes{96u * 1024u * 1024u};
 
 struct ReplayHolder {
     std::shared_ptr<ReplayBufferState> state;
@@ -313,10 +328,21 @@ void replay_prune_locked(ReplayBufferState &st)
         }
     }
     if (keep_from > 0) {
+        for (size_t i = 0; i < keep_from; ++i) {
+            if (st.packets[i].data) {
+                const size_t sz = st.packets[i].data->size();
+                st.total_bytes = (st.total_bytes >= sz) ? (st.total_bytes - sz) : 0;
+            }
+        }
         st.packets.erase(st.packets.begin(), st.packets.begin() + keep_from);
     }
-    // Hard safety cap so RAM stays bounded (~100 MB worst case)
-    while (st.packets.size() > 18000) {
+    // Dynamic RAM-scaled safety caps on both packet count and total payload bytes (32..256 MiB)
+    const size_t max_bytes = g_max_replay_bytes.load(std::memory_order_relaxed);
+    while (st.packets.size() > 36000 || (st.total_bytes > max_bytes && st.packets.size() > 1)) {
+        if (st.packets.front().data) {
+            const size_t sz = st.packets.front().data->size();
+            st.total_bytes = (st.total_bytes >= sz) ? (st.total_bytes - sz) : 0;
+        }
         st.packets.pop_front();
     }
 }
@@ -360,10 +386,12 @@ void replay_encoded_packet(void *data, struct encoder_packet *pkt)
     }
 
     ReplayPacket rp;
+    const size_t payload_sz = payload ? payload->size() : 0;
     rp.data = std::move(payload);
     rp.pts_us = pts_us;
     rp.keyframe = !is_audio && pkt->keyframe;
     rp.is_audio = is_audio;
+    st->total_bytes += payload_sz;
     st->packets.push_back(std::move(rp));
     replay_prune_locked(*st);
 }
@@ -512,7 +540,7 @@ void stop_replay_locked()
 
 void android_iso_replay_register()
 {
-    g_iso_operations.reopen();
+    iso_operations().reopen();
     obs_output_info rp{};
     rp.id = "android_instant_replay_buffer";
     rp.flags = OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED;
@@ -558,7 +586,7 @@ void android_iso_replay_register()
 
 void android_iso_replay_shutdown()
 {
-    g_iso_operations.close();
+    iso_operations().close();
     std::vector<std::string> finished;
     {
         std::lock_guard<std::mutex> lock(g_iso_mutex);
@@ -576,24 +604,25 @@ void android_iso_replay_shutdown()
 bool android_iso_replay_busy()
 {
     // A stopped output may already live only on a worker's stack.
-    std::unique_lock<std::shared_mutex> idle(g_iso_operations.mutex, std::try_to_lock);
+    std::unique_lock<std::shared_mutex> idle(iso_operations().mutex, std::try_to_lock);
     return !idle.owns_lock();
 }
 
 bool android_iso_replay_quiesce()
 {
-    return g_iso_operations.try_close();
+    return iso_operations().try_close();
 }
 
 void android_iso_replay_resume()
 {
-    g_iso_operations.reopen();
+    iso_operations().reopen();
 }
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(const char *config_json)
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return false;
+    if (g_iso_stopping.load(std::memory_order_acquire)) return false;
     if (!config_json || !*config_json || !obs_initialized()) return false;
     nlohmann::json cfg;
     try {
@@ -603,7 +632,9 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
     }
     if (!cfg.contains("sources") || !cfg["sources"].is_array() || cfg["sources"].empty()) return false;
 
-    const std::string out_dir = cfg.value("dir", std::string("/storage/emulated/0/Movies/OBS Studio/ISO"));
+    const std::string default_dir("/storage/emulated/0/Movies/OBS Studio/ISO");
+    const std::string requested_dir = cfg.value("dir", default_dir);
+    const std::string out_dir = is_safe_iso_dir(requested_dir) ? requested_dir : default_dir;
     const int width = std::clamp(cfg.value("width", 1280), 320, 1920) & ~1;
     const int height = std::clamp(cfg.value("height", 720), 180, 1080) & ~1;
     const int bitrate = std::clamp(cfg.value("bitrate", 4000), 800, 12000);
@@ -795,7 +826,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
 
 extern "C" __attribute__((visibility("default"))) void obs_android_iso_stop()
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return;
     std::vector<IsoTrack> local_tracks;
     obs_encoder_t *local_aenc = nullptr;
@@ -828,7 +859,7 @@ extern "C" __attribute__((visibility("default"))) void obs_android_iso_stop()
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_iso_get_stats(char *out_buf, size_t out_cap)
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return false;
     if (!out_buf || out_cap == 0) return false;
     out_buf[0] = '\0';
@@ -867,7 +898,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_get_stats
 extern "C" __attribute__((visibility("default"))) bool obs_android_replay_start(
     const char *source_name, int max_seconds, int width, int height, int bitrate_kbps)
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return false;
     if (!obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_replay_mutex);
@@ -933,7 +964,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_start(
 
 extern "C" __attribute__((visibility("default"))) void obs_android_replay_stop()
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return;
     std::lock_guard<std::mutex> lock(g_replay_mutex);
     stop_replay_locked();
@@ -941,7 +972,7 @@ extern "C" __attribute__((visibility("default"))) void obs_android_replay_stop()
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_clip(int clip_seconds, const char *out_path)
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return false;
     if (!out_path || !*out_path) return false;
 
@@ -1003,7 +1034,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_c
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_replay_get_stats(char *out_buf, size_t out_cap)
 {
-    AndroidCallbackScope operation(g_iso_operations);
+    AndroidCallbackScope operation(iso_operations());
     if (!operation) return false;
     if (!out_buf || out_cap == 0) return false;
     out_buf[0] = '\0';
@@ -1023,10 +1054,12 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_get_st
     }
     double buffered_sec = 0.0;
     size_t pkt_count = 0;
+    size_t buffered_bytes = 0;
     if (active && st_ptr) {
         std::lock_guard<std::mutex> plock(st_ptr->mutex);
         const auto &pkts = st_ptr->packets;
         pkt_count = pkts.size();
+        buffered_bytes = st_ptr->total_bytes;
         int64_t first_v = -1, last_v = -1;
         for (const auto &p : pkts) {
             if (!p.is_audio) {
@@ -1038,14 +1071,32 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_get_st
             buffered_sec = double(last_v - first_v) / 1000000.0;
         }
     }
+    const size_t budget_mb = g_max_replay_bytes.load(std::memory_order_relaxed) / (1024u * 1024u);
     nlohmann::json j = {
         {"active", active},
         {"source", src_name},
         {"maxSec", max_sec},
         {"bufferedSec", buffered_sec},
-        {"packets", int64_t(pkt_count)}
+        {"packets", int64_t(pkt_count)},
+        {"bufferedMb", double(buffered_bytes) / (1024.0 * 1024.0)},
+        {"budgetMb", int64_t(budget_mb)}
     };
     const std::string dump = j.dump();
     std::snprintf(out_buf, out_cap, "%s", dump.c_str());
     return true;
+}
+
+extern "C" __attribute__((visibility("default"))) void obs_android_replay_set_budget_mb(int mb)
+{
+    const int clamped = std::clamp(mb, 32, 256);
+    g_max_replay_bytes.store(size_t(clamped) * 1024u * 1024u, std::memory_order_relaxed);
+    std::shared_ptr<ReplayBufferState> st_ptr;
+    {
+        std::lock_guard<std::mutex> alock(g_active_replay_mutex);
+        st_ptr = g_active_replay_state;
+    }
+    if (st_ptr) {
+        std::lock_guard<std::mutex> plock(st_ptr->mutex);
+        replay_prune_locked(*st_ptr);
+    }
 }

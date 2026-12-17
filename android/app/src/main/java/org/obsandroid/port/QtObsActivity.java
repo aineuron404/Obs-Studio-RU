@@ -721,7 +721,7 @@ public final class QtObsActivity extends QtActivity {
             if (reqId != 0) {
                 NativeBridge.onDirectoryPicked(reqId, chosenPath);
             }
-        } else if (requestCode == 206) {
+        } else if (requestCode == 206 || requestCode == 416 || requestCode == 418) {
             ObsHost.handleActivityResult(this, requestCode, resultCode, data);
         } else if (requestCode == 207 && resultCode == RESULT_OK && data != null && data.getData() != null) {
             final Uri pickedUri = data.getData();
@@ -829,6 +829,8 @@ public final class QtObsActivity extends QtActivity {
         sAppCtx = getApplicationContext();
         LiveGraphicsManager.init(this);
         PtzControlManager.init(this);
+        DeviceDiagnostics.applyReplayBudgetForDevice(this);
+        NdiDiscoveryManager.startDiscovery(this);
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             PluginInstaller.syncExternalDropInPlugins(this);
             NdiDiscoveryManager.syncExternalDropInNdiLib(this);
@@ -851,14 +853,7 @@ public final class QtObsActivity extends QtActivity {
     }
 
     public void openFlutterStudioUi() {
-        new AlertDialog.Builder(this)
-            .setTitle("Elegir Modo Móvil")
-            .setItems(new CharSequence[]{
-                "Compose KMP (Nativo)",
-                "Flutter Studio"
-            }, (dialog, which) -> switchToMobileMode(which == 0 ? "compose" : "flutter"))
-            .setNegativeButton("Cancelar", null)
-            .show();
+        switchToMobileMode("flutter");
     }
 
     private void switchToMobileMode(String targetMode) {
@@ -876,7 +871,7 @@ public final class QtObsActivity extends QtActivity {
                     "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", Toast.LENGTH_LONG).show());
                 return;
             }
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).apply();
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).commit();
             runOnUiThread(() -> completeProcessSwitch(targetMode));
         }, "obs-ui-switch").start();
     }
@@ -982,7 +977,7 @@ public final class QtObsActivity extends QtActivity {
         LiveGraphicsManager.saveState();
         // Promote SPECIAL_USE keepalive in onPause() while the Activity still holds foreground/TOP state
         // on Android 14-17, avoiding ForegroundServiceStartNotAllowedException in onStop().
-        if (!isFinishing() && !FlutterStudioActivity.isForeground() && !ComposeStudioActivity.isForeground()
+        if (!isFinishing() && !FlutterStudioActivity.isForeground()
                 && !CaptureService.hasHardwareOrBroadcastForeground()) {
             try {
                 Intent keepalive = new Intent(this, CaptureService.class)
@@ -1004,7 +999,7 @@ public final class QtObsActivity extends QtActivity {
     protected void onStop() {
         try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
         LiveGraphicsManager.saveState();
-        if (!isFinishing() && !FlutterStudioActivity.isForeground() && !ComposeStudioActivity.isForeground()) {
+        if (!isFinishing() && !FlutterStudioActivity.isForeground()) {
             FloatingSceneOverlay.onAppBackgrounded(this);
         }
         super.onStop();

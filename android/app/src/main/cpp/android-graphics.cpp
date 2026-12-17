@@ -8,6 +8,7 @@
 #include <graphics/vec4.h>
 #include <jni.h>
 #include <android/log.h>
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -29,6 +30,7 @@ jmethodID g_mid_gfx_get_state = nullptr;
 jmethodID g_mid_gfx_exec = nullptr;
 jmethodID g_mid_gfx_books = nullptr;
 jmethodID g_mid_gfx_search = nullptr;
+jmethodID g_mid_gfx_bible_versions = nullptr;
 std::atomic<int64_t> g_gfx_seq{0};
 bool g_gfx_registered = false;
 
@@ -141,6 +143,42 @@ bool on_open_lowerthird_panel(obs_properties_t *, obs_property_t *, void *) { re
 bool on_open_timer_panel(obs_properties_t *, obs_property_t *, void *) { return open_panel_for_kind("timer"); }
 bool on_open_bible_panel(obs_properties_t *, obs_property_t *, void *) { return open_panel_for_kind("bible"); }
 
+bool call_gfx_string(jmethodID mid, const char *arg, char *out_buf, size_t out_cap)
+{
+    if (!out_buf || out_cap == 0) return false;
+    out_buf[0] = '\0';
+    JavaVM *jvm = nullptr; jclass cls = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_gfx_mutex);
+        jvm = g_gfx_jvm; cls = g_gfx_host_class;
+    }
+    if (!jvm || !cls || !mid) return false;
+    JNIEnv *env = nullptr; bool detach = false;
+    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) { if (jvm->AttachCurrentThread(&env, nullptr) != 0) return false; detach = true; }
+    else if (st != JNI_OK) return false;
+
+    jstring jArg = arg ? env->NewStringUTF(arg) : nullptr;
+    jstring jRes = arg
+        ? static_cast<jstring>(env->CallStaticObjectMethod(cls, mid, jArg))
+        : static_cast<jstring>(env->CallStaticObjectMethod(cls, mid));
+    bool ok = false;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if (jRes) {
+        const char *utf = env->GetStringUTFChars(jRes, nullptr);
+        if (utf) {
+            std::snprintf(out_buf, out_cap, "%s", utf);
+            env->ReleaseStringUTFChars(jRes, utf);
+            ok = true;
+        }
+        env->DeleteLocalRef(jRes);
+    }
+    if (jArg) env->DeleteLocalRef(jArg);
+    if (detach) jvm->DetachCurrentThread();
+    return ok;
+}
+
 std::string build_gfx_json(const std::string &kind, obs_data_t *s)
 {
     std::ostringstream js;
@@ -175,7 +213,9 @@ std::string build_gfx_json(const std::string &kind, obs_data_t *s)
     } else if (kind == "bible") {
         js << "\"accentColor\":\"" << json_escape(obs_data_get_string(s, "accent_color")) << "\","
            << "\"style\":" << obs_data_get_int(s, "bible_style") << ","
-           << "\"fontSize\":" << obs_data_get_int(s, "font_size");
+           << "\"fontSize\":" << obs_data_get_int(s, "font_size") << ","
+           << "\"version\":\"" << json_escape(obs_data_get_string(s, "bible_version")) << "\","
+           << "\"showVersion\":" << (obs_data_get_bool(s, "show_version") ? "true" : "false");
     } else if (kind == "datetime_weather") {
         js << "\"contentMode\":" << obs_data_get_int(s, "dtw_content") << ","
            << "\"layout\":" << obs_data_get_int(s, "dtw_layout") << ","
@@ -209,6 +249,39 @@ std::string build_gfx_json(const std::string &kind, obs_data_t *s)
            << "\"align\":" << obs_data_get_int(s, "at_align") << ","
            << "\"scalePct\":" << obs_data_get_int(s, "at_scale") << ","
            << "\"logoPath\":\"" << json_escape(obs_data_get_string(s, "at_logo")) << "\"";
+    } else if (kind == "text_ft2") {
+        obs_data_t *font = obs_data_get_obj(s, "font");
+        const char *face = font ? obs_data_get_string(font, "face") : "";
+        int fsize = font ? int(obs_data_get_int(font, "size")) : 0;
+        int fflags = font ? int(obs_data_get_int(font, "flags")) : 0;
+        if (font) obs_data_release(font);
+        int explicitSize = int(obs_data_get_int(s, "font_size"));
+        if (explicitSize >= 12) fsize = explicitSize;
+        if (fsize < 12) fsize = 48;
+        bool bold = ((fflags & 1) != 0) || obs_data_get_bool(s, "bold");
+        bool italic = ((fflags & 2) != 0) || obs_data_get_bool(s, "italic");
+        uint32_t c1 = uint32_t(obs_data_get_int(s, "color1"));
+        uint32_t c2 = uint32_t(obs_data_get_int(s, "color2"));
+        uint32_t oc = uint32_t(obs_data_get_int(s, "outline_color"));
+        if (c1 == 0) c1 = 0xFFFFFFFFu;
+        if (c2 == 0) c2 = c1;
+        if (oc == 0) oc = 0xFF000000u;
+        js << "\"text\":\"" << json_escape(obs_data_get_string(s, "text")) << "\","
+           << "\"fromFile\":" << (obs_data_get_bool(s, "from_file") ? "true" : "false") << ","
+           << "\"textFile\":\"" << json_escape(obs_data_get_string(s, "text_file")) << "\","
+           << "\"fontFace\":\"" << json_escape(face ? face : "") << "\","
+           << "\"fontSize\":" << fsize << ","
+           << "\"bold\":" << (bold ? "true" : "false") << ","
+           << "\"italic\":" << (italic ? "true" : "false") << ","
+           << "\"color1\":" << int64_t(c1) << ","
+           << "\"color2\":" << int64_t(c2) << ","
+           << "\"outline\":" << (obs_data_get_bool(s, "outline") ? "true" : "false") << ","
+           << "\"outlineSize\":" << int(obs_data_get_int(s, "outline_size")) << ","
+           << "\"outlineColor\":" << int64_t(oc) << ","
+           << "\"dropShadow\":" << (obs_data_get_bool(s, "drop_shadow") ? "true" : "false") << ","
+           << "\"customWidth\":" << int(obs_data_get_int(s, "custom_width")) << ","
+           << "\"wordWrap\":" << (obs_data_get_bool(s, "word_wrap") ? "true" : "false") << ","
+           << "\"align\":\"" << json_escape(obs_data_get_string(s, "align")) << "\"";
     }
     js << "}";
     return js.str();
@@ -683,6 +756,118 @@ obs_properties_t *at_get_properties(void *)
 }
 void *at_create(obs_data_t *s, obs_source_t *src) { return gfx_create_common("advanced_title", s, src); }
 
+static void bb_populate_version_list(obs_property_t *ver_list)
+{
+    if (!ver_list) return;
+    obs_property_list_clear(ver_list);
+    jmethodID mid = nullptr;
+    { std::lock_guard<std::mutex> lock(g_gfx_mutex); mid = g_mid_gfx_bible_versions; }
+    char buf[16384]{};
+    bool populated = false;
+    if (mid && call_gfx_string(mid, nullptr, buf, sizeof(buf)) && buf[0] == '[') {
+        try {
+            auto arr = nlohmann::json::parse(buf);
+            for (const auto &v : arr) {
+                std::string id = v.value("id", "");
+                std::string abbr = v.value("abbr", "");
+                std::string name = v.value("name", id);
+                int count = v.value("verseCount", 0);
+                if (id.empty()) continue;
+                std::string label = (!abbr.empty() ? (abbr + " — ") : "") + name;
+                if (count > 0) label += " (" + std::to_string(count) + " vers.)";
+                obs_property_list_add_string(ver_list, label.c_str(), id.c_str());
+                populated = true;
+            }
+        } catch (...) {}
+    }
+    if (!populated) {
+        obs_property_list_add_string(ver_list, "RV1909 — Reina-Valera 1909", "rv1909");
+    }
+}
+
+static bool on_import_bible_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+    auto *inst = static_cast<GfxInstance *>(data);
+    if (!inst || !inst->source) return false;
+    obs_data_t *s = obs_source_get_settings(inst->source);
+    if (!s) return false;
+    const char *path = obs_data_get_string(s, "import_bible_file");
+    const char *name = obs_data_get_string(s, "import_bible_name");
+    const char *abbr = obs_data_get_string(s, "import_bible_abbr");
+    if (!path || !*path) {
+        obs_data_release(s);
+        open_panel_for_kind("bible");
+        return false;
+    }
+    nlohmann::json req = {
+        {"action", "bb_import"},
+        {"path", path},
+        {"name", name ? name : ""},
+        {"abbr", abbr ? abbr : ""}
+    };
+    jmethodID mid = nullptr;
+    { std::lock_guard<std::mutex> lock(g_gfx_mutex); mid = g_mid_gfx_exec; }
+    char out[32768]{};
+    bool ok = false;
+    std::string status_msg = "No se pudo importar el archivo de Biblia.";
+    std::string new_id;
+    if (mid && call_gfx_string(mid, req.dump().c_str(), out, sizeof(out))) {
+        try {
+            auto resp = nlohmann::json::parse(out);
+            ok = resp.value("ok", false);
+            status_msg = resp.value("message", status_msg);
+            if (ok && resp.contains("importResult") && resp["importResult"].is_object()) {
+                new_id = resp["importResult"].value("id", "");
+            }
+        } catch (...) {}
+    }
+    if (ok && !new_id.empty()) {
+        obs_data_set_string(s, "bible_version", new_id.c_str());
+        obs_data_set_string(s, "import_bible_file", "");
+        obs_data_set_string(s, "import_bible_name", "");
+        obs_data_set_string(s, "import_bible_abbr", "");
+        inst->config_json = build_gfx_json("bible", s);
+        push_gfx_config(inst);
+    }
+    obs_data_release(s);
+    if (props) {
+        bb_populate_version_list(obs_properties_get(props, "bible_version"));
+        if (obs_property_t *st = obs_properties_get(props, "import_bible_status")) {
+            obs_property_set_description(st, status_msg.c_str());
+        }
+    }
+    return true;
+}
+
+static bool on_delete_bible_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+    auto *inst = static_cast<GfxInstance *>(data);
+    if (!inst || !inst->source) return false;
+    obs_data_t *s = obs_source_get_settings(inst->source);
+    if (!s) return false;
+    std::string cur = obs_data_get_string(s, "bible_version");
+    if (cur.empty() || cur == "rv1909") {
+        obs_data_release(s);
+        return false;
+    }
+    nlohmann::json req = {{"action", "bb_delete_version"}, {"version", cur}};
+    jmethodID mid = nullptr;
+    { std::lock_guard<std::mutex> lock(g_gfx_mutex); mid = g_mid_gfx_exec; }
+    char out[16384]{};
+    if (mid) call_gfx_string(mid, req.dump().c_str(), out, sizeof(out));
+    obs_data_set_string(s, "bible_version", "rv1909");
+    inst->config_json = build_gfx_json("bible", s);
+    push_gfx_config(inst);
+    obs_data_release(s);
+    if (props) {
+        bb_populate_version_list(obs_properties_get(props, "bible_version"));
+        if (obs_property_t *st = obs_properties_get(props, "import_bible_status")) {
+            obs_property_set_description(st, "Versión eliminada. Volviendo a Reina-Valera 1909.");
+        }
+    }
+    return true;
+}
+
 // ---- 4. Bible ----
 const char *bb_get_name(void *) { return "Biblia (Versiculos)"; }
 void bb_get_defaults(obs_data_t *s)
@@ -690,6 +875,11 @@ void bb_get_defaults(obs_data_t *s)
     obs_data_set_default_string(s, "accent_color", "#D97706");
     obs_data_set_default_int(s, "bible_style", 0);
     obs_data_set_default_int(s, "font_size", 32);
+    obs_data_set_default_string(s, "bible_version", "rv1909");
+    obs_data_set_default_bool(s, "show_version", true);
+    obs_data_set_default_string(s, "import_bible_file", "");
+    obs_data_set_default_string(s, "import_bible_name", "");
+    obs_data_set_default_string(s, "import_bible_abbr", "");
     obs_data_set_default_int(s, "width", 1280);
     obs_data_set_default_int(s, "height", 360);
 }
@@ -697,7 +887,21 @@ obs_properties_t *bb_get_properties(void *)
 {
     obs_properties_t *p = obs_properties_create();
     obs_properties_add_button(p, "open_panel", "Abrir selector de Biblia en vivo...", on_open_bible_panel);
-    obs_properties_add_text(p, "info", "Incluye la Biblia completa en espanol (66 libros, 31.102 versiculos offline). Activa tambien Paneles -> Control: Biblia.", OBS_TEXT_INFO);
+    obs_property_t *ver = obs_properties_add_list(p, "bible_version", "Versión de la Biblia", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    bb_populate_version_list(ver);
+    obs_properties_add_bool(p, "show_version", "Mostrar sigla de versión en pantalla");
+    obs_properties_add_path(
+        p, "import_bible_file", "Importar otra Biblia (.xml, .xmm, .json, .fsb, .vpc, .sqlite, .bbli, .ont, .usfm, .tsv, .csv, .txt, .zip)",
+        OBS_PATH_FILE,
+        "Archivos de Biblia (*.xml *.xmm *.osis *.usfx *.usfm *.sfm *.json *.fsb *.vpc *.sqlite *.sqlite3 *.bblx *.bbli *.mybible *.db *.ont *.nt *.ot *.ontx *.ntx *.otx *.tsv *.csv *.txt *.bib *.zip *.gz);;Todos los archivos (*.*)",
+        nullptr);
+    obs_properties_add_text(p, "import_bible_name", "Nombre de la nueva versión (opcional)", OBS_TEXT_DEFAULT);
+    obs_properties_add_text(p, "import_bible_abbr", "Sigla (opcional, ej. RVR60, NVI, NTV)", OBS_TEXT_DEFAULT);
+    obs_properties_add_button(p, "import_bible_btn", "Importar versión de Biblia", on_import_bible_clicked);
+    obs_properties_add_button(p, "delete_bible_btn", "Eliminar versión importada seleccionada", on_delete_bible_clicked);
+    obs_properties_add_text(p, "import_bible_status",
+        "Incluye RV1909 offline (66 libros, 31.102 versículos). Compatibles sin cifrar: OpenSong (.xmm), Zefania, OSIS, Beblia, USFX, USFM (.usfm/.sfm), TheWord (.ont/.nt/.ot), SQLite (MyBible/MySword/e-Sword/OpenLP), JSON (FreeShow .fsb / VideoPsalm .vpc), TSV, CSV, TXT y ZIP/GZ.",
+        OBS_TEXT_INFO);
     obs_property_t *st = obs_properties_add_list(p, "bible_style", "Diseno en pantalla", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(st, "Zocalo Inferior Elegante", 0);
     obs_property_list_add_int(st, "Tarjeta Centrada Lectura", 1);
@@ -711,6 +915,58 @@ obs_properties_t *bb_get_properties(void *)
     return p;
 }
 void *bb_create(obs_data_t *s, obs_source_t *src) { return gfx_create_common("bible", s, src); }
+
+// ---- 4b. Native FreeType-compatible Text Source (text_ft2_source / text_ft2_source_v2) ----
+const char *ft2_get_name(void *) { return "Texto (FreeType / Android)"; }
+void ft2_get_defaults(obs_data_t *s)
+{
+    obs_data_t *font = obs_data_create();
+    obs_data_set_default_string(font, "face", "sans-serif");
+    obs_data_set_default_int(font, "size", 48);
+    obs_data_set_default_int(font, "flags", 0);
+    obs_data_set_default_obj(s, "font", font);
+    obs_data_release(font);
+
+    obs_data_set_default_string(s, "text", "Texto en vivo");
+    obs_data_set_default_bool(s, "from_file", false);
+    obs_data_set_default_string(s, "text_file", "");
+    obs_data_set_default_int(s, "font_size", 48);
+    obs_data_set_default_bool(s, "bold", true);
+    obs_data_set_default_bool(s, "italic", false);
+    obs_data_set_default_int(s, "color1", 0xFFFFFFFF);
+    obs_data_set_default_int(s, "color2", 0xFFFFFFFF);
+    obs_data_set_default_bool(s, "outline", true);
+    obs_data_set_default_int(s, "outline_size", 3);
+    obs_data_set_default_int(s, "outline_color", 0xFF000000);
+    obs_data_set_default_bool(s, "drop_shadow", true);
+    obs_data_set_default_int(s, "custom_width", 0);
+    obs_data_set_default_bool(s, "word_wrap", false);
+    obs_data_set_default_string(s, "align", "left");
+}
+obs_properties_t *ft2_get_properties(void *)
+{
+    obs_properties_t *p = obs_properties_create();
+    obs_properties_add_text(p, "text", "Texto", OBS_TEXT_MULTILINE);
+    obs_properties_add_bool(p, "from_file", "Leer desde archivo (.txt)");
+    obs_properties_add_path(p, "text_file", "Archivo de texto", OBS_PATH_FILE, "Texto (*.txt);;Todos (*.*)", nullptr);
+    obs_properties_add_int(p, "font_size", "Tamaño de fuente", 14, 220, 2);
+    obs_properties_add_bool(p, "bold", "Negrita");
+    obs_properties_add_bool(p, "italic", "Cursiva");
+    obs_properties_add_color(p, "color1", "Color superior");
+    obs_properties_add_color(p, "color2", "Color inferior (degradado)");
+    obs_properties_add_bool(p, "outline", "Contorno");
+    obs_properties_add_int(p, "outline_size", "Grosor de contorno", 1, 16, 1);
+    obs_properties_add_color(p, "outline_color", "Color de contorno");
+    obs_properties_add_bool(p, "drop_shadow", "Sombra paralela");
+    obs_property_t *al = obs_properties_add_list(p, "align", "Alineación", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(al, "Izquierda", "left");
+    obs_property_list_add_string(al, "Centro", "center");
+    obs_property_list_add_string(al, "Derecha", "right");
+    obs_properties_add_int(p, "custom_width", "Ancho máximo (0 = automático)", 0, 1920, 16);
+    obs_properties_add_bool(p, "word_wrap", "Ajuste automático de línea");
+    return p;
+}
+void *ft2_create(obs_data_t *s, obs_source_t *src) { return gfx_create_common("text_ft2", s, src); }
 
 // ---- 5. Native GPU Shape Mask Filter (Circulo / Ovalo / Redondeada / Rombo / Vineta / Diagonal PIP) ----
 const char *kShapeMaskEffect = R"(
@@ -1142,6 +1398,26 @@ void android_graphics_register()
     reg("android_bible_source", bb_get_name, bb_create, bb_get_defaults, bb_get_properties);
     reg("android_datetime_weather_source", dtw_get_name, dtw_create, dtw_get_defaults, dtw_get_properties);
     reg("android_advanced_title_source", at_get_name, at_create, at_get_defaults, at_get_properties);
+    reg("text_ft2_source_v2", ft2_get_name, ft2_create, ft2_get_defaults, ft2_get_properties);
+    {
+        obs_source_info ft2Compat{};
+        ft2Compat.id = "text_ft2_source";
+        ft2Compat.type = OBS_SOURCE_TYPE_INPUT;
+        ft2Compat.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB | OBS_SOURCE_DEPRECATED;
+        ft2Compat.get_name = ft2_get_name;
+        ft2Compat.create = ft2_create;
+        ft2Compat.destroy = gfx_destroy_common;
+        ft2Compat.get_defaults = ft2_get_defaults;
+        ft2Compat.get_properties = ft2_get_properties;
+        ft2Compat.update = gfx_update_common;
+        ft2Compat.show = gfx_show_common;
+        ft2Compat.hide = gfx_hide_common;
+        ft2Compat.get_width = gfx_get_width;
+        ft2Compat.get_height = gfx_get_height;
+        ft2Compat.video_render = gfx_video_render;
+        ft2Compat.icon_type = OBS_ICON_TYPE_TEXT;
+        obs_register_source(&ft2Compat);
+    }
 
     obs_source_info maskInfo{};
     maskInfo.id = "android_shape_mask_filter";
@@ -1196,42 +1472,7 @@ Java_org_obsandroid_port_NativeBridge_registerGraphicsHost(JNIEnv *env, jclass, 
     g_mid_gfx_exec = get_mid("executeActionJsonStatic", "(Ljava/lang/String;)Ljava/lang/String;");
     g_mid_gfx_books = get_mid("getBibleBooksJson", "()Ljava/lang/String;");
     g_mid_gfx_search = get_mid("searchBibleJsonStatic", "(Ljava/lang/String;)Ljava/lang/String;");
-}
-
-static bool call_gfx_string(jmethodID mid, const char *arg, char *out_buf, size_t out_cap)
-{
-    if (!out_buf || out_cap == 0) return false;
-    out_buf[0] = '\0';
-    JavaVM *jvm = nullptr; jclass cls = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_gfx_mutex);
-        jvm = g_gfx_jvm; cls = g_gfx_host_class;
-    }
-    if (!jvm || !cls || !mid) return false;
-    JNIEnv *env = nullptr; bool detach = false;
-    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
-    if (st == JNI_EDETACHED) { if (jvm->AttachCurrentThread(&env, nullptr) != 0) return false; detach = true; }
-    else if (st != JNI_OK) return false;
-
-    jstring jArg = arg ? env->NewStringUTF(arg) : nullptr;
-    jstring jRes = arg
-        ? static_cast<jstring>(env->CallStaticObjectMethod(cls, mid, jArg))
-        : static_cast<jstring>(env->CallStaticObjectMethod(cls, mid));
-    bool ok = false;
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-    } else if (jRes) {
-        const char *utf = env->GetStringUTFChars(jRes, nullptr);
-        if (utf) {
-            std::snprintf(out_buf, out_cap, "%s", utf);
-            env->ReleaseStringUTFChars(jRes, utf);
-            ok = true;
-        }
-        env->DeleteLocalRef(jRes);
-    }
-    if (jArg) env->DeleteLocalRef(jArg);
-    if (detach) jvm->DetachCurrentThread();
-    return ok;
+    g_mid_gfx_bible_versions = get_mid("getBibleVersionsJsonStatic", "()Ljava/lang/String;");
 }
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_graphics_get_state(char *out_buf, size_t out_cap)
@@ -1262,22 +1503,23 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_bible_search(
     return call_gfx_string(mid, query ? query : "", out_buf, out_cap);
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_pushGraphicsFrame(
     JNIEnv *env, jclass, jlong id, jobject rgbaBuf, jint width, jint height, jlong)
 {
     AndroidCallbackScope callback;
-    if (!callback) return;
-    if (!rgbaBuf || width <= 0 || height <= 0) return;
+    if (!callback) return JNI_FALSE;
+    if (!rgbaBuf || width <= 0 || height <= 0) return JNI_FALSE;
     auto *bytes = static_cast<uint8_t *>(env->GetDirectBufferAddress(rgbaBuf));
     jlong cap = env->GetDirectBufferCapacity(rgbaBuf);
     int64_t expected = int64_t(width) * int64_t(height) * 4;
-    if (!bytes || cap < expected) return;
+    if (!bytes || cap < expected) return JNI_FALSE;
 
     // Submit premultiplied Android Bitmap RGBA directly to GPU AndroidRgbaFrame (zero CPU un-premultiply loop)
     std::lock_guard<std::mutex> lock(g_gfx_mutex);
     auto it = g_gfx_instances.find(int64_t(id));
     if (it != g_gfx_instances.end() && it->second) {
-        it->second->frame.submit(bytes, uint32_t(width), uint32_t(height), uint32_t(width) * 4, true);
+        return it->second->frame.submit(bytes, uint32_t(width), uint32_t(height), uint32_t(width) * 4, true);
     }
+    return JNI_FALSE;
 }

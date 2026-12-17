@@ -981,14 +981,10 @@ class ObsBridge {
     await _channel.invokeMethod<void>('switchToQt');
   }
 
-  Future<void> switchToCompose() async {
-    await _channel.invokeMethod<void>('switchToCompose');
-  }
-
   Future<String> getDefaultUiMode() async {
     try {
       final mode = await _channel.invokeMethod<String>('getDefaultUiMode');
-      if (mode == 'qt' || mode == 'flutter' || mode == 'compose') return mode!;
+      if (mode == 'qt' || mode == 'flutter') return mode!;
     } catch (_) {}
     return 'flutter';
   }
@@ -1576,5 +1572,160 @@ class ObsBridge {
       return {'ok': false, 'error': '$e'};
     }
     return {'ok': false};
+  }
+
+  Future<Map<String, dynamic>> mobilePolicy([String? profile]) async {
+    final raw = await _channel.invokeMethod<String>('mobilePolicy', {
+      'profile': ?profile,
+    });
+    return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
+  Future<bool> oneHand([bool? enabled]) async =>
+      await _channel.invokeMethod<bool>('oneHand', {
+        'enabled': ?enabled,
+      }) ?? false;
+
+  Future<List<Map<String, dynamic>>> sourceTimings(bool enabled) async {
+    final raw = await _channel.invokeMethod<String>('sourceTimings', {'enabled': enabled});
+    return (jsonDecode(raw ?? '[]') as List).cast<Map<String, dynamic>>().toList();
+  }
+
+  Future<Map<String, dynamic>> getDiagnostics() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getDiagnostics');
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> pickCubismCore() async {
+    try {
+      await _channel.invokeMethod<bool>('pickCubismCore');
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> replayAction(
+    String op, {
+    String source = '__PROGRAM__',
+    int maxSec = 30,
+    int clipSec = 15,
+    int bitrateKbps = 4500,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('replayAction', {
+        'op': op,
+        'source': source,
+        'maxSec': maxSec,
+        'clipSec': clipSec,
+        'bitrateKbps': bitrateKbps,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {'ok': false};
+  }
+
+  Future<Map<String, dynamic>> isoAction(
+    String op, {
+    Map<String, dynamic>? config,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('isoAction', {
+        'op': op,
+        if (config != null) 'configJson': jsonEncode(config),
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {'ok': false};
+  }
+
+  Future<Map<String, dynamic>> srtAction(
+    String op, {
+    String mode = 'caller',
+    String host = '',
+    int port = 9999,
+    int latencyMs = 250,
+    String streamId = '',
+    String passphrase = '',
+    int bitrateKbps = 3500,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('srtAction', {
+        'op': op,
+        'mode': mode,
+        'host': host,
+        'port': port,
+        'latencyMs': latencyMs,
+        'streamId': streamId,
+        'passphrase': passphrase,
+        'bitrateKbps': bitrateKbps,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {'ok': false};
+  }
+
+  Future<Map<String, dynamic>> ndiAction(String op, {String name = 'OBS Android'}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('ndiAction', {
+        'op': op,
+        'name': name,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {'ok': false};
+  }
+
+  Future<Map<String, dynamic>> hdmiAction(String op, {int displayId = -1}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('hdmiAction', {
+        'op': op,
+        'displayId': displayId,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {'ok': false, 'displays': <dynamic>[]};
+  }
+
+  Future<Map<String, dynamic>> ptzGetState() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('ptzGetState');
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<Map<String, dynamic>> ptzAction(Map<String, dynamic> payload) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('ptzAction', {
+        'json': jsonEncode(payload),
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {'ok': false};
   }
 }

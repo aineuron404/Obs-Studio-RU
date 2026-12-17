@@ -35,6 +35,11 @@ final class AudioCaptureController {
     private Thread thread;
     private BluetoothMicRoute bluetoothRoute;
     private final Object lifecycle = new Object();
+    private static volatile boolean sPlaybackCaptureActive = false;
+    private static volatile boolean sPlaybackCaptureSilenced = false;
+
+    static boolean isPlaybackCaptureActive() { return sPlaybackCaptureActive; }
+    static boolean isPlaybackCaptureSilenced() { return sPlaybackCaptureActive && sPlaybackCaptureSilenced; }
 
     AudioCaptureController(MediaProjection projection, Runnable failure) {
         this(null, projection, "default", failure);
@@ -473,6 +478,12 @@ final class AudioCaptureController {
         ByteBuffer buffer = ByteBuffer.allocateDirect(1024 * channels * 2).order(ByteOrder.nativeOrder());
         AudioTimestamp timestamp = new AudioTimestamp();
         long framesRead = 0;
+        long silentPlaybackFrames = 0;
+        boolean loggedSilence = false;
+        if (kind == 3) {
+            sPlaybackCaptureActive = true;
+            sPlaybackCaptureSilenced = false;
+        }
         try {
             while (running) {
                 buffer.clear();
@@ -484,13 +495,39 @@ final class AudioCaptureController {
                     start = timestamp.nanoTime + (framesRead - timestamp.framePosition) * 1_000_000_000L / sampleRate;
                 if (kind == 1) {
                     NativeBridge.audioFrameForDevice(preferredDeviceSpec, buffer, bytes, channels, sampleRate, start);
+                    CaptureService.inputSubmitted(false);
                 } else {
+                    // Low-overhead silence probe (16 sample points) to detect apps blocking AudioPlaybackCapture
+                    boolean anySignal = false;
+                    int sampleCount = bytes / 2;
+                    int stride = Math.max(1, sampleCount / 16);
+                    for (int i = 0; i < sampleCount; i += stride) {
+                        if (buffer.getShort(i * 2) != 0) { anySignal = true; break; }
+                    }
+                    if (anySignal) {
+                        silentPlaybackFrames = 0;
+                        sPlaybackCaptureSilenced = false;
+                        loggedSilence = false;
+                    } else {
+                        silentPlaybackFrames += frames;
+                        if (silentPlaybackFrames >= (long) sampleRate * 3L) {
+                            sPlaybackCaptureSilenced = true;
+                            if (!loggedSilence) {
+                                loggedSilence = true;
+                                Log.w("ObsAudio", "AudioPlaybackCapture sustained digital silence (>3s): target app may disallow playback capture.");
+                            }
+                        }
+                    }
                     NativeBridge.audioFrame(kind, buffer, bytes, channels, sampleRate, start);
                 }
                 framesRead += frames;
             }
         } catch (Exception error) { if (running) { Log.e("ObsAudio", "Audio capture failed", error); failure.run(); } }
         finally {
+            if (kind == 3) {
+                sPlaybackCaptureActive = false;
+                sPlaybackCaptureSilenced = false;
+            }
             synchronized (lifecycle) {
                 // stop() may time out while a blocking AudioRecord read is unwinding.
                 // Keep the recorder alive until this thread has left the native read call.

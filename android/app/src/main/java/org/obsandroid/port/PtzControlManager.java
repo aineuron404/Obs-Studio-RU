@@ -90,6 +90,10 @@ public final class PtzControlManager {
         float speedScale; // 0.2 .. 1.0
 
         JSONObject toJson() {
+            return toJson(true, false);
+        }
+
+        JSONObject toJson(boolean includePassword, boolean encryptPassword) {
             JSONObject o = new JSONObject();
             try {
                 o.put("id", id);
@@ -99,7 +103,12 @@ public final class PtzControlManager {
                 o.put("port", port);
                 o.put("address", address);
                 o.put("username", username);
-                o.put("password", password);
+                o.put("hasPassword", password != null && !password.isEmpty());
+                if (includePassword) {
+                    o.put("password", encryptPassword ? SecretStore.encrypt(password) : password);
+                } else {
+                    o.put("password", "");
+                }
                 o.put("invertPan", invertPan);
                 o.put("invertTilt", invertTilt);
                 o.put("speedScale", speedScale);
@@ -116,7 +125,7 @@ public final class PtzControlManager {
             c.port = o.optInt("port", defaultPortFor(c.protocol));
             c.address = Math.max(1, Math.min(255, o.optInt("address", 1)));
             c.username = o.optString("username", "admin");
-            c.password = o.optString("password", "");
+            c.password = SecretStore.decrypt(o.optString("password", ""));
             c.invertPan = o.optBoolean("invertPan", false);
             c.invertTilt = o.optBoolean("invertTilt", false);
             c.speedScale = (float) Math.max(0.2, Math.min(1.0, o.optDouble("speedScale", 1.0)));
@@ -193,7 +202,7 @@ public final class PtzControlManager {
             root.put("masterSpeed", sMasterSpeed);
             root.put("activeIndex", sActiveIndex);
             JSONArray arr = new JSONArray();
-            for (CameraConfig c : sCameras) arr.put(c.toJson());
+            for (CameraConfig c : sCameras) arr.put(c.toJson(true, true));
             root.put("cameras", arr);
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
@@ -248,7 +257,7 @@ public final class PtzControlManager {
                 out.put("activeIndex", sActiveIndex);
                 out.put("status", sLastStatus);
                 JSONArray arr = new JSONArray();
-                for (CameraConfig c : sCameras) arr.put(c.toJson());
+                for (CameraConfig c : sCameras) arr.put(c.toJson(false, false));
                 out.put("cameras", arr);
             }
         } catch (Throwable ignored) {}
@@ -278,7 +287,12 @@ public final class PtzControlManager {
                     synchronized (sLock) {
                         int idx = req.optInt("index", sActiveIndex);
                         if (idx >= 0 && idx < sCameras.size()) {
-                            updated.id = sCameras.get(idx).id;
+                            CameraConfig prev = sCameras.get(idx);
+                            updated.id = prev.id;
+                            if ((updated.password == null || updated.password.isEmpty())
+                                    && !req.optBoolean("clearPassword", false)) {
+                                updated.password = prev.password;
+                            }
                             sCameras.set(idx, updated);
                             sLastStatus = "Cámara actualizada: " + updated.name;
                             saveLocked();
@@ -801,6 +815,22 @@ public final class PtzControlManager {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
 
+    private static final int MAX_SOAP_RESPONSE_BYTES = 256 * 1024;
+    private static final int MAX_DISCOVERED_PER_SCAN = 16;
+    private static final int MAX_TOTAL_CAMERAS = 64;
+
+    private static boolean isAllowedLanHttpHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        try {
+            InetAddress addr = InetAddress.getByName(host);
+            return !addr.isLoopbackAddress() && !addr.isAnyLocalAddress()
+                && !addr.isMulticastAddress()
+                && (addr.isSiteLocalAddress() || addr.isLinkLocalAddress());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static String sendOnvifSoap(String urlStr, String user, String pass, String bodyXml) throws Exception {
         String env = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
             + "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\""
@@ -810,7 +840,48 @@ public final class PtzControlManager {
             + " xmlns:tt=\"http://www.onvif.org/ver10/schema\">"
             + buildWsseHeader(user, pass)
             + "<s:Body>" + bodyXml + "</s:Body></s:Envelope>";
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        URL url = new URL(urlStr);
+        byte[] payload = env.getBytes(StandardCharsets.UTF_8);
+        if ("http".equalsIgnoreCase(url.getProtocol())) {
+            // Direct bounded HTTP/1.1 POST for LAN-only ONVIF devices (works under cleartextTrafficPermitted=false
+            // and guarantees zero HTTP redirects / SSRF to loopback or public hosts).
+            String host = url.getHost();
+            if (!isAllowedLanHttpHost(host)) {
+                throw new SecurityException("ONVIF HTTP solo permitido en direcciones LAN privadas: " + host);
+            }
+            int port = url.getPort() > 0 ? url.getPort() : 80;
+            String path = (url.getFile() == null || url.getFile().isEmpty()) ? "/" : url.getFile();
+            try (Socket sock = new Socket()) {
+                sock.connect(new InetSocketAddress(host, port), 2500);
+                sock.setSoTimeout(2500);
+                String hdr = "POST " + path + " HTTP/1.1\r\n"
+                    + "Host: " + host + (port != 80 ? ":" + port : "") + "\r\n"
+                    + "Content-Type: application/soap+xml; charset=utf-8\r\n"
+                    + "Content-Length: " + payload.length + "\r\n"
+                    + "Connection: close\r\n\r\n";
+                OutputStream os = sock.getOutputStream();
+                os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                os.write(payload);
+                os.flush();
+                InputStream in = sock.getInputStream();
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n, total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    int take = Math.min(n, MAX_SOAP_RESPONSE_BYTES - total);
+                    if (take > 0) {
+                        out.write(buf, 0, take);
+                        total += take;
+                    }
+                    if (total >= MAX_SOAP_RESPONSE_BYTES) break;
+                }
+                String raw = out.toString("UTF-8");
+                int sep = raw.indexOf("\r\n\r\n");
+                return sep >= 0 ? raw.substring(sep + 4) : raw;
+            }
+        }
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(2500);
         conn.setReadTimeout(2500);
         conn.setRequestMethod("POST");
@@ -818,15 +889,25 @@ public final class PtzControlManager {
         conn.setRequestProperty("Content-Type", "application/soap+xml; charset=utf-8");
         try {
             try (OutputStream os = conn.getOutputStream()) {
-                os.write(env.getBytes(StandardCharsets.UTF_8));
+                os.write(payload);
             }
             int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) {
+                throw new SecurityException("ONVIF redirect rejected (" + code + ")");
+            }
             InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
             if (is == null) return "";
             try (InputStream in = is; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                int n, total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    int take = Math.min(n, MAX_SOAP_RESPONSE_BYTES - total);
+                    if (take > 0) {
+                        out.write(buf, 0, take);
+                        total += take;
+                    }
+                    if (total >= MAX_SOAP_RESPONSE_BYTES) break;
+                }
                 return out.toString("UTF-8");
             }
         } finally {
@@ -968,7 +1049,7 @@ public final class PtzControlManager {
             sock.send(new DatagramPacket(data, data.length, InetAddress.getByName("239.255.255.250"), 3702));
             long endAt = SystemClock.uptimeMillis() + 2000L;
             byte[] buf = new byte[8192];
-            while (SystemClock.uptimeMillis() < endAt) {
+            while (SystemClock.uptimeMillis() < endAt && added < MAX_DISCOVERED_PER_SCAN) {
                 try {
                     DatagramPacket resp = new DatagramPacket(buf, buf.length);
                     sock.receive(resp);
@@ -999,6 +1080,7 @@ public final class PtzControlManager {
                         c.password = "";
                         c.speedScale = 1.0f;
                         synchronized (sLock) {
+                            if (sCameras.size() >= MAX_TOTAL_CAMERAS) break;
                             sCameras.add(c);
                             added++;
                             saveLocked();

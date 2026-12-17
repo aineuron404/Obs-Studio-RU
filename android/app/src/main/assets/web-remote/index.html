@@ -100,6 +100,7 @@ input[type=text],input[type=number],select{background:#0f172a;color:#f8fafc;bord
 <button class='primary' onclick="gact({action:'bb_step',delta:1})">Siguiente Versiculo</button>
 <button id='bbVisBtn' onclick="gact({action:'bb_toggle'})">Ocultar</button></div>
 <div class='row' style='margin-top:8px'>
+<select id='bbVersion' style='flex:1' onchange="gact({action:'bb_set_version',version:this.value})"></select>
 <select id='bbBook' style='flex:2'></select>
 <input id='bbCh' type='number' min='1' value='3' style='width:72px'/>
 <input id='bbV1' type='number' min='1' value='16' style='width:72px'/>
@@ -140,8 +141,12 @@ document.getElementById('ltVisBtn').textContent=lt.visible?'Ocultar en pantalla'
 document.getElementById('tmDisplay').textContent=(tm.currentText||'00:00')+'  ('+(tm.mode==='stopwatch'?'Cronometro':'Cuenta regresiva')+')';
 document.getElementById('tmRunBtn').textContent=tm.running?'Pausar':'Iniciar';
 document.getElementById('tmVisBtn').textContent=tm.visible?'Ocultar':'Mostrar';
-document.getElementById('bbDisplay').textContent=(bb.ref||'')+' - '+(bb.text||'');
+document.getElementById('bbDisplay').textContent=(bb.ref||'')+(bb.showVersion!==false&&bb.versionAbbr?' ('+bb.versionAbbr+')':'')+' - '+(bb.text||'');
 document.getElementById('bbVisBtn').textContent=bb.visible?'Ocultar en pantalla':'Mostrar en pantalla';
+const bvs=document.getElementById('bbVersion');
+if(bvs&&Array.isArray(bb.versions)){const curSig=bb.versions.map(v=>v.id).join(',');
+if(bvs.dataset.sig!==curSig){bvs.innerHTML='';bb.versions.forEach(v=>{const o=document.createElement('option');o.value=v.id;o.textContent=(v.abbr?v.abbr+' - ':'')+v.name;bvs.appendChild(o);});bvs.dataset.sig=curSig;}
+if(bb.version&&bvs.value!==bb.version)bvs.value=bb.version;}
 const pr=document.getElementById('ltPresets');pr.innerHTML='';(lt.presets||[]).forEach((p,i)=>{
 const d=document.createElement('div');d.className='row';
 const b=document.createElement('button');b.style.flex='1';b.textContent=(p.title||'Preset')+' - '+(p.subtitle||'');

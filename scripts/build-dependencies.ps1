@@ -7,7 +7,16 @@ $lock = Get-Content (Join-Path $ProjectRoot 'dependencies-lock.json') -Raw | Con
 foreach ($dependency in $lock.sources) {
     $source = Join-Path $ProjectRoot "upstream/deps/$($dependency.name)"
     if (-not (Test-Path -LiteralPath $source)) {
-        Invoke-GitChecked @('clone', '--depth', '1', '--branch', $dependency.tag, $dependency.url, $source) | Out-Host
+        $tag = ($dependency | Select-Object -ExpandProperty tag -ErrorAction SilentlyContinue)
+        if ($tag) {
+            Invoke-GitChecked @('clone', '--depth', '1', '--branch', $tag, $dependency.url, $source) | Out-Host
+        } else {
+            New-Item -ItemType Directory -Force -Path $source | Out-Null
+            Invoke-GitChecked @('-C', $source, 'init') | Out-Host
+            Invoke-GitChecked @('-C', $source, 'remote', 'add', 'origin', $dependency.url) | Out-Host
+            Invoke-GitChecked @('-C', $source, 'fetch', '--depth', '1', 'origin', $dependency.commit) | Out-Host
+            Invoke-GitChecked @('-C', $source, 'checkout', '--detach', 'FETCH_HEAD') | Out-Host
+        }
     }
     $head = Invoke-GitChecked @('-C', $source, 'rev-parse', 'HEAD')
     if ($head -ne $dependency.commit) { throw "Dependency commit mismatch: $($dependency.name)" }
@@ -29,9 +38,10 @@ $common = @('-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$SdkRoot/cmake/3.22.1/bin/ninja
     '-DCMAKE_POSITION_INDEPENDENT_CODE=ON', "-DCMAKE_INSTALL_PREFIX=$prefix")
 $argsConfigure = @('-S', (Join-Path $ProjectRoot 'upstream/deps/jansson'), '-B', $build) + $common + @(
     '-DJANSSON_BUILD_SHARED_LIBS=OFF', '-DJANSSON_WITHOUT_TESTS=ON', '-DJANSSON_EXAMPLES=OFF', '-DJANSSON_BUILD_DOCS=OFF')
+$jobs = [Math]::Max(2, [Environment]::ProcessorCount).ToString()
 foreach ($step in @(
     @{ args = $argsConfigure; log = 'jansson-configure.log' },
-    @{ args = @('--build', $build, '--parallel', '6'); log = 'jansson-build.log' },
+    @{ args = @('--build', $build, '--parallel', $jobs); log = 'jansson-build.log' },
     @{ args = @('--install', $build); log = 'jansson-install.log' }
 )) {
     $result = Invoke-Recorded $cmake $step.args (Join-Path $logs $step.log)

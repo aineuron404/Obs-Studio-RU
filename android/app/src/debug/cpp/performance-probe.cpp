@@ -11,6 +11,8 @@
 
 extern "C" bool obs_android_encoder_stats(char *, size_t);
 extern "C" int obs_android_get_thermal_tier();
+bool android_test_shader_expression();
+std::string android_test_voice();
 extern "C" bool obs_android_rgba_stats(char *, size_t);
 extern "C" bool obs_android_multistream_target_stats(const char *, char *, size_t);
 namespace {
@@ -93,7 +95,25 @@ Java_org_obsandroid_port_PerformanceProbeActivity_command(JNIEnv *env, jclass, j
     try {
         const auto action = request.value("action", "");
         if (action == "end") { cleanup(); result["ok"] = true; }
-        else if (action == "stop_first") {
+        else if (action == "mobile_plugins") {
+            if (!obs_initialized() || obs_video_active() || running) throw std::runtime_error("Engine not idle");
+            auto has = [](auto enumerate, const char *expected) {
+                const char *id = nullptr;
+                for (size_t i=0; enumerate(i,&id); ++i) if (id && !strcmp(id,expected)) return true;
+                return false;
+            };
+            result["omt_in"] = has(obs_enum_input_types,"omtsource");
+            result["omt_out"] = has(obs_enum_output_types,"omtoutput");
+            result["monitor"] = has(obs_enum_filter_types,"android_audio_monitor_filter");
+            result["captions"] = has(obs_enum_filter_types,"transcription_filter_audio_filter");
+            result["shader"] = android_test_shader_expression();
+            std::string line = android_test_voice();
+            result["transcribed"] = line.find("country")!=std::string::npos;
+            result["voice_text"] = line;
+            result["ok"] = result.at("omt_in").get<bool>() && result.at("omt_out").get<bool>() &&
+                result.at("monitor").get<bool>() && result.at("captions").get<bool>() &&
+                result.at("shader").get<bool>() && result.at("transcribed").get<bool>();
+        } else if (action == "stop_first") {
             result["ok"] = obs_android_multistream_stop_target("__perf_a");
         } else if (action == "prepare") {
             result["thermal_tier"] = obs_android_get_thermal_tier();

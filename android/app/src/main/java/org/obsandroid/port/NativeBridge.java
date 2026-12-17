@@ -9,6 +9,8 @@ final class NativeBridge {
     static native void registerChatHost(Class<?> hostClass);
     static native void registerBrowserDockHost(Class<?> hostClass);
     static native void setPreviewFpsLimit(int fps);
+    static native void monitorDevices(int[] ids, String[] labels);
+    static native void routeAvailable();
     static native boolean attachPipPreview(android.view.Surface surface, int width, int height);
     static native void setPipPreviewMode(int mode);
     static native void detachPipPreview();
@@ -27,7 +29,8 @@ final class NativeBridge {
     static native void pushBgMask(long instanceId, byte[] maskBytes, int width, int height);
     static native float getMicLevel();
     static native void pushVtuberFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
-    static native void pushGraphicsFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
+    static native boolean pushGraphicsFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
+    static native String sourceTimings(boolean enabled);
     static native void saveAllState();
     static native boolean beginUiSwitch();
     static native void prepareUiSwitch();
@@ -35,17 +38,43 @@ final class NativeBridge {
     static native void reopenSession();
     static native void setThermalTier(int tier);
     static native void trimMemory(int level);
+    static native void setReplayMemoryBudgetMb(int mb);
+    static native boolean replayStart(String source, int maxSec, int width, int height, int bitrateKbps);
+    static native void replayStop();
+    static native boolean replaySaveClip(int seconds, String outPath);
+    static native String replayGetStats();
+    static native boolean isoStart(String configJson);
+    static native void isoStop();
+    static native String isoGetStats();
+    static native boolean srtOutputStart(String mode, String host, int port, int latencyMs, String streamId, String passphrase, int bitrateKbps);
+    static native void srtOutputStop();
+    static native String srtOutputStatus();
+    static native boolean ndiOutputStart(String name);
+    static native void ndiOutputStop();
+    static native String ndiOutputStatus();
     static native byte[] captureProgramRgba(int[] outDims);
     static native String remoteGetState();
-    static native String remoteExecuteAction(String actionJson);
+    static String remoteExecuteAction(String actionJson) {
+        if (actionJson != null) {
+            try {
+                String action = new org.json.JSONObject(actionJson).optString("action");
+                if (("toggle_stream".equals(action) || "toggle_record".equals(action))
+                        && !CaptureService.outputBusy()) CaptureService.prepareOutput();
+            } catch (org.json.JSONException ignored) { /* Native action handler validates the request. */ }
+        }
+        return remoteExecuteActionNative(actionJson);
+    }
+    private static native String remoteExecuteActionNative(String actionJson);
     static native boolean handleAndroidBack();
     static native void onNativeTextInputResult(long requestId, boolean accepted, String text);
     static native void onDirectoryPicked(long requestId, String path);
     static native void pushBrowserAudio(long id, byte[] pcm, int channels, int sampleRate, long timestamp);
     static native boolean pushBrowserBitmap(long instanceId, android.graphics.Bitmap bitmap, boolean paired, boolean transparent);
+    static native void releaseBrowserImports(long instanceId);
     static native void setBrowserContentSize(long instanceId, int width, int height);
     static native float getBrowserCaptureScale(long instanceId);
     static native int pushBrowserHardwareBuffer(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, boolean allowAsync);
+    static native int pushBrowserHardwareBufferMode(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, int blitMode, boolean allowAsync);
     static native boolean pushVtuberArray(long id, byte[] bytes, int offset, int width, int height, boolean flip);
     static native boolean pushVtuberBitmap(long instanceId, android.graphics.Bitmap bitmap);
     static native int pushVtuberHardwareBuffer(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, boolean sideBySideAlpha, boolean allowAsync);
@@ -55,7 +84,6 @@ final class NativeBridge {
     static native void registerPtpHost(Class<?> hostClass);
     static native boolean startPtpCapture(int fd, int vendorId, int epIn, int epOut, int maxPkt);
     static native void stopPtpCapture();
-    static native String inspectCore(String files, String data, String libraries);
     static native boolean attachExternalDisplay(android.view.Surface surface, int width, int height);
     static native void detachExternalDisplay();
     static native boolean attachFlutterPreview(android.view.Surface surface, int width, int height);
@@ -86,6 +114,7 @@ final class NativeBridge {
     static native void audioFrameForDevice(String deviceSpec, java.nio.ByteBuffer pcm, int bytes, int channels, int sampleRate, long timestamp);
     static native void captureGain(int kind, float gain, boolean mute);
     static native int targetVideoFps();
+    static native long targetVideoIntervalNs();
     static native String flutterGetBrowserDocks();
     static native boolean flutterSaveBrowserDocks(String json);
     static native String flutterGetMultistream();

@@ -53,7 +53,7 @@ public final class ModeSwitchActivity extends Activity {
 
         // The old process must acknowledge idle outputs, drained workers and completed cleanup.
         if (!getIntent().getBooleanExtra(EXTRA_READY, false) || oldPid <= 0 || oldPid == Process.myPid()
-                || !("qt".equals(target) || "flutter".equals(target) || "compose".equals(target))) {
+                || !("qt".equals(target) || "flutter".equals(target))) {
             finish();
             return;
         }
@@ -76,10 +76,7 @@ public final class ModeSwitchActivity extends Activity {
                 finish();
                 return;
             }
-            Class<?> cls;
-            if ("qt".equals(target)) cls = QtObsActivity.class;
-            else if ("flutter".equals(target)) cls = FlutterStudioActivity.class;
-            else cls = ComposeStudioActivity.class;
+            Class<?> cls = "qt".equals(target) ? QtObsActivity.class : FlutterStudioActivity.class;
             Intent launch = new Intent(this, cls);
             launch.putExtra(EXTRA_UI_HANDOFF, true);
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);

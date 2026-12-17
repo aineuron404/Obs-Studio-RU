@@ -45,6 +45,7 @@ public final class ObsHost {
     private static final String PREFS_NAME = "obs_android_prefs";
     private static final String KEY_SAF_TREE_URI = "saf_export_tree_uri";
     private static java.util.function.Consumer<String> sDirectoryResult;
+    private static java.util.function.Consumer<String> sBiblePickResult;
     private static final ExecutorService RECORDING_EXPORT_EXECUTOR =
         Executors.newSingleThreadExecutor(r -> new Thread(r, "flutter-rec-publish"));
     private static volatile Activity sActivity;
@@ -116,6 +117,7 @@ public final class ObsHost {
         if (activity != null) {
             sAppCtx = activity.getApplicationContext();
             NativeBridge.setPerformanceHintsEnabled(GraphicsPerformanceSettings.isEnabled(sAppCtx));
+            MonitorDevices.watch(sAppCtx);
         }
     }
 
@@ -417,6 +419,20 @@ public final class ObsHost {
             java.util.function.Consumer<String> callback = sDirectoryResult;
             sDirectoryResult = null;
             if (callback != null) callback.accept(path);
+        }
+        if (requestCode == 418) {
+            java.util.function.Consumer<String> callback = sBiblePickResult;
+            sBiblePickResult = null;
+            if (callback == null) return;
+            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+                callback.accept("");
+                return;
+            }
+            final String uri = data.getData().toString();
+            RECORDING_EXPORT_EXECUTOR.execute(() -> {
+                String local = resolveContentUri(uri);
+                callback.accept(local != null ? local : "");
+            });
         }
     }
 
@@ -948,6 +964,12 @@ public final class ObsHost {
         return NdiDiscoveryManager.listMdnsSources();
     }
 
+    public static String listOmtMdnsSources() {
+        Context ctx = getAppContext();
+        if (ctx != null) NdiDiscoveryManager.startDiscovery(ctx);
+        return NdiDiscoveryManager.listOmtMdnsSources();
+    }
+
     public static void pickNdiLibrary() {
         Activity activity = getActiveActivity();
         if (activity == null) return;
@@ -973,6 +995,23 @@ public final class ObsHost {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 416);
         } catch (Exception error) { sDirectoryResult = null; callback.accept(""); }
+    }
+
+    static void pickBibleFile(java.util.function.Consumer<String> callback) {
+        Activity activity = getActiveActivity();
+        if (activity == null || sBiblePickResult != null) { callback.accept(""); return; }
+        sBiblePickResult = callback;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*");
+                activity.startActivityForResult(pick, 418);
+            } catch (Exception error) {
+                sBiblePickResult = null;
+                callback.accept("");
+            }
+        });
     }
 
     public static void vtuberCreateOrUpdate(long id, String configJson, int width, int height, int fps) {

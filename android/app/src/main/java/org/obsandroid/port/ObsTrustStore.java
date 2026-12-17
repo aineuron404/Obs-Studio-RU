@@ -19,11 +19,15 @@ final class ObsTrustStore {
         AtomicFile bundle = new AtomicFile(new File(context.getFilesDir(), "cacerts.pem"));
         FileOutputStream output = null;
         try {
+            boolean debuggable = context.getApplicationInfo() != null
+                && (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             KeyStore store = KeyStore.getInstance("AndroidCAStore"); store.load(null);
             output = bundle.startWrite(); int count = 0;
             Enumeration<String> aliases = store.aliases();
             while (aliases.hasMoreElements()) {
-                Certificate certificate = store.getCertificate(aliases.nextElement());
+                String alias = aliases.nextElement();
+                if (!debuggable && alias != null && alias.startsWith("user:")) continue;
+                Certificate certificate = store.getCertificate(alias);
                 if (certificate == null) continue;
                 String encoded = Base64.encodeToString(certificate.getEncoded(), Base64.NO_WRAP);
                 output.write("-----BEGIN CERTIFICATE-----\n".getBytes(StandardCharsets.US_ASCII));

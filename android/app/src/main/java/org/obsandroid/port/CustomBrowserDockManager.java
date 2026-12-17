@@ -95,6 +95,9 @@ public final class CustomBrowserDockManager {
                 // Release its worker soon after the last pending callback completes.
                 // Page workers, updates and media sessions remain independent.
                 String prefs = "prefs:\n  media.autoplay.default: 0\n  media.geckoview.autoplay.request: true\n"
+                        // Embedded sources are opened explicitly. Don't keep
+                        // speculative content processes around for future tabs.
+                        + "  dom.ipc.processPrelaunch.enabled: false\n"
                         + "  javascript.options.mem.gc_allocation_threshold_mb: 12\n"
                         + "  services.settings.worker_idle_max_milliseconds: 1500\n";
                 output.write(prefs.getBytes(java.nio.charset.StandardCharsets.US_ASCII));

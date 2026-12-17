@@ -50,7 +50,7 @@ Para la primera compilación se puede seleccionar `audio-monitoring/null/null-au
 Este es el contrato previsto, **no un comando ejecutado ni funcional sobre el checkout actual**. Requiere los parches, las dependencias y el árbol `out/src/obs-studio` que se crearán en esa fase. `OBS_ANDROID_CORE_ONLY` es una opción nueva propuesta, no una opción que upstream ya tenga.
 
 ```powershell
-$sdkRoot = 'C:\Users\derli\AppData\Local\Android\Sdk'
+$sdkRoot = $env:ANDROID_SDK_ROOT
 $nativePrefix = "$PWD/out/deps/arm64-v8a"
 & .\tools\cmake-3.30.8-windows-x86_64\bin\cmake.exe `
   -S .\out\src\obs-studio -B .\out\libobs-arm64 -G Ninja `

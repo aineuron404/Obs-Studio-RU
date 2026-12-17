@@ -15,9 +15,10 @@ final class MemoryTrimController {
 
     @SuppressWarnings("deprecation")
     static void onTrimMemory(int level) {
-        final boolean critical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        final boolean critical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
             || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE;
-        final boolean low = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        final boolean low = (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                && level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
             || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN;
         if (!low && !critical) {

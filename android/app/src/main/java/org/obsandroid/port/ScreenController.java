@@ -40,9 +40,9 @@ final class ScreenController {
     private volatile int maxDimension = 1920;
     private int lastRawWidth = 0;
     private int lastRawHeight = 0;
-    private long lastFrame;
+    private LatestImagePump pump;
     private long lastFpsCheck;
-    private long minFrameIntervalNs = 31_000_000L; // Matches OBS canvas FPS (default 30 fps)
+    private long minFrameIntervalNs = FrameCadence.FPS_30;
     private final AtomicInteger inFlightImages = new AtomicInteger();
     private int readerMaxImages = 8;
     private long lastBusyDropLogMs;
@@ -139,7 +139,10 @@ final class ScreenController {
             else { display.resize(outputWidth, outputHeight, density); display.setSurface(next.getSurface()); }
             if (display == null) throw new IllegalStateException("MediaProjection did not create a display");
             ImageReader previous = reader;
+            if (pump != null) pump.close();
             reader = next;
+            pump = new LatestImagePump(handler, this::deliver);
+            lastFpsCheck = 0;
             next = null;
             if (!videoEnabled) detachVideo();
             if (previous != null) previous.close();
@@ -164,6 +167,8 @@ final class ScreenController {
     private void detachVideo() {
         try {
             display.setSurface(null);
+            if (pump != null) pump.close();
+            pump = null;
             if (reader != null) reader.close();
             reader = null;
             Log.i("ObsScreen", "Video paused, projection retained");
@@ -176,31 +181,31 @@ final class ScreenController {
     private void frame(ImageReader source) {
         if (source != reader || stopped || !videoEnabled) return;
         final long now = System.nanoTime();
-        if (now - lastFpsCheck > 2_000_000_000L) {
+        if (lastFpsCheck == 0 || now - lastFpsCheck > 1_000_000_000L) {
             lastFpsCheck = now;
-            int fps = 30;
-            try { fps = NativeBridge.targetVideoFps(); } catch (Throwable ignored) {}
-            if (fps < 15 || fps > 60) fps = 30;
-            if (ThermalController.isEcoMode() && fps > 30) fps = 30;
-            minFrameIntervalNs = Math.max(15_500_000L, (1_000_000_000L / fps) - 1_500_000L);
+            minFrameIntervalNs = FrameCadence.screenPeriod(NativeBridge.targetVideoIntervalNs(),
+                    ThermalController.isEcoMode());
         }
         final int maxAsync = Math.max(1, readerMaxImages - 3);
-        try (GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync)) {
-            if (lease == null || lease.image == null || stopped
-                    || (!lease.allowAsync() && inFlightImages.get() >= maxAsync)) {
-                if (!stopped && inFlightImages.get() > 0) {
-                    long nowMs = android.os.SystemClock.uptimeMillis();
-                    if (nowMs - lastBusyDropLogMs >= 5000) {
-                        lastBusyDropLogMs = nowMs;
-                        Log.w("ObsScreen", "Dropping transient screen frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
-                    }
+        GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync);
+        if (lease == null || stopped || pump == null) {
+            if (lease != null) lease.close();
+            if (!stopped && inFlightImages.get() > 0) {
+                long nowMs = android.os.SystemClock.uptimeMillis();
+                if (nowMs - lastBusyDropLogMs >= 5000) {
+                    lastBusyDropLogMs = nowMs;
+                    Log.w("ObsScreen", "Dropping transient screen frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
                 }
-                return;
             }
-            // Enforce target OBS FPS cap BEFORE GPU blit so 90/120Hz displays never blit excess frames
-            // into a 30/60fps OBS canvas (closes image immediately via try-with-resources with zero GPU work).
-            if (now - lastFrame < minFrameIntervalNs) return;
-            lastFrame = now;
+            return;
+        }
+        pump.offer(lease, now, minFrameIntervalNs);
+    }
+
+    private void deliver(GpuImageLease lease, long now) {
+        if (stopped || !videoEnabled) return;
+        ImageReader source = reader;
+        try {
             Image image = lease.image;
             // GPU blit completes asynchronously; the lease retains the input until its release fence signals.
             if (android.os.Build.VERSION.SDK_INT >= 29) {
@@ -295,6 +300,8 @@ final class ScreenController {
                     stopPlaybackAudio();
                     if (display != null) display.release();
                     display = null;
+                    if (pump != null) pump.close();
+                    pump = null;
                     if (reader != null) reader.close();
                     reader = null;
                     if (projection != null) projection.stop();

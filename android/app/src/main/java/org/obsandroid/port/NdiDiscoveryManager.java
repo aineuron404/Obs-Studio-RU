@@ -24,11 +24,15 @@ import java.util.zip.ZipInputStream;
 public final class NdiDiscoveryManager {
     private static final String TAG = "ObsNdiDiscovery";
     private static final String NDI_SERVICE_TYPE = "_ndi._tcp.";
+    private static final String OMT_SERVICE_TYPE = "_omt._tcp.";
     private static final Map<String, String> sDiscovered = new ConcurrentHashMap<>();
+    private static final Map<String, String> sDiscoveredOmt = new ConcurrentHashMap<>();
     private static NsdManager sNsdManager;
     private static NsdManager.DiscoveryListener sListener;
+    private static NsdManager.DiscoveryListener sOmtListener;
     private static WifiManager.MulticastLock sMulticastLock;
     private static boolean sRunning = false;
+    private static boolean sOmtRunning = false;
 
     public static synchronized void startDiscovery(Context ctx) {
         if (ctx == null || sRunning) return;
@@ -95,6 +99,66 @@ public final class NdiDiscoveryManager {
             };
             sNsdManager.discoverServices(NDI_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, sListener);
             sRunning = true;
+
+            if (!sOmtRunning) {
+                sOmtListener = new NsdManager.DiscoveryListener() {
+                    @Override
+                    public void onDiscoveryStarted(String regType) {
+                        Log.i(TAG, "mDNS OMT discovery started: " + regType);
+                    }
+
+                    @Override
+                    public void onServiceFound(NsdServiceInfo service) {
+                        if (service == null || service.getServiceName() == null) return;
+                        final String rawName = service.getServiceName();
+                        sDiscoveredOmt.putIfAbsent(rawName, "");
+                        try {
+                            sNsdManager.resolveService(service, new NsdManager.ResolveListener() {
+                                @Override
+                                public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
+                                    Log.d(TAG, "mDNS OMT resolve failed (" + errorCode + ") for " + rawName);
+                                }
+
+                                @Override
+                                public void onServiceResolved(NsdServiceInfo resolved) {
+                                    InetAddress host = resolved.getHost();
+                                    int port = resolved.getPort();
+                                    String addr = (host != null && host.getHostAddress() != null && port > 0)
+                                        ? ("omt://" + host.getHostAddress() + ":" + port) : "";
+                                    String name = resolved.getServiceName() != null ? resolved.getServiceName() : rawName;
+                                    sDiscoveredOmt.put(name, addr);
+                                    Log.i(TAG, "mDNS OMT source resolved: " + name + " -> " + addr);
+                                }
+                            });
+                        } catch (Throwable ignored) {}
+                    }
+
+                    @Override
+                    public void onServiceLost(NsdServiceInfo service) {
+                        if (service != null && service.getServiceName() != null) {
+                            sDiscoveredOmt.remove(service.getServiceName());
+                        }
+                    }
+
+                    @Override
+                    public void onDiscoveryStopped(String serviceType) {}
+
+                    @Override
+                    public void onStartDiscoveryFailed(String serviceType, int errorCode) {
+                        Log.w(TAG, "mDNS OMT start failed: " + errorCode);
+                        sOmtRunning = false;
+                    }
+
+                    @Override
+                    public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
+                };
+                try {
+                    sNsdManager.discoverServices(OMT_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, sOmtListener);
+                    sOmtRunning = true;
+                } catch (Throwable t) {
+                    Log.w(TAG, "OMT mDNS discoverServices failed: " + t.getMessage());
+                }
+            }
         } catch (Throwable t) {
             Log.w(TAG, "startDiscovery failed", t);
         }
@@ -106,8 +170,15 @@ public final class NdiDiscoveryManager {
                 sNsdManager.stopServiceDiscovery(sListener);
             }
         } catch (Throwable ignored) {}
+        try {
+            if (sOmtRunning && sNsdManager != null && sOmtListener != null) {
+                sNsdManager.stopServiceDiscovery(sOmtListener);
+            }
+        } catch (Throwable ignored) {}
         sRunning = false;
+        sOmtRunning = false;
         sListener = null;
+        sOmtListener = null;
         try {
             if (sMulticastLock != null && sMulticastLock.isHeld()) {
                 sMulticastLock.release();
@@ -119,6 +190,14 @@ public final class NdiDiscoveryManager {
     public static String listMdnsSources() {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> e : sDiscovered.entrySet()) {
+            sb.append(e.getKey()).append('\t').append(e.getValue() != null ? e.getValue() : "").append('\n');
+        }
+        return sb.toString();
+    }
+
+    public static String listOmtMdnsSources() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : sDiscoveredOmt.entrySet()) {
             sb.append(e.getKey()).append('\t').append(e.getValue() != null ? e.getValue() : "").append('\n');
         }
         return sb.toString();

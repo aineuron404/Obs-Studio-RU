@@ -59,7 +59,9 @@ final class CameraController {
     private int requestedHeight = 720;
     private int requestedFps = 30;
     private int activeFps = 30;
-    private Range<Integer> normalRate, idleRate;
+    private Range<Integer> normalRate, idleRate, liveRate;
+    private long nextRateCheck;
+    private boolean liveAt30;
     private boolean slowed;
 
     void pacePreview(boolean idle) {
@@ -71,7 +73,7 @@ final class CameraController {
                     && !(front && VtuberSourceManager.isFaceTrackingNeeded())
                     && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy();
             if (slow == slowed) return;
-            Range<Integer> target = slow ? idleRate : normalRate;
+            Range<Integer> target = slow ? idleRate : (liveAt30 ? liveRate : normalRate);
             try {
                 request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, target);
                 session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
@@ -85,7 +87,7 @@ final class CameraController {
                 }, 2000);
                 Log.i("ObsCamera", "Preview AE range " + target + " idle=" + slow);
             } catch (Exception error) {
-                request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slowed ? idleRate : normalRate);
+                request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slowed ? idleRate : (liveAt30 ? liveRate : normalRate));
                 Log.w("ObsCamera", "Could not change preview rate", error);
                 if (!slow && !stopped) h.postDelayed(() -> pacePreview(false), 250);
             }
@@ -607,6 +609,11 @@ final class CameraController {
             }
             activeFps = effectiveFps;
             normalRate = request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
+            liveRate = ranges == null || normalRate == null || normalRate.getUpper() <= 30 ? null :
+                    Arrays.stream(ranges).filter(r -> r.getUpper() == 30)
+                            .max(Comparator.comparingInt(r -> r.getLower())).orElse(null);
+            liveAt30 = false;
+            nextRateCheck = 0;
             idleRate = ranges == null ? null : Arrays.stream(ranges)
                     .filter(r -> r.getUpper() == 15)
                     .max(Comparator.comparingInt(r -> r.getLower())).orElse(null);
@@ -637,6 +644,27 @@ final class CameraController {
         } catch (Exception error) { failed(error); }
     }
 
+    private void matchOutputRate() {
+        if (liveRate == null || session == null || slowed) return;
+        long now = System.nanoTime();
+        boolean tracking = faceDetectActive || (front && VtuberSourceManager.isFaceTrackingNeeded());
+        if (now < nextRateCheck) return;
+        nextRateCheck = now + 1_000_000_000L;
+        boolean lower = FrameCadence.cameraAt30(NativeBridge.targetVideoIntervalNs(),
+                NativeBridge.hasActiveVideoOutputs(), manualExposureActive, tracking);
+        if (lower == liveAt30) return;
+        try {
+            request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lower ? liveRate : normalRate);
+            session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+            liveAt30 = lower;
+            Log.i("ObsCamera", "Output AE range " + (lower ? liveRate : normalRate));
+        } catch (Exception error) {
+            request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, liveAt30 ? liveRate : normalRate);
+            Log.w("ObsCamera", "Output rate change rejected", error);
+            nextRateCheck = now + 10_000_000_000L;
+        }
+    }
+
     private void frame(ImageReader source) {
         if (stopped || source != reader) return;
         final int maxAsync = Math.max(1, readerMaxImages - 3);
@@ -664,6 +692,7 @@ final class CameraController {
             } else {
                 nextPreviewNs = 0;
                 if (slowed) pacePreview(false);
+                else matchOutputRate();
             }
             Image image = lease.image;
             long timestamp = realtime ? image.getTimestamp() + (System.nanoTime() - SystemClock.elapsedRealtimeNanos()) : System.nanoTime();
@@ -701,6 +730,7 @@ final class CameraController {
                     plane[0].getRowStride(), plane[1].getRowStride(), plane[2].getRowStride(), plane[1].getPixelStride(), plane[2].getPixelStride(),
                     image.getWidth(), image.getHeight(), timestamp, displayRot, front, full, rec709, routedId);
             }
+            CaptureService.inputSubmitted(true);
             if (front && cpuReadEnabled && VtuberSourceManager.isFaceTrackingNeeded()) {
                 try { FaceTrackerManager.onFrontCameraYuv(image, true); } catch (Exception ignored) {}
             }

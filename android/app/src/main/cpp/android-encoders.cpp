@@ -241,6 +241,7 @@ struct StickyEncoderEgl {
     EGLSurface bound_surface{EGL_NO_SURFACE};
     uint64_t bound_surface_gen{0};
     uint32_t bound_w{0}, bound_h{0};
+    bool surfaceless_supported{false};
     GLuint nv12_prog{0};
     GLuint rgba_prog{0};
     GLuint p010_prog{0};
@@ -282,6 +283,7 @@ struct StickyEncoderEgl {
         bound_surface = EGL_NO_SURFACE;
         bound_surface_gen = 0;
         bound_w = bound_h = 0;
+        surfaceless_supported = false;
         nv12_prog = rgba_prog = p010_prog = rgba_hdr_prog = active_prog = vao = sampler = 0;
         last_cs = VIDEO_CS_DEFAULT;
         last_range = VIDEO_RANGE_DEFAULT;
@@ -302,6 +304,7 @@ struct StickyEncoderEgl {
             if (ctx == EGL_NO_CONTEXT) return false;
             dpy = target_dpy;
             share_ctx = target_share;
+            surfaceless_supported = egl_has_extension(dpy, "EGL_KHR_surfaceless_context");
             if (!eglMakeCurrent(dpy, surface, surface, ctx)) {
                 destroy();
                 return false;
@@ -384,6 +387,21 @@ struct StickyEncoderEgl {
         bound_w = w;
         bound_h = h;
         return true;
+    }
+
+    void unbind_surface() {
+        if (dpy == EGL_NO_DISPLAY || ctx == EGL_NO_CONTEXT || bound_surface == EGL_NO_SURFACE) return;
+        if (eglGetCurrentContext() == ctx) {
+            if (surfaceless_supported) {
+                if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+                    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                }
+            } else {
+                eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            }
+        }
+        bound_surface = EGL_NO_SURFACE;
+        bound_surface_gen = 0;
     }
 
     void use_rgba() {
@@ -1146,7 +1164,10 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     EncodeTiming timing;
     auto &encoder = *static_cast<Encoder *>(data);
     *received = false;
-    if (!texture || !texture->tex[0]) return true;
+    if (!texture || !texture->tex[0]) {
+        tls_encoder_egl.unbind_surface();
+        return true;
+    }
     const bool is_rgba_fast_path = (texture->tex[1] == nullptr);
 
     if (encoder.started) {
@@ -1217,6 +1238,9 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     if (!texture->android_sync) glFinish();
     glFlush();
     const EGLBoolean swapped = eglSwapBuffers(encoder.egl_display, encoder.egl_surface);
+    // Detach the AMediaCodec EGLSurface while keeping the EGLContext current (EGL_KHR_surfaceless_context)
+    // so control-thread Encoder::cleanup_egl() never destroys an ANativeWindow/BufferQueue still bound here.
+    tls_encoder_egl.unbind_surface();
     if (!swapped) {
         return encoder.fail("eglSwapBuffers failed on MediaCodec Surface");
     }
