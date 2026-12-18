@@ -737,6 +737,16 @@ struct UvcSession {
         }
 
         // MJPEG: locate JPEG SOI (0xFF 0xD8) and ensure EOI (0xFF 0xD9)
+        const uint8_t *jpg_ptr = nullptr;
+        size_t jpg_len = 0;
+        bool needs_eoi = false;
+#ifdef OBS_RUST_CORE
+        const ObsRustJpegBounds jb = obs_rust_uvc_find_jpeg_bounds(frame_data.data(), frame_data.size(), 512);
+        if (!jb.valid) return;
+        jpg_ptr = frame_data.data() + jb.offset;
+        jpg_len = jb.len;
+        needs_eoi = (jb.needs_eoi != 0);
+#else
         size_t soi = 0;
         bool found_soi = false;
         size_t search_lim = std::min<size_t>(frame_data.size() - 1, 512);
@@ -744,10 +754,12 @@ struct UvcSession {
             if (frame_data[i] == 0xFF && frame_data[i + 1] == 0xD8) { soi = i; found_soi = true; break; }
         }
         if (!found_soi) return;
-        const uint8_t *jpg_ptr = frame_data.data() + soi;
-        size_t jpg_len = frame_data.size() - soi;
+        jpg_ptr = frame_data.data() + soi;
+        jpg_len = frame_data.size() - soi;
         if (jpg_len < 64) return;
-        if (!(jpg_ptr[jpg_len - 2] == 0xFF && jpg_ptr[jpg_len - 1] == 0xD9)) {
+        needs_eoi = !(jpg_ptr[jpg_len - 2] == 0xFF && jpg_ptr[jpg_len - 1] == 0xD9);
+#endif
+        if (needs_eoi) {
             jpeg_fix.assign(jpg_ptr, jpg_ptr + jpg_len);
             jpeg_fix.push_back(0xFF);
             jpeg_fix.push_back(0xD9);
@@ -779,6 +791,36 @@ struct UvcSession {
     }
 
     void process_iso_payload(const uint8_t *pkt, size_t len, std::vector<uint8_t> &accum, int &last_fid) {
+#ifdef OBS_RUST_CORE
+        const ObsRustUvcPayloadHdr h = obs_rust_uvc_parse_payload_hdr(pkt, len, 0);
+        if (!h.valid) return;
+        if (h.err) {
+            accum.clear();
+            return;
+        }
+        const int fid = int(h.fid);
+        const bool eof = (h.eof != 0);
+        if (last_fid >= 0 && fid != last_fid && !accum.empty()) {
+            decode_and_deliver(accum);
+            accum.clear();
+        }
+        last_fid = fid;
+        if (h.has_pts) {
+            frame_timestamp = clock.timestamp(h.pts, cfg.clock_frequency, now_ns());
+        }
+        if (h.payload_len > 0) {
+            const size_t limit = max_frame_limit();
+            if (accum.size() + h.payload_len <= limit) {
+                accum.insert(accum.end(), pkt + h.payload_off, pkt + h.payload_off + h.payload_len);
+            } else {
+                accum.clear();
+            }
+        }
+        if (eof && !accum.empty()) {
+            decode_and_deliver(accum);
+            accum.clear();
+        }
+#else
         if (len < 2) return;
         uint8_t hdr_len = pkt[0];
         uint8_t bm = pkt[1];
@@ -809,6 +851,7 @@ struct UvcSession {
             decode_and_deliver(accum);
             accum.clear();
         }
+#endif
     }
 
     // Spec-compliant UVC Bulk payload reassembly:
@@ -830,6 +873,47 @@ struct UvcSession {
         const size_t limit = max_frame_limit();
         if (bulk_payload_pos == 0) {
             if (len < 2) return;
+#ifdef OBS_RUST_CORE
+            const ObsRustUvcPayloadHdr h = obs_rust_uvc_parse_payload_hdr(pkt, len, 32);
+            if (!h.valid) {
+                if (!accum.empty() && accum.size() + len <= limit) {
+                    accum.insert(accum.end(), pkt, pkt + len);
+                }
+                if (short_pkt) {
+                    bulk_payload_pos = 0;
+                    bulk_payload_err = false;
+                    bulk_payload_eof = false;
+                }
+                return;
+            }
+            if (h.err) {
+                bulk_payload_err = true;
+                bulk_payload_eof = false;
+                accum.clear();
+            } else {
+                bulk_payload_err = false;
+                const int fid = int(h.fid);
+                const bool eof = (h.eof != 0);
+                if (last_fid >= 0 && fid != last_fid && !accum.empty()) {
+                    decode_and_deliver(accum);
+                    accum.clear();
+                }
+                last_fid = fid;
+                bulk_payload_eof = eof;
+                if (h.has_pts) {
+                    frame_timestamp = clock.timestamp(h.pts, cfg.clock_frequency, now_ns());
+                }
+                if (h.payload_len > 0) {
+                    if (accum.size() + h.payload_len <= limit) {
+                        accum.insert(accum.end(), pkt + h.payload_off, pkt + h.payload_off + h.payload_len);
+                    } else {
+                        accum.clear();
+                        bulk_payload_err = true;
+                    }
+                }
+            }
+            bulk_payload_pos = len;
+#else
             uint8_t hdr_len = pkt[0];
             uint8_t bm = pkt[1];
             const bool valid_hdr = (hdr_len >= 2 && hdr_len <= 32 && hdr_len <= len);
@@ -872,6 +956,7 @@ struct UvcSession {
                 }
             }
             bulk_payload_pos = len;
+#endif
         } else {
             if (!bulk_payload_err) {
                 if (accum.size() + len <= limit) {

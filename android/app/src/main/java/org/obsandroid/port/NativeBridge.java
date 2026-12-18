@@ -136,5 +136,11 @@ final class NativeBridge {
     static native void rustSrtlaDestroy(long handle);
     static native boolean rustWsMaskInplace(byte[] payload, int len, int maskLe);
     static native byte[] rustExtractJsonImageB64(byte[] jsonBytes);
+    static native int rustParseVmcOsc(byte[] data, int len, int[] metaOut, float[] floatsOut);
+    static native boolean rustConstTimeEq(byte[] a, byte[] b);
+    static native int rustWsParseHeader(byte[] hdr, int len, long maxPayload, boolean requireMasked, long[] outInfo);
+    static native byte[] rustPtzPelcoD(int addr, int cmd1, int cmd2, int d1, int d2);
+    static native byte[] rustPtzPelcoDMove(int addr, float pan, float tilt, float zoom);
+    static native byte[] rustPtzViscaWrapUdp(int seq, byte[] payload);
     private NativeBridge() {}
 }

@@ -72,6 +72,9 @@ if(OBS_RUST_LEVELS OR _obs_rust_media_on)
                 "${CMAKE_CURRENT_SOURCE_DIR}/rust/obs_rust_core.rs" -o "${rust_core_lib}"
             DEPENDS
                 rust/obs_rust_core.rs
+                rust/audio_dsp.rs
+                rust/bitstream.rs
+                rust/net_proto.rs
                 rust/voice_modulator.rs
                 rust/ringbuf.rs
                 rust/ws_codec.rs

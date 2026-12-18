@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
 
 /// ARM64 NEON RFC 6455 WebSocket payload masking / unmasking (16 bytes/iter).
@@ -8,13 +9,16 @@ pub unsafe extern "C" fn obs_rust_ws_mask_inplace(data: *mut u8, len: usize, mas
         return;
     }
     let mask_bytes = mask_le.to_le_bytes();
-    let vmask = vreinterpretq_u8_u32(vdupq_n_u32(mask_le));
     let mut i = 0usize;
-    while i + 16 <= len {
-        let p = data.add(i);
-        let v = vld1q_u8(p);
-        vst1q_u8(p, veorq_u8(v, vmask));
-        i += 16;
+    #[cfg(target_arch = "aarch64")]
+    {
+        let vmask = vreinterpretq_u8_u32(vdupq_n_u32(mask_le));
+        while i + 16 <= len {
+            let p = data.add(i);
+            let v = vld1q_u8(p);
+            vst1q_u8(p, veorq_u8(v, vmask));
+            i += 16;
+        }
     }
     while i < len {
         *data.add(i) ^= mask_bytes[i & 3];

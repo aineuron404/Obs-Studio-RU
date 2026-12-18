@@ -2,6 +2,9 @@
 #include "android-encoders.h"
 #include "android-ffmpeg-output.h"
 #include "android-bitrate-policy.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs.h>
 #include <obs-avc.h>
 #include <obs-hevc.h>
@@ -1144,9 +1147,16 @@ struct Encoder {
         }
         if (!extra_ready.load(std::memory_order_acquire))
             return fail("Missing actual codec initialization data");
-        if (!audio && !av1 && (packet.size() < 4 || packet[0] || packet[1] ||
-            !(packet[2] == 1 || (packet[2] == 0 && packet[3] == 1))))
-            return fail(hevc ? "Expected Annex B HEVC from MediaCodec" : "Expected Annex B H.264 from MediaCodec");
+        if (!audio && !av1) {
+#ifdef OBS_RUST_CORE
+            const bool valid_annexb = obs_rust_is_annexb_start(packet.data(), packet.size());
+#else
+            const bool valid_annexb = (packet.size() >= 4 && !packet[0] && !packet[1] &&
+                (packet[2] == 1 || (packet[2] == 0 && packet[3] == 1)));
+#endif
+            if (!valid_annexb)
+                return fail(hevc ? "Expected Annex B HEVC from MediaCodec" : "Expected Annex B H.264 from MediaCodec");
+        }
         pkt->data = packet.data();
         pkt->size = packet.size();
         pkt->type = audio ? OBS_ENCODER_AUDIO : OBS_ENCODER_VIDEO;

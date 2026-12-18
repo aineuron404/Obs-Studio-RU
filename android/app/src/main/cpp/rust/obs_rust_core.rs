@@ -2,6 +2,9 @@
 #![no_std]
 #![allow(clippy::missing_safety_doc)]
 
+mod audio_dsp;
+mod bitstream;
+mod net_proto;
 mod ringbuf;
 mod srtla_native;
 mod usb_proto;

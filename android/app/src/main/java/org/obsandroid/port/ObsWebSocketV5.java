@@ -468,32 +468,57 @@ final class ObsWebSocketV5 {
         if (b0 < 0) return null;
         int b1 = in.read();
         if (b1 < 0) return null;
-        int opcode = b0 & 0x0F;
+        int shortLen = b1 & 0x7F;
         boolean masked = (b1 & 0x80) != 0;
-        long len = b1 & 0x7F;
-        if (len == 126) {
-            int h = in.read(), l = in.read();
-            if (h < 0 || l < 0) return null;
-            len = ((h & 0xFF) << 8) | (l & 0xFF);
-        } else if (len == 127) {
-            len = 0;
-            for (int i = 0; i < 8; ++i) {
-                int x = in.read();
-                if (x < 0) return null;
-                len = (len << 8) | (x & 0xFF);
+        int extBytes = (shortLen == 126) ? 2 : (shortLen == 127 ? 8 : 0);
+        int hdrTotal = 2 + extBytes + (masked ? 4 : 0);
+        byte[] hdr = new byte[hdrTotal];
+        hdr[0] = (byte) b0;
+        hdr[1] = (byte) b1;
+        if (hdrTotal > 2 && !readFully(in, hdr, 2, hdrTotal - 2)) return null;
+
+        int opcode;
+        boolean fin;
+        long len;
+        int maskLe = 0;
+        long[] info = new long[5];
+        int st = -2;
+        try {
+            st = NativeBridge.rustWsParseHeader(hdr, hdrTotal, MAX_FRAME_BYTES, true, info);
+        } catch (LinkageError ignored) {}
+        if (st == -1) {
+            throw new IOException("Invalid or unsupported WebSocket frame");
+        } else if (st == 1) {
+            opcode = (int) info[0];
+            fin = info[1] != 0;
+            len = info[3];
+            maskLe = (int) info[4];
+        } else {
+            opcode = b0 & 0x0F;
+            fin = (b0 & 0x80) != 0;
+            int pos = 2;
+            if (shortLen == 126) {
+                len = ((hdr[2] & 0xFF) << 8) | (hdr[3] & 0xFF);
+                pos = 4;
+            } else if (shortLen == 127) {
+                len = 0;
+                for (int i = 0; i < 8; ++i) len = (len << 8) | (hdr[2 + i] & 0xFF);
+                pos = 10;
+            } else {
+                len = shortLen;
             }
+            if ((b0 & 0x70) != 0 || !masked || len < 0 || len > MAX_FRAME_BYTES
+                    || (opcode >= 8 && (len > 125 || !fin))) {
+                throw new IOException("Invalid or unsupported WebSocket frame");
+            }
+            maskLe = (hdr[pos] & 0xFF) | ((hdr[pos + 1] & 0xFF) << 8)
+                    | ((hdr[pos + 2] & 0xFF) << 16) | ((hdr[pos + 3] & 0xFF) << 24);
         }
-        if ((b0 & 0x70) != 0 || !masked || len < 0 || len > MAX_FRAME_BYTES
-                || (opcode >= 8 && (len > 125 || (b0 & 0x80) == 0))) throw new IOException("Invalid or unsupported WebSocket frame");
-        byte[] mask = new byte[4];
-        if (masked && !readFully(in, mask, 4)) return null;
         byte[] payload = new byte[(int) len];
-        if (len > 0 && !readFully(in, payload, (int) len)) return null;
+        if (len > 0 && !readFully(in, payload, 0, (int) len)) return null;
         if (masked && payload.length > 0) {
             boolean unmasked = false;
             if (payload.length >= 64) {
-                int maskLe = (mask[0] & 0xFF) | ((mask[1] & 0xFF) << 8)
-                        | ((mask[2] & 0xFF) << 16) | ((mask[3] & 0xFF) << 24);
                 try {
                     unmasked = NativeBridge.rustWsMaskInplace(payload, payload.length, maskLe);
                 } catch (LinkageError fallback) {
@@ -501,17 +526,26 @@ final class ObsWebSocketV5 {
                 }
             }
             if (!unmasked) {
-                for (int i = 0; i < payload.length; ++i) payload[i] ^= mask[i & 3];
+                byte m0 = (byte) (maskLe & 0xFF), m1 = (byte) ((maskLe >>> 8) & 0xFF),
+                     m2 = (byte) ((maskLe >>> 16) & 0xFF), m3 = (byte) ((maskLe >>> 24) & 0xFF);
+                for (int i = 0; i < payload.length; ++i) {
+                    switch (i & 3) {
+                        case 0: payload[i] ^= m0; break;
+                        case 1: payload[i] ^= m1; break;
+                        case 2: payload[i] ^= m2; break;
+                        default: payload[i] ^= m3; break;
+                    }
+                }
             }
         }
         socket.setSoTimeout(500);
-        return new WsFrame(opcode, payload, (b0 & 0x80) != 0);
+        return new WsFrame(opcode, payload, fin);
     }
 
-    private static boolean readFully(InputStream in, byte[] buf, int count) throws IOException {
-        int off = 0;
-        while (off < count) {
-            int r = in.read(buf, off, count - off);
+    private static boolean readFully(InputStream in, byte[] buf, int off, int count) throws IOException {
+        int end = off + count;
+        while (off < end) {
+            int r = in.read(buf, off, end - off);
             if (r < 0) return false;
             off += r;
         }

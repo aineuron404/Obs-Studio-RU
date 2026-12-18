@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-srt.h"
 #include "mobile-reconnect.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs-module.h>
 #include <util/platform.h>
 #include <android/log.h>
@@ -1056,13 +1059,17 @@ void srt_out_encoded_packet(void *data, struct encoder_packet *packet)
         o->waiting_for_keyframe = false;
     }
 
-    // Prepend SPS/PPS header on keyframes so late-joining SRT clients decode immediately
+    // Prepend SPS/PPS/VPS header on keyframes so late-joining SRT clients decode immediately
     if (ep.is_video && ep.keyframe && !o->v_extradata.empty()) {
-        // Check if packet doesn't already start with SPS (NAL type 7)
-        bool hasSps = (packet->size > 4 && packet->data[0] == 0 && packet->data[1] == 0 &&
+#ifdef OBS_RUST_CORE
+        const bool hasConfig = obs_rust_annexb_has_config_nal(
+            packet->data, packet->size, o->v_codec_id == AV_CODEC_ID_HEVC);
+#else
+        const bool hasConfig = (packet->size > 4 && packet->data[0] == 0 && packet->data[1] == 0 &&
                        ((packet->data[2] == 1 && (packet->data[3] & 0x1F) == 7) ||
                         (packet->data[2] == 0 && packet->data[3] == 1 && (packet->data[4] & 0x1F) == 7)));
-        if (!hasSps) {
+#endif
+        if (!hasConfig) {
             ep.data.reserve(o->v_extradata.size() + packet->size);
             ep.data.insert(ep.data.end(), o->v_extradata.begin(), o->v_extradata.end());
         }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
 
 const USB_DT_INTERFACE: u8 = 0x04;
@@ -522,24 +523,27 @@ pub unsafe extern "C" fn obs_rust_ptp_find_jpeg_soi(
         return -1;
     }
     let limit = (len - 2).min(max_scan);
-    let vff = vdupq_n_u8(0xFF);
     let mut i = 0usize;
-    while i + 16 <= limit {
-        let chunk = vld1q_u8(data.add(i));
-        let eq = vceqq_u8(chunk, vff);
-        if vmaxvq_u8(eq) != 0 {
-            for k in 0..16 {
-                let idx = i + k;
-                if idx < limit
-                    && *data.add(idx) == 0xFF
-                    && *data.add(idx + 1) == 0xD8
-                    && *data.add(idx + 2) == 0xFF
-                {
-                    return idx as isize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        let vff = vdupq_n_u8(0xFF);
+        while i + 16 <= limit {
+            let chunk = vld1q_u8(data.add(i));
+            let eq = vceqq_u8(chunk, vff);
+            if vmaxvq_u8(eq) != 0 {
+                for k in 0..16 {
+                    let idx = i + k;
+                    if idx < limit
+                        && *data.add(idx) == 0xFF
+                        && *data.add(idx + 1) == 0xD8
+                        && *data.add(idx + 2) == 0xFF
+                    {
+                        return idx as isize;
+                    }
                 }
             }
+            i += 16;
         }
-        i += 16;
     }
     while i < limit {
         if *data.add(i) == 0xFF && *data.add(i + 1) == 0xD8 && *data.add(i + 2) == 0xFF {
@@ -600,4 +604,102 @@ pub unsafe extern "C" fn obs_rust_ptp_encode_cmd(
         }
     }
     total
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ObsRustUvcPayloadHdr {
+    pub valid: u8,
+    pub fid: u8,
+    pub eof: u8,
+    pub err: u8,
+    pub has_pts: u8,
+    pub hdr_len: u8,
+    pub _pad: u16,
+    pub pts: u32,
+    pub payload_off: usize,
+    pub payload_len: usize,
+}
+
+/// Safe UVC 1.1/1.5 ISO & Bulk payload header parser.
+/// Validates `bHeaderLength >= 2`, `<= max_hdr_len` (when non-zero), and `<= len`,
+/// extracts `FID` (bit 0), `EOF` (bit 1), `PTS` (bit 2, bytes 2..6), `ERR` (bit 6),
+/// and computes bounded payload offset/length.
+#[no_mangle]
+pub unsafe extern "C" fn obs_rust_uvc_parse_payload_hdr(
+    pkt: *const u8,
+    len: usize,
+    max_hdr_len: usize,
+) -> ObsRustUvcPayloadHdr {
+    let mut out = ObsRustUvcPayloadHdr::default();
+    if pkt.is_null() || len < 2 {
+        return out;
+    }
+    let s = core::slice::from_raw_parts(pkt, len);
+    let hdr_len = s[0] as usize;
+    let bm = s[1];
+    let limit = if max_hdr_len >= 2 { max_hdr_len } else { 255 };
+    if hdr_len < 2 || hdr_len > limit || hdr_len > len {
+        return out;
+    }
+    out.valid = 1;
+    out.hdr_len = hdr_len as u8;
+    out.fid = bm & 0x01;
+    out.eof = u8::from((bm & 0x02) != 0);
+    out.err = u8::from((bm & 0x40) != 0);
+    if (bm & 0x04) != 0 && hdr_len >= 6 {
+        out.has_pts = 1;
+        out.pts = rd32(s, 2);
+    }
+    out.payload_off = hdr_len;
+    out.payload_len = len - hdr_len;
+    out
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ObsRustJpegBounds {
+    pub valid: u8,
+    pub needs_eoi: u8,
+    pub _pad: u16,
+    pub offset: usize,
+    pub len: usize,
+}
+
+/// Safe MJPEG frame bounds scanner: locates SOI (`0xFF 0xD8`) within `max_scan`
+/// bytes and reports whether a trailing EOI (`0xFF 0xD9`) needs to be appended.
+#[no_mangle]
+pub unsafe extern "C" fn obs_rust_uvc_find_jpeg_bounds(
+    data: *const u8,
+    len: usize,
+    max_scan: usize,
+) -> ObsRustJpegBounds {
+    let mut out = ObsRustJpegBounds::default();
+    if data.is_null() || len < 64 {
+        return out;
+    }
+    let s = core::slice::from_raw_parts(data, len);
+    let search_lim = (len - 1).min(max_scan);
+    let mut soi = None;
+    let mut i = 0usize;
+    while i < search_lim {
+        if s[i] == 0xFF && s[i + 1] == 0xD8 {
+            soi = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    let Some(off) = soi else {
+        return out;
+    };
+    let jpg_len = len - off;
+    if jpg_len < 64 {
+        return out;
+    }
+    let has_eoi = s[len - 2] == 0xFF && s[len - 1] == 0xD9;
+    out.valid = 1;
+    out.needs_eoi = u8::from(!has_eoi);
+    out.offset = off;
+    out.len = jpg_len;
+    out
 }

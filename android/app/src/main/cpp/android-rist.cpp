@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-rist.h"
 #include "mobile-reconnect.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -907,13 +910,27 @@ void rist_out_encoded_packet(void *data, struct encoder_packet *packet)
     }
 
     RistEncodedPkt ep;
-    ep.data.assign(packet->data, packet->data + packet->size);
+    ep.is_video = (packet->type == OBS_ENCODER_VIDEO);
+    ep.keyframe = packet->keyframe;
+    if (ep.is_video && ep.keyframe && !o->v_extradata.empty() && o->v_codec_id != AV_CODEC_ID_AV1) {
+#ifdef OBS_RUST_CORE
+        const bool hasConfig = obs_rust_annexb_has_config_nal(
+            packet->data, packet->size, o->v_codec_id == AV_CODEC_ID_HEVC);
+#else
+        const bool hasConfig = (packet->size > 4 && packet->data[0] == 0 && packet->data[1] == 0 &&
+                       ((packet->data[2] == 1 && (packet->data[3] & 0x1F) == 7) ||
+                        (packet->data[2] == 0 && packet->data[3] == 1 && (packet->data[4] & 0x1F) == 7)));
+#endif
+        if (!hasConfig) {
+            ep.data.reserve(o->v_extradata.size() + packet->size);
+            ep.data.insert(ep.data.end(), o->v_extradata.begin(), o->v_extradata.end());
+        }
+    }
+    ep.data.insert(ep.data.end(), packet->data, packet->data + packet->size);
     ep.pts = packet->pts;
     ep.dts = packet->dts;
     ep.timebase_num = packet->timebase_num > 0 ? packet->timebase_num : 1;
     ep.timebase_den = packet->timebase_den > 0 ? packet->timebase_den : 90000;
-    ep.is_video = (packet->type == OBS_ENCODER_VIDEO);
-    ep.keyframe = packet->keyframe;
     o->queue.push_back(std::move(ep));
     o->q_cv.notify_one();
 }

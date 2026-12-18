@@ -536,7 +536,71 @@ public final class FaceTrackerManager {
         return Math.min(next, end);
     }
 
+    private static final int[] sVmcMeta = new int[64 * 4];
+    private static final float[] sVmcFloats = new float[64 * 7];
+
     private static void parseOscPacket(byte[] data, int off, int len) {
+        if (off == 0 && len >= 8) {
+            try {
+                int count = NativeBridge.rustParseVmcOsc(data, len, sVmcMeta, sVmcFloats);
+                if (count >= 0) {
+                    if (count == 0) return;
+                    long now = System.currentTimeMillis();
+                    for (int i = 0; i < count; i++) {
+                        int kind = sVmcMeta[i * 4];
+                        int slot = sVmcMeta[i * 4 + 1];
+                        int nameOff = sVmcMeta[i * 4 + 2];
+                        int nameLen = sVmcMeta[i * 4 + 3];
+                        int fBase = i * 7;
+                        String name = new String(data, nameOff, nameLen, StandardCharsets.UTF_8);
+                        if (kind == 1) {
+                            float val = sVmcFloats[fBase];
+                            if (sState.blendshapes.containsKey(name) || sState.blendshapes.size() < 128) {
+                                sState.blendshapes.put(name, val);
+                            }
+                            switch (slot) {
+                                case 1: sState.mouthOpen = val; sState.mouthA = val; break;
+                                case 2: sState.mouthI = val; break;
+                                case 3: sState.mouthU = val; break;
+                                case 4: sState.mouthE = val; break;
+                                case 5: sState.mouthO = val; break;
+                                case 6: sState.eyeL = 1f - val; break;
+                                case 7: sState.eyeR = 1f - val; break;
+                                case 8: sState.happy = val; break;
+                                case 9: sState.sad = val; break;
+                                case 10: sState.angry = val; break;
+                                case 11: sState.surprised = val; break;
+                                default: break;
+                            }
+                        } else if (kind == 2 || kind == 3) {
+                            float qx = sVmcFloats[fBase];
+                            float qy = sVmcFloats[fBase + 1];
+                            float qz = sVmcFloats[fBase + 2];
+                            float qw = sVmcFloats[fBase + 3];
+                            if (sState.vmcBones.containsKey(name) || sState.vmcBones.size() < 64) {
+                                float[] q = sState.vmcBones.get(name);
+                                if (q != null && q.length >= 4) {
+                                    q[0] = qx; q[1] = qy; q[2] = qz; q[3] = qw;
+                                } else {
+                                    sState.vmcBones.put(name, new float[]{qx, qy, qz, qw});
+                                }
+                            }
+                            if (kind == 3) {
+                                sState.pitch = sVmcFloats[fBase + 4];
+                                sState.yaw = sVmcFloats[fBase + 5];
+                                sState.roll = sVmcFloats[fBase + 6];
+                            }
+                        }
+                    }
+                    sState.vmcActive = true;
+                    sState.faceDetected = true;
+                    sState.lastVmcMs = now;
+                    return;
+                }
+            } catch (LinkageError ignored) {
+                // Fall back to Java parser when native core is unavailable.
+            }
+        }
         int end = off + len;
         if (len < 8) return;
         StringBuilder addr = new StringBuilder();

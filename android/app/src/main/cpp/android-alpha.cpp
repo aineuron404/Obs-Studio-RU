@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#if defined(OBS_RUST_CORE) && !defined(OBS_ALPHA_SCALAR)
+#include "android-rust-core.h"
+#endif
 #if defined(__ARM_NEON) && !defined(OBS_ALPHA_SCALAR)
 #include <arm_neon.h>
 #endif
@@ -10,6 +13,10 @@
 // white. Live pages use one render with a reserved background color.
 void android_apply_alpha(uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, bool paired)
 {
+#if defined(OBS_RUST_CORE) && !defined(OBS_ALPHA_SCALAR)
+    obs_rust_apply_alpha(pixels, width, height, stride, paired);
+    return;
+#else
     for (uint32_t y = 0; y < height; ++y) {
         auto *row = pixels + size_t(y) * stride;
         uint32_t x = 0;
@@ -51,4 +58,5 @@ void android_apply_alpha(uint8_t *pixels, uint32_t width, uint32_t height, uint3
             }
         }
     }
+#endif
 }

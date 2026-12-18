@@ -175,4 +175,101 @@ bool obs_rust_srtla_set_route(
     uint16_t port);
 void obs_rust_srtla_destroy(ObsRustSrtla *s);
 
+// ---------------------------------------------------------------------------
+// 6. H.264 / HEVC Annex-B Bitstream Inspector (zero-alloc, slice-safe)
+// ---------------------------------------------------------------------------
+bool obs_rust_is_annexb_start(const uint8_t *data, size_t len);
+bool obs_rust_annexb_has_config_nal(const uint8_t *data, size_t len, bool is_hevc);
+bool obs_rust_annexb_is_keyframe(const uint8_t *data, size_t len, bool is_hevc);
+size_t obs_rust_find_next_start_code(const uint8_t *data, size_t len, size_t from, size_t *out_sc_len);
+
+// ---------------------------------------------------------------------------
+// 7. UVC ISO/Bulk Payload Header Parser & MJPEG SOI/EOI Bounds Scanner
+// ---------------------------------------------------------------------------
+struct ObsRustUvcPayloadHdr {
+    uint8_t valid;
+    uint8_t fid;
+    uint8_t eof;
+    uint8_t err;
+    uint8_t has_pts;
+    uint8_t hdr_len;
+    uint16_t _pad;
+    uint32_t pts;
+    size_t payload_off;
+    size_t payload_len;
+};
+
+ObsRustUvcPayloadHdr obs_rust_uvc_parse_payload_hdr(const uint8_t *pkt, size_t len, size_t max_hdr_len);
+
+struct ObsRustJpegBounds {
+    uint8_t valid;
+    uint8_t needs_eoi;
+    uint16_t _pad;
+    size_t offset;
+    size_t len;
+};
+
+ObsRustJpegBounds obs_rust_uvc_find_jpeg_bounds(const uint8_t *data, size_t len, size_t max_scan);
+
+// ---------------------------------------------------------------------------
+// 8. Audio & Pixel DSP (LocalVocal 16 kHz Downsampler/VAD + NEON HTML Alpha)
+// ---------------------------------------------------------------------------
+struct ObsRustLocalVocalState {
+    uint32_t pos;
+    uint32_t phase;
+    uint32_t count;
+    float sum;
+    float energy;
+};
+
+uint32_t obs_rust_localvocal_downsample(
+    const float *a,
+    const float *b,
+    uint32_t frames,
+    uint32_t rate,
+    ObsRustLocalVocalState *state,
+    float *out_buf,
+    uint32_t window,
+    bool *out_ready,
+    bool *out_silent);
+
+void obs_rust_apply_alpha(uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, bool paired);
+
+// ---------------------------------------------------------------------------
+// 9. VMC/OSC UDP Parser, Constant-Time Auth, RFC 6455 WS Header, PTZ Binary
+// ---------------------------------------------------------------------------
+struct ObsRustVmcEvent {
+    uint8_t kind;        // 1 = BlendVal, 2 = BonePos, 3 = Head BonePos (+ Euler deg)
+    uint8_t blend_slot;  // 1..=11 fast slot ID, 0 = custom blendshape only
+    uint16_t _pad;
+    uint32_t name_off;
+    uint32_t name_len;
+    float v0;
+    float v1;
+    float v2;
+    float v3;
+    float v4;
+    float v5;
+    float v6;
+};
+
+size_t obs_rust_parse_vmc_osc(const uint8_t *data, size_t len, ObsRustVmcEvent *out_events, size_t max_events);
+bool obs_rust_const_time_eq(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len);
+
+struct ObsRustWsHeader {
+    int32_t status; // 1 = valid, 0 = need more bytes, -1 = protocol error
+    uint8_t opcode;
+    uint8_t fin;
+    uint8_t masked;
+    uint8_t hdr_len;
+    uint32_t mask_le;
+    uint64_t payload_len;
+};
+
+ObsRustWsHeader obs_rust_ws_parse_hdr(const uint8_t *buf, size_t len, uint64_t max_payload, bool require_masked);
+
+size_t obs_rust_ptz_pelco_d(int32_t addr, uint8_t cmd1, uint8_t cmd2, uint8_t d1, uint8_t d2, uint8_t *dst, size_t cap);
+size_t obs_rust_ptz_pelco_d_move(int32_t addr, float pan, float tilt, float zoom, uint8_t *dst, size_t cap);
+size_t obs_rust_ptz_visca_wrap_udp(uint32_t seq, const uint8_t *payload, size_t payload_len, uint8_t *dst, size_t cap);
+
 } // extern "C"

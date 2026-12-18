@@ -2,6 +2,9 @@
 // Mobile adaptation of LocalVocal's transcription filter and send_caption_to_source.
 // royshil/obs-localvocal 4905261e1d10f689c7d7cf26a46dab980ef7579d
 #include "android-audio-monitor.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs-module.h>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -137,6 +140,31 @@ obs_audio_data *audio(void *data, obs_audio_data *in) {
     if (!lock || !f.armed) return in; // never wait in the mixer
     auto *a = reinterpret_cast<float *>(in->data[0]);
     auto *b = in->data[1] ? reinterpret_cast<float *>(in->data[1]) : a;
+#ifdef OBS_RUST_CORE
+    ObsRustLocalVocalState st{f.pos, f.phase, f.count, f.sum, f.energy};
+    uint32_t offset = 0;
+    while (offset < in->frames) {
+        bool ready = false, silent_win = false;
+        const uint32_t consumed = obs_rust_localvocal_downsample(
+            a + offset, b + offset, in->frames - offset, rate,
+            &st, f.input.data(), window, &ready, &silent_win);
+        offset += consumed > 0 ? consumed : (in->frames - offset);
+        if (ready) {
+            f.silent = silent_win;
+            if (!f.silent || f.hasSpeech) {
+                f.input.swap(f.queued); // latest window replaces backlog
+                f.pending = true;
+                f.ready.notify_one();
+            }
+            f.hasSpeech = !f.silent;
+        }
+    }
+    f.pos = st.pos;
+    f.phase = st.phase;
+    f.count = st.count;
+    f.sum = st.sum;
+    f.energy = st.energy;
+#else
     for (unsigned i=0; i<in->frames; ++i) {
         f.sum += (a[i]+b[i])*.5f;
         ++f.count;
@@ -160,6 +188,7 @@ obs_audio_data *audio(void *data, obs_audio_data *in) {
             f.energy = 0;
         }
     }
+#endif
     return in;
 }
 }

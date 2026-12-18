@@ -755,16 +755,22 @@ public final class PtzControlManager {
         }
         sViscaSeq.put(cam.id, seq);
 
-        byte[] pkt = new byte[8 + payload.length];
-        pkt[0] = 0x01;
-        pkt[1] = 0x00;
-        pkt[2] = (byte) ((payload.length >> 8) & 0xFF);
-        pkt[3] = (byte) (payload.length & 0xFF);
-        pkt[4] = (byte) ((seq >> 24) & 0xFF);
-        pkt[5] = (byte) ((seq >> 16) & 0xFF);
-        pkt[6] = (byte) ((seq >> 8) & 0xFF);
-        pkt[7] = (byte) (seq & 0xFF);
-        System.arraycopy(payload, 0, pkt, 8, payload.length);
+        byte[] pkt = null;
+        try {
+            pkt = NativeBridge.rustPtzViscaWrapUdp(seq, payload);
+        } catch (LinkageError ignored) {}
+        if (pkt == null) {
+            pkt = new byte[8 + payload.length];
+            pkt[0] = 0x01;
+            pkt[1] = 0x00;
+            pkt[2] = (byte) ((payload.length >> 8) & 0xFF);
+            pkt[3] = (byte) (payload.length & 0xFF);
+            pkt[4] = (byte) ((seq >> 24) & 0xFF);
+            pkt[5] = (byte) ((seq >> 16) & 0xFF);
+            pkt[6] = (byte) ((seq >> 8) & 0xFF);
+            pkt[7] = (byte) (seq & 0xFF);
+            System.arraycopy(payload, 0, pkt, 8, payload.length);
+        }
         sock.send(new DatagramPacket(pkt, pkt.length, addr, port));
     }
 
@@ -801,6 +807,14 @@ public final class PtzControlManager {
 
     // ---- Pelco-D over TCP / UDP ----
     private static void sendPelcoMove(CameraConfig cam, float pan, float tilt, float zoom) throws Exception {
+        byte[] pkt = null;
+        try {
+            pkt = NativeBridge.rustPtzPelcoDMove(cam.address, pan, tilt, zoom);
+        } catch (LinkageError ignored) {}
+        if (pkt != null) {
+            sendPelcoRaw(cam, pkt);
+            return;
+        }
         int cmd2 = 0;
         if (pan > 0.01f) cmd2 |= 0x02;       // Right
         else if (pan < -0.01f) cmd2 |= 0x04; // Left
@@ -814,9 +828,19 @@ public final class PtzControlManager {
     }
 
     private static void sendPelcoPacket(CameraConfig cam, int cmd1, int cmd2, int d1, int d2) throws Exception {
-        int addr = Math.max(1, Math.min(255, cam.address));
-        int sum = (addr + cmd1 + cmd2 + d1 + d2) & 0xFF;
-        byte[] pkt = new byte[]{(byte) 0xFF, (byte) addr, (byte) cmd1, (byte) cmd2, (byte) d1, (byte) d2, (byte) sum};
+        byte[] pkt = null;
+        try {
+            pkt = NativeBridge.rustPtzPelcoD(cam.address, cmd1, cmd2, d1, d2);
+        } catch (LinkageError ignored) {}
+        if (pkt == null) {
+            int addr = Math.max(1, Math.min(255, cam.address));
+            int sum = (addr + cmd1 + cmd2 + d1 + d2) & 0xFF;
+            pkt = new byte[]{(byte) 0xFF, (byte) addr, (byte) cmd1, (byte) cmd2, (byte) d1, (byte) d2, (byte) sum};
+        }
+        sendPelcoRaw(cam, pkt);
+    }
+
+    private static void sendPelcoRaw(CameraConfig cam, byte[] pkt) throws Exception {
         if ("pelco_d_tcp".equals(cam.protocol)) {
             sendTcpBytes(cam, pkt);
         } else {

@@ -64,9 +64,14 @@ public final class WebRemoteServer {
     }
 
     private static boolean tokenMatches(String expected, String supplied) {
-        return supplied != null && !expected.isEmpty() &&
-            java.security.MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
-                supplied.getBytes(StandardCharsets.UTF_8));
+        if (supplied == null || expected.isEmpty()) return false;
+        byte[] a = expected.getBytes(StandardCharsets.UTF_8);
+        byte[] b = supplied.getBytes(StandardCharsets.UTF_8);
+        try {
+            return NativeBridge.rustConstTimeEq(a, b);
+        } catch (LinkageError fallback) {
+            return java.security.MessageDigest.isEqual(a, b);
+        }
     }
 
     public static synchronized void ensureStarted(Context ctx) {
