@@ -211,6 +211,8 @@ class CanvasTransformOverlay extends StatefulWidget {
   )
   onTransformDelta;
 
+  final Future<void> Function(int id, double zoom, bool save)? onCameraZoom;
+
   const CanvasTransformOverlay({
     super.key,
 
@@ -225,6 +227,8 @@ class CanvasTransformOverlay extends StatefulWidget {
     required this.onSelect,
 
     required this.onTransformDelta,
+
+    this.onCameraZoom,
   });
 
   @override
@@ -251,6 +255,75 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
   double _liveDy = 0.0;
 
   double _liveScale = 1.0;
+
+  // Locked Android camera pinch-to-zoom state
+  int? _zoomCameraId;
+  double _zoomStart = 1.0;
+  double _zoomBaseScale = 1.0;
+  double _zoomLive = 1.0;
+  double? _zoomBadgeValue;
+  double? _pendingCameraZoom;
+  bool _pendingCameraZoomSave = false;
+  bool _sendingCameraZoom = false;
+  Timer? _zoomBadgeTimer;
+
+  @override
+  void dispose() {
+    _zoomBadgeTimer?.cancel();
+    super.dispose();
+  }
+
+  bool get _hasLockedCamera => widget.sources.any(
+    (s) => s.visible && s.locked && s.kind == 'android_camera',
+  );
+
+  ObsSourceItem? _findLockedCameraAt(Offset localPos, Size size) {
+    final sel = _selected;
+    if (sel != null &&
+        sel.visible &&
+        sel.locked &&
+        sel.kind == 'android_camera') {
+      return sel;
+    }
+    final bw = widget.baseW > 0 ? widget.baseW.toDouble() : 1920.0;
+    final bh = widget.baseH > 0 ? widget.baseH.toDouble() : 1080.0;
+    final cx = size.width > 0 ? (localPos.dx / size.width) * bw : 0.0;
+    final cy = size.height > 0 ? (localPos.dy / size.height) * bh : 0.0;
+    for (int i = widget.sources.length - 1; i >= 0; i--) {
+      final s = widget.sources[i];
+      if (!s.visible || !s.locked || s.kind != 'android_camera') continue;
+      if (s.w <= 2 || s.h <= 2) continue;
+      if (cx >= s.x && cx <= s.x + s.w && cy >= s.y && cy <= s.y + s.h) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _flushCameraZoom({bool save = false}) async {
+    final cb = widget.onCameraZoom;
+    final camId = _zoomCameraId;
+    if (cb == null || camId == null) return;
+    if (save) _pendingCameraZoomSave = true;
+    if (_sendingCameraZoom) return;
+    _sendingCameraZoom = true;
+    try {
+      while (true) {
+        final nextZ = _pendingCameraZoom;
+        final doSave = _pendingCameraZoomSave;
+        _pendingCameraZoom = null;
+        _pendingCameraZoomSave = false;
+        if (nextZ != null) {
+          await cb(camId, nextZ, doSave);
+        } else if (doSave) {
+          await cb(camId, _zoomLive, true);
+        }
+        if (_pendingCameraZoom == null && !_pendingCameraZoomSave) break;
+      }
+    } finally {
+      _sendingCameraZoom = false;
+    }
+  }
 
   ObsSourceItem? get _selected {
     if (widget.selectedId == null) return null;
@@ -371,71 +444,165 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
   @override
   Widget build(BuildContext context) {
     final sel = _selected;
+    final canTransform = sel != null && !sel.locked;
+    final canCameraZoom = widget.onCameraZoom != null && _hasLockedCamera;
+    final handleScale = canTransform || canCameraZoom;
 
     return LayoutBuilder(
       builder: (ctx, box) {
         final size = box.biggest;
-        return GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTapUp: (d) => _handleTap(d, size),
-          onScaleStart: sel == null || sel.locked
-              ? null
-              : (d) {
-                  _lastFocal = d.localFocalPoint;
-                  _lastScale = 1.0;
-                  _liveDx = 0;
-                  _liveDy = 0;
-                  _liveScale = 1.0;
-                },
-          onScaleUpdate: sel == null || sel.locked
-              ? null
-              : (d) {
-                  final prev = _lastFocal ?? d.localFocalPoint;
-                  final delta = d.localFocalPoint - prev;
-                  _lastFocal = d.localFocalPoint;
-                  final bw = widget.baseW > 0
-                      ? widget.baseW.toDouble()
-                      : 1920.0;
-                  final bh = widget.baseH > 0
-                      ? widget.baseH.toDouble()
-                      : 1080.0;
-                  final cdx = (delta.dx / size.width) * bw;
-                  final cdy = (delta.dy / size.height) * bh;
-                  final stepScale = d.pointerCount >= 2
-                      ? (d.scale / _lastScale).clamp(0.7, 1.4)
-                      : 1.0;
-                  _lastScale = d.scale;
-                  _pendingDx += cdx;
-                  _pendingDy += cdy;
-                  _pendingScale *= stepScale;
-                  setState(() {
-                    _liveDx += cdx;
-                    _liveDy += cdy;
-                    _liveScale = (_liveScale * stepScale).clamp(0.1, 8.0);
-                  });
-                  unawaited(_flushDelta(save: false));
-                },
-          onScaleEnd: sel == null || sel.locked
-              ? null
-              : (_) async {
-                  await _flushDelta(save: true);
-                  if (mounted) {
-                    setState(() {
-                      _liveDx = 0;
-                      _liveDy = 0;
-                      _liveScale = 1.0;
-                    });
-                  }
-                },
-          child: CustomPaint(
-            size: size,
-            painter: sel != null && sel.visible && sel.w > 1 && sel.h > 1
-                ? _ObsSelectionPainter(
-                    rect: _canvasRectToWidget(sel, size),
-                    locked: sel.locked,
-                  )
-                : null,
-          ),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTapUp: (d) => _handleTap(d, size),
+              onScaleStart: !handleScale
+                  ? null
+                  : (d) {
+                      _zoomCameraId = null;
+                      if (canTransform) {
+                        _lastFocal = d.localFocalPoint;
+                        _lastScale = 1.0;
+                        _liveDx = 0;
+                        _liveDy = 0;
+                        _liveScale = 1.0;
+                      } else if (canCameraZoom && d.pointerCount >= 2) {
+                        final cam = _findLockedCameraAt(d.localFocalPoint, size);
+                        if (cam != null) {
+                          _zoomBadgeTimer?.cancel();
+                          _zoomCameraId = cam.id;
+                          _zoomStart = cam.cameraZoom.clamp(0.6, 10.0);
+                          _zoomBaseScale = 1.0;
+                          _zoomLive = _zoomStart;
+                          setState(() => _zoomBadgeValue = _zoomLive);
+                        }
+                      }
+                    },
+              onScaleUpdate: !handleScale
+                  ? null
+                  : (d) {
+                      if (canTransform) {
+                        final prev = _lastFocal ?? d.localFocalPoint;
+                        final delta = d.localFocalPoint - prev;
+                        _lastFocal = d.localFocalPoint;
+                        final bw = widget.baseW > 0
+                            ? widget.baseW.toDouble()
+                            : 1920.0;
+                        final bh = widget.baseH > 0
+                            ? widget.baseH.toDouble()
+                            : 1080.0;
+                        final cdx = (delta.dx / size.width) * bw;
+                        final cdy = (delta.dy / size.height) * bh;
+                        final stepScale = d.pointerCount >= 2
+                            ? (d.scale / _lastScale).clamp(0.7, 1.4)
+                            : 1.0;
+                        _lastScale = d.scale;
+                        _pendingDx += cdx;
+                        _pendingDy += cdy;
+                        _pendingScale *= stepScale;
+                        setState(() {
+                          _liveDx += cdx;
+                          _liveDy += cdy;
+                          _liveScale = (_liveScale * stepScale).clamp(0.1, 8.0);
+                        });
+                        unawaited(_flushDelta(save: false));
+                        return;
+                      }
+                      if (canCameraZoom && d.pointerCount >= 2) {
+                        if (_zoomCameraId == null) {
+                          final cam = _findLockedCameraAt(
+                            d.localFocalPoint,
+                            size,
+                          );
+                          if (cam == null) return;
+                          _zoomBadgeTimer?.cancel();
+                          _zoomCameraId = cam.id;
+                          _zoomStart = cam.cameraZoom.clamp(0.6, 10.0);
+                          _zoomBaseScale = d.scale > 0.01 ? d.scale : 1.0;
+                          _zoomLive = _zoomStart;
+                        }
+                        final ratio = d.scale / (_zoomBaseScale > 0.01 ? _zoomBaseScale : 1.0);
+                        final rawZoom = (_zoomStart * ratio).clamp(0.6, 10.0);
+                        final nextZoom = (rawZoom * 50.0).round() / 50.0;
+                        if ((nextZoom - _zoomLive).abs() >= 0.02) {
+                          _zoomLive = nextZoom;
+                          _pendingCameraZoom = nextZoom;
+                          setState(() => _zoomBadgeValue = nextZoom);
+                          unawaited(_flushCameraZoom(save: false));
+                        }
+                      }
+                    },
+              onScaleEnd: !handleScale
+                  ? null
+                  : (_) async {
+                      if (_zoomCameraId != null) {
+                        await _flushCameraZoom(save: true);
+                        _zoomCameraId = null;
+                        _zoomBadgeTimer?.cancel();
+                        _zoomBadgeTimer = Timer(
+                          const Duration(milliseconds: 650),
+                          () {
+                            if (mounted && _zoomCameraId == null) {
+                              setState(() => _zoomBadgeValue = null);
+                            }
+                          },
+                        );
+                        return;
+                      }
+                      if (!canTransform) return;
+                      await _flushDelta(save: true);
+                      if (mounted) {
+                        setState(() {
+                          _liveDx = 0;
+                          _liveDy = 0;
+                          _liveScale = 1.0;
+                        });
+                      }
+                    },
+              child: CustomPaint(
+                size: size,
+                painter: sel != null && sel.visible && sel.w > 1 && sel.h > 1
+                    ? _ObsSelectionPainter(
+                        rect: _canvasRectToWidget(sel, size),
+                        locked: sel.locked,
+                      )
+                    : null,
+              ),
+            ),
+            if (_zoomBadgeValue != null)
+              Positioned(
+                top: 12,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xD20F172A),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xCCF59E0B),
+                          width: 1,
+                        ),
+                      ),
+                      child: Text(
+                        'Zoom ${_zoomBadgeValue!.toStringAsFixed(1)}x',
+                        style: const TextStyle(
+                          color: Color(0xFFF8FAFC),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -725,8 +892,6 @@ Future<void> showAdvancedAudioSheet({
 
   int syncMs = channel.syncOffsetMs.clamp(-950, 2000);
 
-  const int monitoring = 0;
-
   int audioMixers = channel.audioMixers & 0x3F;
 
   await showModalBottomSheet<void>(
@@ -749,7 +914,6 @@ Future<void> showAdvancedAudioSheet({
             'source': channel.name,
             'balance': balance,
             'syncOffsetMs': syncMs,
-            'monitoring': monitoring,
             'audioMixers': audioMixers,
           });
           await onUpdated();

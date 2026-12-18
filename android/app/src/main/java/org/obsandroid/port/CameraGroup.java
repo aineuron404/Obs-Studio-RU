@@ -28,11 +28,13 @@ final class CameraGroup {
         final String spec;
         final float zoom;
         final int exposure;
+        final boolean standby;
 
         Request(JSONObject request) throws org.json.JSONException {
             spec = request.getString("spec");
             zoom = (float) request.optDouble("zoom", 1);
             exposure = request.optInt("exposure");
+            standby = request.optBoolean("standby", false);
         }
     }
 
@@ -89,8 +91,9 @@ final class CameraGroup {
     }
 
     void update(String requests) {
-        if (requests.equals(desired)) return;
-        boolean changedSelection = !selectorsOf(desired).equals(selectorsOf(requests));
+        Set<String> nextSelectors = selectorsOf(requests);
+        if (requests.equals(desired) && nextSelectors.size() <= 1) return;
+        boolean changedSelection = !selectorsOf(desired).equals(nextSelectors);
         desired = requests;
         if (!availabilityRegistered && !"[]".equals(desired)) {
             CameraManager manager = context.getSystemService(CameraManager.class);
@@ -101,7 +104,32 @@ final class CameraGroup {
             retryCount = 0;
         }
         main.removeCallbacks(reconcileTask);
-        main.postDelayed(reconcileTask, 90);
+        if (hasActiveRequest(requests)) {
+            if (!changedSelection && running && !waitingRetry && !controllers.isEmpty()) {
+                // Wake a running standby camera synchronously (0 ms) so transition frame 0 is live.
+                reconcile(false);
+            } else if (changedSelection && running) {
+                // Brief coalesce on camera-to-camera transition so OBS_TRANSITION_SOURCE_B is settled
+                // and rapid taps do not thrash concurrent dual-camera opens.
+                main.postDelayed(reconcileTask, 35);
+            } else {
+                // Open newly visible camera immediately without artificial debounce.
+                main.post(reconcileTask);
+            }
+        } else {
+            // Coalesce rapid cut/scene-switch hide+show before entering standby or closing.
+            main.postDelayed(reconcileTask, 120);
+        }
+    }
+
+    private static boolean hasActiveRequest(String requests) {
+        try {
+            JSONArray array = new JSONArray(requests);
+            for (int i = 0; i < array.length(); ++i) {
+                if (!array.getJSONObject(i).optBoolean("standby", false)) return true;
+            }
+        } catch (org.json.JSONException ignored) {}
+        return false;
     }
 
     private static Set<String> selectorsOf(String requests) {
@@ -152,11 +180,11 @@ final class CameraGroup {
         return false;
     }
 
-    private Plan readPlan() {
+    private Plan readPlan(String sourceRequests) {
         Plan plan = new Plan();
         List<String> unavailable = new ArrayList<>();
         try {
-            JSONArray requests = new JSONArray(desired);
+            JSONArray requests = new JSONArray(sourceRequests);
             if (requests.length() == 0) return plan;
             CameraManager manager = context.getSystemService(CameraManager.class);
             if (manager == null) return plan;
@@ -166,6 +194,13 @@ final class CameraGroup {
                 Request request = new Request(requests.getJSONObject(i));
                 String selector = CameraController.selector(request.spec);
                 String id = CameraController.resolveSelection(manager, selector);
+                if (id != null && request.standby && VtuberSourceManager.isFaceTrackingNeeded()) {
+                    Integer facing = manager.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.LENS_FACING);
+                    if (facing == null || facing != android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT) {
+                        continue; // Yield hidden rear standby so VTuber headless front tracking can run.
+                    }
+                }
                 if (id != null && plan.devices.containsKey(id)
                         && (selector.contains("~") || CameraController.selector(plan.devices.get(id).spec).contains("~"))
                         && !CameraController.selector(plan.devices.get(id).spec).equals(selector)) {
@@ -193,7 +228,14 @@ final class CameraGroup {
 
     private void reconcile(boolean restart) {
         if (!canOpen.getAsBoolean()) return;
-        Plan plan = readPlan();
+        String effective = desired;
+        if (!"[]".equals(desired)) {
+            try {
+                String queried = NativeBridge.queryCameraRequests();
+                if (queried != null && queried.startsWith("[")) effective = queried;
+            } catch (Throwable ignored) {}
+        }
+        Plan plan = readPlan(effective);
         if (plan.devices.isEmpty()) {
             waitingRetry = false;
             replace(plan, true, true);
@@ -204,7 +246,7 @@ final class CameraGroup {
             live = plan;
             for (Map.Entry<String, CameraController> e : controllers.entrySet()) {
                 Request next = live.devices.get(e.getKey());
-                e.getValue().updateConfig(next.spec, next.zoom, next.exposure);
+                e.getValue().updateConfig(next.spec, next.zoom, next.exposure, next.standby);
             }
             return;
         }
@@ -264,6 +306,7 @@ final class CameraGroup {
             Request request = e.getValue();
             CameraController camera = new CameraController(context, request.spec, request.zoom,
                 request.exposure, () -> main.post(() -> failed(batch, id)), id, concurrent);
+            camera.setStandby(request.standby);
             camera.setOnDeviceOpenedCallback(() -> main.post(() -> {
                 if (batch != epoch || !opened.add(id) || opened.size() != controllers.size()) return;
                 for (CameraController openedCamera : controllers.values()) openedCamera.configureOpenedDevice();

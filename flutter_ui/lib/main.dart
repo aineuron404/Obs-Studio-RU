@@ -8,6 +8,7 @@ import 'theme/obs_theme.dart';
 import 'widgets/studio_pro_widgets.dart';
 import 'widgets/mobile_plugins.dart';
 import 'widgets/studio_sheets.dart';
+import 'widgets/vertical_studio.dart';
 import 'widgets/text_prompt_dialog.dart';
 import 'widgets/live_graphics_panel.dart';
 import 'widgets/director_deck_sheet.dart';
@@ -19,6 +20,23 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   runApp(const ObsMobileStudioApp());
+}
+
+/// Computes even SurfaceTexture dimensions matching the OBS base canvas aspect
+/// ratio so native rendering fills the buffer edge-to-edge without pillarboxing
+/// or Flutter Texture horizontal/vertical stretch distortion.
+({int width, int height}) previewTextureSizeForCanvas(
+  int baseW,
+  int baseH, {
+  int maxEdge = 1280,
+}) {
+  final bw = baseW > 0 ? baseW : 1920;
+  final bh = baseH > 0 ? baseH : 1080;
+  int even(double v) => ((v / 2).round() * 2).clamp(64, maxEdge);
+  if (bw >= bh) {
+    return (width: even(maxEdge.toDouble()), height: even(maxEdge * bh / bw));
+  }
+  return (width: even(maxEdge * bw / bh), height: even(maxEdge.toDouble()));
 }
 
 class ObsTransitionPreset {
@@ -108,8 +126,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   ObsStudioState _state = const ObsStudioState();
   int? _previewTextureId;
+  int? _previewTexW;
+  int? _previewTexH;
   bool _attachingPreview = false;
   int? _studioPreviewTextureId;
+  int? _studioPreviewTexW;
+  int? _studioPreviewTexH;
   bool _attachingStudioPreview = false;
   int? _selectedSourceId;
   final _audioLevels = ValueNotifier<Map<String, ObsAudioLevel>>(const {});
@@ -163,7 +185,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(length: 7, vsync: this);
     _tabController.addListener(_onTabChanged);
     unawaited(_restoreOneHand());
     _initSession();
@@ -437,17 +459,22 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final topLeft = box.localToGlobal(Offset.zero);
     final mq = MediaQuery.of(context);
     final dpr = mq.devicePixelRatio;
-    final visibleBottomLogical = mq.size.height - mq.viewInsets.bottom;
-    final rawBottomLogical = topLeft.dy + box.size.height;
-    final clampedHLogical =
-        (rawBottomLogical > visibleBottomLogical
-                ? visibleBottomLogical - topLeft.dy
-                : box.size.height)
-            .clamp(0.0, box.size.height);
+    // The editor stays behind the keyboard. Move the same GeckoView above
+    // the IME instead of hiding it (GONE drops focus and dismisses the IME).
+    var top = topLeft.dy;
+    var height = box.size.height;
+    if (mq.viewInsets.bottom > 0) {
+      final bottom = mq.size.height - mq.viewInsets.bottom;
+      final space = bottom - mq.viewPadding.top;
+      if (space * dpr < 32) return;
+      height = height.clamp(0.0, space);
+      top = mq.viewPadding.top +
+          (top - mq.viewPadding.top).clamp(0.0, space - height);
+    }
     final x = (topLeft.dx * dpr).round();
-    final y = (topLeft.dy * dpr).round();
+    final y = (top * dpr).round();
     final w = (box.size.width * dpr).round();
-    final h = (clampedHLogical * dpr).round();
+    final h = (height * dpr).round();
     await _sendBrowserDockBounds(activeId, x, y, w, h, w >= 32 && h >= 32);
   }
 
@@ -474,7 +501,27 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
   }
 
+  bool _verticalEditorOpen = false;
+  int _verticalRevision = 0;
+
+  Future<void> _openVerticalEditor(String scene) async {
+    if (_verticalEditorOpen) return;
+    _verticalEditorOpen = true;
+    try {
+      await _detachPreview();
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => VerticalEditor(bridge: _bridge, palette: _p, scene: scene),
+      ));
+    } finally {
+      await _bridge.detachStudioPreview();
+      _verticalEditorOpen = false;
+      if (mounted) _syncPreviewAttachments();
+    }
+  }
+
   bool get _canAttachPreviews =>
+      !_verticalEditorOpen &&
       _foreground &&
       !_dockExpanded &&
       _state.connected &&
@@ -495,19 +542,52 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _ensurePreviewAttached() async {
-    if (_previewTextureId != null || _attachingPreview || !_canAttachPreviews) {
+    final target = previewTextureSizeForCanvas(
+      _state.baseW,
+      _state.baseH,
+      maxEdge: 1280,
+    );
+    final matchesSize =
+        _previewTextureId != null &&
+        _previewTexW == target.width &&
+        _previewTexH == target.height;
+    if (matchesSize || _attachingPreview || !_canAttachPreviews) {
       return;
     }
     _attachingPreview = true;
+    if (_previewTextureId != null && mounted) {
+      setState(() {
+        _previewTextureId = null;
+        _previewTexW = null;
+        _previewTexH = null;
+      });
+      if (!_state.studioMode) _cropPreviewTexture.value = null;
+    }
     bool discarded = false;
     try {
-      final id = await _bridge.attachPreview(width: 1280, height: 720);
+      final id = await _bridge.attachPreview(
+        width: target.width,
+        height: target.height,
+      );
       if (id == null || id < 0) return;
-      if (!mounted || !_canAttachPreviews) {
+      final current = previewTextureSizeForCanvas(
+        _state.baseW,
+        _state.baseH,
+        maxEdge: 1280,
+      );
+      if (!mounted ||
+          !_canAttachPreviews ||
+          current.width != target.width ||
+          current.height != target.height) {
         discarded = true;
         await _bridge.detachPreview();
       } else {
-        setState(() => _previewTextureId = id);
+        setState(() {
+          _previewTextureId = id;
+          _previewTexW = target.width;
+          _previewTexH = target.height;
+        });
+        if (!_state.studioMode) _cropPreviewTexture.value = id;
       }
     } finally {
       _attachingPreview = false;
@@ -518,22 +598,57 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _ensureStudioPreviewAttached() async {
-    if (_studioPreviewTextureId != null ||
+    final target = previewTextureSizeForCanvas(
+      _state.baseW,
+      _state.baseH,
+      maxEdge: 960,
+    );
+    final matchesSize =
+        _studioPreviewTextureId != null &&
+        _studioPreviewTexW == target.width &&
+        _studioPreviewTexH == target.height;
+    if (matchesSize ||
         _attachingStudioPreview ||
         !_canAttachPreviews ||
         !_state.studioMode) {
       return;
     }
     _attachingStudioPreview = true;
+    if (_studioPreviewTextureId != null && mounted) {
+      setState(() {
+        _studioPreviewTextureId = null;
+        _studioPreviewTexW = null;
+        _studioPreviewTexH = null;
+      });
+      if (_state.studioMode) _cropPreviewTexture.value = null;
+    }
     bool discarded = false;
     try {
-      final id = await _bridge.attachStudioPreview(width: 960, height: 540);
+      final id = await _bridge.attachStudioPreview(
+        width: target.width,
+        height: target.height,
+      );
       if (id == null || id < 0) return;
-      if (!mounted || !_canAttachPreviews || !_state.studioMode) {
+      final current = previewTextureSizeForCanvas(
+        _state.baseW,
+        _state.baseH,
+        maxEdge: 960,
+      );
+      if (!mounted ||
+          !_canAttachPreviews ||
+          !_state.studioMode ||
+          current.width != target.width ||
+          current.height != target.height) {
         discarded = true;
-        await _bridge.detachStudioPreview();
+        // The vertical editor replaces this slot and releases it on exit.
+        if (!_verticalEditorOpen) await _bridge.detachStudioPreview();
       } else {
-        setState(() => _studioPreviewTextureId = id);
+        setState(() {
+          _studioPreviewTextureId = id;
+          _studioPreviewTexW = target.width;
+          _studioPreviewTexH = target.height;
+        });
+        if (_state.studioMode) _cropPreviewTexture.value = id;
       }
     } finally {
       _attachingStudioPreview = false;
@@ -545,7 +660,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Future<void> _detachStudioPreview() async {
     if (_studioPreviewTextureId == null) return;
-    setState(() => _studioPreviewTextureId = null);
+    setState(() {
+      _studioPreviewTextureId = null;
+      _studioPreviewTexW = null;
+      _studioPreviewTexH = null;
+    });
     await _bridge.detachStudioPreview();
   }
 
@@ -555,7 +674,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (!programAttached && !studioAttached) return;
     setState(() {
       _previewTextureId = null;
+      _previewTexW = null;
+      _previewTexH = null;
       _studioPreviewTextureId = null;
+      _studioPreviewTexW = null;
+      _studioPreviewTexH = null;
     });
     await Future.wait<void>([
       if (programAttached) _bridge.detachPreview(),
@@ -586,11 +709,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
   }
 
+  int _consecutivePollFailures = 0;
+
   Future<void> _readState({required bool includeSceneDetails}) async {
     final next = await _bridge.getState(
       includeSceneDetails: includeSceneDetails,
       previous: _state,
     );
+    if (!next.connected && _state.connected) {
+      _consecutivePollFailures++;
+      if (_consecutivePollFailures < 3) {
+        return;
+      }
+    } else if (next.connected) {
+      _consecutivePollFailures = 0;
+    }
     // Older hosts do not provide the live target count in the state snapshot.
     final extra = !next.connected || next.pcRemoteMode
         ? 0
@@ -711,7 +844,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         await Future<void>.delayed(const Duration(milliseconds: 120));
         continue;
       }
-      final waitMs = (28 - sw.elapsedMilliseconds).clamp(0, 28);
+      final waitMs = (100 - sw.elapsedMilliseconds).clamp(0, 100);
       if (waitMs > 0) {
         await Future<void>.delayed(Duration(milliseconds: waitMs));
       }
@@ -795,10 +928,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (go != true) return;
     }
     try {
+      if (_state.pcRemoteMode) {
+        await _bridge.pcRemoteDisconnect();
+      }
       final stopped = await _bridge.multistreamAction({'action': 'stop_all'});
       if (!stopped.ok) throw StateError(stopped.error);
       final state = await _bridge.getState();
-      if (state.recording) {
+      if (state.recording && !state.pcRemoteMode) {
         final recording = await _bridge.executeAction({
           'action': 'stop_record',
         });
@@ -830,6 +966,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         onSnack: _showSnack,
       );
     });
+    if (mounted) setState(() => _verticalRevision++);
   }
 
   Future<String?> _showTextPromptDialog({
@@ -1238,10 +1375,25 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         10,
                                         6,
                                       ),
-                                      child: AspectRatio(
-                                        aspectRatio: 16 / 9,
-                                        child: _buildPreviewCard(),
-                                      ),
+                                      child: _state.baseW > 0 &&
+                                              _state.baseH > _state.baseW
+                                          ? LayoutBuilder(
+                                              builder: (_, constraints) {
+                                                final w = constraints.maxWidth;
+                                                final maxH = size.height * 0.34;
+                                                final h = (w / 1.28)
+                                                    .clamp(170.0, maxH < 170.0 ? 170.0 : maxH);
+                                                return SizedBox(
+                                                  width: w,
+                                                  height: h,
+                                                  child: _buildPreviewCard(),
+                                                );
+                                              },
+                                            )
+                                          : AspectRatio(
+                                              aspectRatio: 16 / 9,
+                                              child: _buildPreviewCard(),
+                                            ),
                                     ),
                                     if (hasSel)
                                       Padding(
@@ -1355,16 +1507,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               fit: BoxFit.contain,
             ),
           ),
-          const SizedBox(width: 7),
-          Text(
-            'OBS Studio',
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: 14,
-              color: _p.text,
-              letterSpacing: 0.1,
+          if (MediaQuery.sizeOf(context).width >= 700 ||
+              (!_state.streaming && !_state.recording)) ...[
+            const SizedBox(width: 7),
+            Text(
+              'OBS Studio',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+                color: _p.text,
+                letterSpacing: 0.1,
+              ),
             ),
-          ),
+          ],
           const SizedBox(width: 8),
           if (_state.streaming)
             _statusPill(
@@ -1441,7 +1596,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               ),
             ),
           Flexible(
-            flex: 0,
+            flex: MediaQuery.sizeOf(context).width < 700 ? 2 : 0,
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 maxWidth: MediaQuery.sizeOf(context).width * 0.72,
@@ -1745,6 +1900,15 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     'dx': dx,
                     'dy': dy,
                     'scaleFactor': sf,
+                    'save': save,
+                  });
+                  if (save) await _refreshState();
+                },
+                onCameraZoom: (id, zoom, save) async {
+                  await _bridge.sceneSourceAction({
+                    'action': 'camera_zoom',
+                    'id': id,
+                    'zoom': zoom,
                     'save': save,
                   });
                   if (save) await _refreshState();
@@ -2816,6 +2980,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   icon: Icon(Icons.auto_awesome_motion_rounded, size: 16),
                   text: 'Gráficos',
                 ),
+                Tab(
+                  height: 44,
+                  icon: Icon(Icons.stay_current_portrait_rounded, size: 16),
+                  text: 'Vertical',
+                ),
               ],
             ),
           ),
@@ -2830,6 +2999,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 _buildVtuberTab(),
                 _buildBrowserDocksTab(),
                 LiveGraphicsPanel(palette: _p),
+                VerticalOutputPanel(
+                  bridge: _bridge,
+                  palette: _p,
+                  openEditor: _openVerticalEditor,
+                  program: _state.activeScene,
+                  scenes: _state.scenes,
+                  revision: _verticalRevision,
+                ),
               ],
             ),
           ),
@@ -3714,8 +3891,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   onPressed: () async {
                     setState(() => active.desktop = !active.desktop);
-                    await _bridge.browserDockNavigate(active.nativeId, 3);
-                    await _bridge.saveBrowserDocks(_browserDocks);
+                    if (await _bridge.saveBrowserDocks(_browserDocks)) {
+                      await _bridge.browserDockNavigate(active.nativeId, 3);
+                    } else if (mounted) {
+                      setState(() => active.desktop = !active.desktop);
+                      _showSnack('No se pudo guardar el modo del panel.',
+                          isError: true);
+                    }
                   },
                   child: Text(
                     active.desktop ? 'PC' : 'Móvil',
@@ -3754,20 +3936,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               key: _browserSlotKey,
               color: const Color(0xFF181A20),
               alignment: Alignment.center,
-              child: const Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  ),
-                  SizedBox(height: 10),
-                  Text(
-                    'Cargando Mozilla Firefox (GeckoView)...',
-                    style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                  ),
-                ],
+              // The native view covers this slot. An indeterminate progress
+              // indicator here keeps Flutter rasterizing behind it forever.
+              child: const Text(
+                'Panel de navegador',
+                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
               ),
             ),
           ),
@@ -3824,6 +3997,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final titleCtrl = TextEditingController(text: existing?.title ?? '');
       final urlCtrl = TextEditingController(text: existing?.url ?? 'https://');
       bool desktop = existing?.desktop ?? true;
+      bool saving = false;
+      String? saveError;
 
       await showModalBottomSheet<void>(
         context: context,
@@ -3870,10 +4045,23 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               const Spacer(),
                               if (existing != null)
                                 TextButton.icon(
-                                  onPressed: () async {
+                                  onPressed: saving ? null : () async {
                                     final delId = existing.nativeId;
+                                    setSheet(() => saving = true);
+                                    final next = [..._browserDocks]..remove(existing);
+                                    final ok = await _bridge.saveBrowserDocks(next);
+                                    if (!mounted) return;
+                                    if (!ok) {
+                                      if (ctx.mounted) {
+                                        setSheet(() {
+                                          saving = false;
+                                          saveError = 'No se pudo eliminar el panel.';
+                                        });
+                                      }
+                                      return;
+                                    }
                                     setState(() {
-                                      _browserDocks.removeAt(editIndex!);
+                                      _browserDocks = next;
                                       _startedDockIds.remove(delId);
                                       _lastDockBounds.remove(delId);
                                       if (_selectedDockIndex >=
@@ -3885,9 +4073,6 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       }
                                     });
                                     await _bridge.browserDockDestroy(delId);
-                                    await _bridge.saveBrowserDocks(
-                                      _browserDocks,
-                                    );
                                     if (ctx.mounted) Navigator.pop(ctx);
                                     _showSnack('Panel eliminado');
                                   },
@@ -3953,11 +4138,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             value: desktop,
                             onChanged: (v) => setSheet(() => desktop = v),
                           ),
+                          if (saveError != null)
+                            Text(saveError!, style: TextStyle(color: _p.liveRed)),
                           const SizedBox(height: 10),
                           SizedBox(
                             width: double.infinity,
                             child: FilledButton.icon(
-                              onPressed: () async {
+                              onPressed: saving ? null : () async {
                                 final t = titleCtrl.text.trim();
                                 final u = urlCtrl.text.trim();
                                 if (t.isEmpty || u.isEmpty) {
@@ -3967,36 +4154,43 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   );
                                   return;
                                 }
-                                if (existing != null) {
-                                  setState(() {
-                                    existing.title = t;
-                                    existing.url = u;
-                                    existing.desktop = desktop;
-                                  });
-                                  await _bridge.browserDockUpsert(
-                                    existing.nativeId,
-                                    existing.url,
-                                    existing.desktop,
-                                  );
-                                } else {
-                                  final created = ObsBrowserDock(
-                                    uuid:
-                                        '${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}dock',
-                                    title: t,
-                                    url: u,
-                                    desktop: desktop,
-                                  );
-                                  setState(() {
-                                    _browserDocks.add(created);
-                                    _selectedDockIndex =
-                                        _browserDocks.length - 1;
-                                  });
-                                }
-                                await _bridge.saveBrowserDocks(_browserDocks);
-                                if (ctx.mounted) Navigator.pop(ctx);
-                                _showSnack(
-                                  'Panel guardado (sincronizado con Escritorio)',
+                                final dock = ObsBrowserDock(
+                                  uuid: existing?.uuid ??
+                                      '${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}dock',
+                                  title: t,
+                                  url: u,
+                                  desktop: desktop,
+                                  qtPlaced: existing?.qtPlaced ?? false,
                                 );
+                                final next = [..._browserDocks];
+                                if (existing == null) {
+                                  next.add(dock);
+                                } else {
+                                  next[editIndex!] = dock;
+                                }
+                                setSheet(() => saving = true);
+                                final ok = await _bridge.saveBrowserDocks(next);
+                                if (!mounted) return;
+                                if (!ok) {
+                                  if (ctx.mounted) {
+                                    setSheet(() {
+                                      saving = false;
+                                      saveError = 'No se pudo guardar el panel.';
+                                    });
+                                  }
+                                  return;
+                                }
+                                setState(() {
+                                  _browserDocks = next;
+                                  _selectedDockIndex = next.indexOf(dock);
+                                });
+                                if (existing != null) {
+                                  await _bridge.browserDockUpsert(
+                                    dock.nativeId, dock.url, dock.desktop,
+                                  );
+                                }
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                _showSnack('Panel guardado para Flutter y Qt');
                               },
                               icon: const Icon(Icons.check_rounded),
                               label: const Text('Guardar panel'),

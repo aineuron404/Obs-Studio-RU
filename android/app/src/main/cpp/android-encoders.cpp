@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 #include <util/platform.h>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -234,6 +235,19 @@ GLuint create_shader_program(const char *fs_src)
     return prog;
 }
 
+struct RetiredEglSurface {
+    EGLDisplay dpy{EGL_NO_DISPLAY};
+    EGLSurface surface{EGL_NO_SURFACE};
+    ANativeWindow *window{nullptr};
+    AMediaCodec *codec{nullptr};
+    bool codec_started{false};
+    std::thread::id owner_tid{};
+};
+std::mutex g_retired_egl_mtx;
+std::vector<RetiredEglSurface> g_retired_egl;
+std::unordered_map<EGLSurface, std::thread::id> g_bound_surfaces;
+std::atomic<bool> g_has_retired_egl{false};
+
 struct StickyEncoderEgl {
     EGLDisplay dpy{EGL_NO_DISPLAY};
     EGLContext share_ctx{EGL_NO_CONTEXT};
@@ -260,9 +274,59 @@ struct StickyEncoderEgl {
     int last_hdr_mode{0};
     float last_sdr_white{0.0f};
 
+    void drain_retired() {
+        if (!g_has_retired_egl.load(std::memory_order_acquire)) return;
+        const auto self_tid = std::this_thread::get_id();
+        std::vector<RetiredEglSurface> batch;
+        {
+            std::lock_guard<std::mutex> lock(g_retired_egl_mtx);
+            auto it = g_retired_egl.begin();
+            while (it != g_retired_egl.end()) {
+                if (it->owner_tid == self_tid || it->owner_tid == std::thread::id{}) {
+                    batch.push_back(*it);
+                    it = g_retired_egl.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            g_has_retired_egl.store(!g_retired_egl.empty(), std::memory_order_release);
+        }
+        for (auto &r : batch) {
+            if (r.surface != EGL_NO_SURFACE && bound_surface == r.surface) {
+                unbind_surface();
+            }
+            if (r.dpy != EGL_NO_DISPLAY && r.surface != EGL_NO_SURFACE) {
+                eglDestroySurface(r.dpy, r.surface);
+            }
+            if (r.window) {
+                ANativeWindow_release(r.window);
+            }
+            if (r.codec) {
+                if (r.codec_started) AMediaCodec_stop(r.codec);
+                AMediaCodec_delete(r.codec);
+            }
+        }
+    }
+
+    static void register_bound_surface(EGLSurface prev, EGLSurface next) {
+        if (prev == next) return;
+        const auto self_tid = std::this_thread::get_id();
+        std::lock_guard<std::mutex> lock(g_retired_egl_mtx);
+        if (prev != EGL_NO_SURFACE) {
+            auto it = g_bound_surfaces.find(prev);
+            if (it != g_bound_surfaces.end() && it->second == self_tid) {
+                g_bound_surfaces.erase(it);
+            }
+        }
+        if (next != EGL_NO_SURFACE) {
+            g_bound_surfaces[next] = self_tid;
+        }
+    }
+
     ~StickyEncoderEgl() { destroy(); }
 
     void destroy() {
+        drain_retired();
         if (dpy != EGL_NO_DISPLAY) {
             if (ctx != EGL_NO_CONTEXT) {
                 if (eglGetCurrentContext() == ctx) {
@@ -280,6 +344,9 @@ struct StickyEncoderEgl {
         }
         dpy = EGL_NO_DISPLAY;
         share_ctx = EGL_NO_CONTEXT;
+        if (bound_surface != EGL_NO_SURFACE) {
+            register_bound_surface(bound_surface, EGL_NO_SURFACE);
+        }
         bound_surface = EGL_NO_SURFACE;
         bound_surface_gen = 0;
         bound_w = bound_h = 0;
@@ -295,6 +362,7 @@ struct StickyEncoderEgl {
 
     bool bind(EGLDisplay target_dpy, EGLConfig cfg, EGLContext target_share,
               EGLSurface surface, uint64_t gen, uint32_t w, uint32_t h) {
+        drain_retired();
         if (ctx != EGL_NO_CONTEXT && (dpy != target_dpy || share_ctx != target_share)) {
             destroy();
         }
@@ -311,8 +379,6 @@ struct StickyEncoderEgl {
             }
             nv12_prog = create_shader_program(kNv12ToRgbFS);
             rgba_prog = create_shader_program(kRgbaBlitFS);
-            p010_prog = create_shader_program(kP010ToRgbFS);
-            rgba_hdr_prog = create_shader_program(kRgbaHdrFS);
             if (!nv12_prog || !rgba_prog) {
                 destroy();
                 return false;
@@ -328,22 +394,6 @@ struct StickyEncoderEgl {
             loc_bias_scale = glGetUniformLocation(nv12_prog, "u_bias_scale");
             loc_yuv_mat = glGetUniformLocation(nv12_prog, "u_yuv_to_rgb");
             loc_tex_rgba = glGetUniformLocation(rgba_prog, "u_tex_rgba");
-            if (p010_prog) {
-                loc_p010_y = glGetUniformLocation(p010_prog, "u_tex_y");
-                loc_p010_uv = glGetUniformLocation(p010_prog, "u_tex_uv");
-                loc_p010_bias_scale = glGetUniformLocation(p010_prog, "u_bias_scale");
-                loc_p010_yuv_mat = glGetUniformLocation(p010_prog, "u_yuv_to_rgb");
-                glUseProgram(p010_prog);
-                glUniform1i(loc_p010_y, 0);
-                glUniform1i(loc_p010_uv, 1);
-            }
-            if (rgba_hdr_prog) {
-                loc_hdr_rgba = glGetUniformLocation(rgba_hdr_prog, "u_tex_rgba");
-                loc_hdr_mode = glGetUniformLocation(rgba_hdr_prog, "u_hdr_mode");
-                loc_hdr_sdr_white = glGetUniformLocation(rgba_hdr_prog, "u_sdr_white");
-                glUseProgram(rgba_hdr_prog);
-                glUniform1i(loc_hdr_rgba, 0);
-            }
 
             glUseProgram(nv12_prog);
             glUniform1i(loc_tex_y, 0);
@@ -361,10 +411,12 @@ struct StickyEncoderEgl {
             glBindVertexArray(vao);
             eglSwapInterval(dpy, 0);
             glViewport(0, 0, GLsizei(w), GLsizei(h));
+            EGLSurface prev = bound_surface;
             bound_surface = surface;
             bound_surface_gen = gen;
             bound_w = w;
             bound_h = h;
+            register_bound_surface(prev, surface);
             return true;
         }
         if (bound_surface == surface && bound_surface_gen == gen &&
@@ -382,10 +434,12 @@ struct StickyEncoderEgl {
         }
         eglSwapInterval(dpy, 0);
         glViewport(0, 0, GLsizei(w), GLsizei(h));
+        EGLSurface prev = bound_surface;
         bound_surface = surface;
         bound_surface_gen = gen;
         bound_w = w;
         bound_h = h;
+        register_bound_surface(prev, surface);
         return true;
     }
 
@@ -400,6 +454,7 @@ struct StickyEncoderEgl {
                 eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             }
         }
+        register_bound_surface(bound_surface, EGL_NO_SURFACE);
         bound_surface = EGL_NO_SURFACE;
         bound_surface_gen = 0;
     }
@@ -412,6 +467,17 @@ struct StickyEncoderEgl {
     }
 
     void use_rgba_hdr(video_colorspace cs, float sdr_white_nits) {
+        if (!rgba_hdr_prog) {
+            rgba_hdr_prog = create_shader_program(kRgbaHdrFS);
+            if (rgba_hdr_prog) {
+                loc_hdr_rgba = glGetUniformLocation(rgba_hdr_prog, "u_tex_rgba");
+                loc_hdr_mode = glGetUniformLocation(rgba_hdr_prog, "u_hdr_mode");
+                loc_hdr_sdr_white = glGetUniformLocation(rgba_hdr_prog, "u_sdr_white");
+                glUseProgram(rgba_hdr_prog);
+                glUniform1i(loc_hdr_rgba, 0);
+                active_prog = rgba_hdr_prog;
+            }
+        }
         if (!rgba_hdr_prog) { use_rgba(); return; }
         if (active_prog != rgba_hdr_prog) {
             glUseProgram(rgba_hdr_prog);
@@ -430,6 +496,19 @@ struct StickyEncoderEgl {
     }
 
     void use_p010(video_colorspace cs, video_range_type rng) {
+        if (!p010_prog) {
+            p010_prog = create_shader_program(kP010ToRgbFS);
+            if (p010_prog) {
+                loc_p010_y = glGetUniformLocation(p010_prog, "u_tex_y");
+                loc_p010_uv = glGetUniformLocation(p010_prog, "u_tex_uv");
+                loc_p010_bias_scale = glGetUniformLocation(p010_prog, "u_bias_scale");
+                loc_p010_yuv_mat = glGetUniformLocation(p010_prog, "u_yuv_to_rgb");
+                glUseProgram(p010_prog);
+                glUniform1i(loc_p010_y, 0);
+                glUniform1i(loc_p010_uv, 1);
+                active_prog = p010_prog;
+            }
+        }
         if (!p010_prog) { use_nv12(cs, rng); return; }
         if (active_prog != p010_prog) {
             glUseProgram(p010_prog);
@@ -525,6 +604,7 @@ struct Encoder {
     bool counted_buffer{false};
     std::vector<uint8_t> extra, packet;
     std::deque<QueuedPacket> output_queue;
+    std::vector<std::vector<uint8_t>> packet_pool;
     std::atomic<bool> extra_ready{};
 
     // Zero-copy GPU Surface encoding state (per-thread sticky EGL context -> AMediaCodec ANativeWindow)
@@ -582,11 +662,44 @@ struct Encoder {
     }
 
     void reset_codec() {
-        cleanup_egl();
-        if (codec) {
-            if (started) AMediaCodec_stop(codec);
-            AMediaCodec_delete(codec);
-            codec = nullptr;
+        bool deferred_to_gpu = false;
+        if (egl_display != EGL_NO_DISPLAY && egl_surface != EGL_NO_SURFACE) {
+            if (eglGetCurrentSurface(EGL_DRAW) == egl_surface) {
+                tls_encoder_egl.unbind_surface();
+            } else {
+                // Check if ANY active gpu_encode_thread (Main, Vertical, ISO, Replay) currently has this surface bound.
+                std::lock_guard<std::mutex> lock(g_retired_egl_mtx);
+                auto it = g_bound_surfaces.find(egl_surface);
+                if (it != g_bound_surfaces.end()) {
+                    RetiredEglSurface r{};
+                    r.dpy = egl_display;
+                    r.surface = egl_surface;
+                    r.window = input_window;
+                    r.codec = codec;
+                    r.codec_started = started;
+                    r.owner_tid = it->second;
+                    g_retired_egl.push_back(r);
+                    g_has_retired_egl.store(true, std::memory_order_release);
+                    egl_display = EGL_NO_DISPLAY;
+                    egl_surface = EGL_NO_SURFACE;
+                    egl_config = nullptr;
+                    egl_share_ctx = EGL_NO_CONTEXT;
+                    surface_gen = 0;
+                    input_window = nullptr;
+                    codec = nullptr;
+                    tex_cache.clear();
+                    surface_mode = false;
+                    deferred_to_gpu = true;
+                }
+            }
+        }
+        if (!deferred_to_gpu) {
+            cleanup_egl();
+            if (codec) {
+                if (started) AMediaCodec_stop(codec);
+                AMediaCodec_delete(codec);
+                codec = nullptr;
+            }
         }
         if (budget_reserved) {
             std::lock_guard<std::mutex> lock(codec_budget_mutex);
@@ -600,6 +713,7 @@ struct Encoder {
         has_last_video_dts = false;
         last_video_dts = 0;
         output_queue.clear();
+        packet_pool.clear();
         extra.clear();
         extra_ready.store(false, std::memory_order_release);
     }
@@ -998,6 +1112,10 @@ struct Encoder {
             }
             if (info.size > 0) {
                 QueuedPacket qp{};
+                if (!packet_pool.empty()) {
+                    qp.data = std::move(packet_pool.back());
+                    packet_pool.pop_back();
+                }
                 qp.data.assign(encoded + info.offset, encoded + info.offset + info.size);
                 qp.pts_us = info.presentationTimeUs;
                 qp.keyframe = !audio && (info.flags & AMEDIACODEC_BUFFER_FLAG_KEY_FRAME);
@@ -1010,6 +1128,10 @@ struct Encoder {
 
     bool pop_output_packet(encoder_packet *pkt, bool *received) {
         if (output_queue.empty()) return true;
+        if (packet.capacity() > 0 && packet.capacity() <= 2u * 1024u * 1024u && packet_pool.size() < 8) {
+            packet.clear();
+            packet_pool.push_back(std::move(packet));
+        }
         QueuedPacket qp = std::move(output_queue.front());
         output_queue.pop_front();
         packet = std::move(qp.data);
@@ -1236,12 +1358,11 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     // Return a fence for all texture reads, including when several outputs share this frame.
     texture->android_sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!texture->android_sync) glFinish();
-    glFlush();
+    // eglSwapBuffers implicitly flushes the GL command stream; keep the surface bound on
+    // tls_encoder_egl so subsequent frames hit the sticky fast path without eglMakeCurrent.
     const EGLBoolean swapped = eglSwapBuffers(encoder.egl_display, encoder.egl_surface);
-    // Detach the AMediaCodec EGLSurface while keeping the EGLContext current (EGL_KHR_surfaceless_context)
-    // so control-thread Encoder::cleanup_egl() never destroys an ANativeWindow/BufferQueue still bound here.
-    tls_encoder_egl.unbind_surface();
     if (!swapped) {
+        tls_encoder_egl.unbind_surface();
         return encoder.fail("eglSwapBuffers failed on MediaCodec Surface");
     }
     ++surface_frames;

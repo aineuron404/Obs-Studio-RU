@@ -44,7 +44,9 @@ final class MediaPipeVtuberTracker {
 
     private static final AtomicBoolean sBusy = new AtomicBoolean(false);
     private static final AtomicBoolean sInitAttempted = new AtomicBoolean(false);
-    private static volatile boolean sHandTrackingWanted = true;
+    private static final AtomicBoolean sHandInitAttempted = new AtomicBoolean(false);
+    private static volatile boolean sHandTrackingWanted = false;
+    private static volatile Context sAppCtx;
     private static volatile int sThermalTier = 0;
     private static volatile boolean sInitialized = false;
     private static ExecutorService sExecutor;
@@ -124,6 +126,9 @@ final class MediaPipeVtuberTracker {
 
     static void setHandTrackingWanted(boolean wanted) {
         sHandTrackingWanted = wanted;
+        if (wanted && sInitialized && sHandLandmarker == null && !sHandInitAttempted.get()) {
+            ensureHandLandmarkerLazy();
+        }
         if (!wanted) {
             FaceTrackerManager.TrackingState st = FaceTrackerManager.getState();
             st.handL = 0f;
@@ -171,6 +176,7 @@ final class MediaPipeVtuberTracker {
         if (sInitAttempted.get() || ctx == null) return;
         sInitAttempted.set(true);
         final Context app = ctx.getApplicationContext();
+        sAppCtx = app;
         sExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "OBS-MpVtuber");
             t.setPriority(Thread.NORM_PRIORITY - 1);
@@ -183,16 +189,35 @@ final class MediaPipeVtuberTracker {
             } catch (Throwable t) {
                 Log.w(TAG, "FaceLandmarker unavailable: " + t.getMessage());
             }
-            try {
-                sHandLandmarker = createHandLandmarker(app, true);
-                if (sHandLandmarker == null) sHandLandmarker = createHandLandmarker(app, false);
-            } catch (Throwable t) {
-                Log.w(TAG, "HandLandmarker unavailable: " + t.getMessage());
+            if (sHandTrackingWanted && sHandInitAttempted.compareAndSet(false, true)) {
+                try {
+                    sHandLandmarker = createHandLandmarker(app, true);
+                    if (sHandLandmarker == null) sHandLandmarker = createHandLandmarker(app, false);
+                } catch (Throwable t) {
+                    Log.w(TAG, "HandLandmarker unavailable: " + t.getMessage());
+                }
             }
             sInitialized = (sFaceLandmarker != null);
             Log.i(TAG, "MediaPipe VTuber initialized: face=" + (sFaceLandmarker != null)
                 + " hands=" + (sHandLandmarker != null));
         });
+    }
+
+    private static void ensureHandLandmarkerLazy() {
+        final Context app = sAppCtx != null ? sAppCtx : ObsHost.getAppContext();
+        final ExecutorService exec = sExecutor;
+        if (app == null || exec == null || !sHandInitAttempted.compareAndSet(false, true)) return;
+        try {
+            exec.execute(() -> {
+                if (!sInitialized || sHandLandmarker != null) return;
+                try {
+                    sHandLandmarker = createHandLandmarker(app, true);
+                    if (sHandLandmarker == null) sHandLandmarker = createHandLandmarker(app, false);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Lazy HandLandmarker unavailable: " + t.getMessage());
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private static FaceLandmarker createFaceLandmarker(Context app, boolean useGpu) {
@@ -255,6 +280,9 @@ final class MediaPipeVtuberTracker {
         final long minIntervalMs = Math.max(sThermalTier >= 3 ? 66L : 48L,
             sWorkBudget.intervalMs(21, 21, 1, System.nanoTime(), true));
         if (now - sLastSubmitMs < minIntervalMs) return true;
+        final boolean runHands = (sThermalTier < 2) && sHandTrackingWanted && sHandLandmarker != null && ((++sFrameCounter & 1) == 0);
+        final boolean vmcFreshEarly = state.vmcActive && (System.currentTimeMillis() - state.lastVmcMs) < 1500L;
+        if (vmcFreshEarly && !runHands) return true;
         if (!sBusy.compareAndSet(false, true)) return true;
         sLastSubmitMs = now;
         final long workStartedNs = System.nanoTime();
@@ -330,7 +358,6 @@ final class MediaPipeVtuberTracker {
             }
 
             final int[] pixels = sRgbStaging;
-            final boolean runHands = (sThermalTier < 2) && sHandTrackingWanted && sHandLandmarker != null && ((++sFrameCounter & 1) == 0);
             sExecutor.execute(() -> {
                 try {
                     if (sReusableBitmap == null || sReusableBitmap.isRecycled() || sReusableW != outW || sReusableH != outH) {
@@ -646,20 +673,30 @@ final class MediaPipeVtuberTracker {
     static synchronized void shutdown() {
         sInitialized = false;
         sInitAttempted.set(false);
+        sHandInitAttempted.set(false);
+        final FaceLandmarker faceToClose = sFaceLandmarker;
+        final HandLandmarker handToClose = sHandLandmarker;
+        final Bitmap bmpToRecycle = sReusableBitmap;
+        sFaceLandmarker = null;
+        sHandLandmarker = null;
+        sReusableBitmap = null;
         ExecutorService exec = sExecutor;
         sExecutor = null;
         if (exec != null) {
             exec.execute(() -> {
-                try { if (sFaceLandmarker != null) sFaceLandmarker.close(); } catch (Throwable ignored) {}
-                try { if (sHandLandmarker != null) sHandLandmarker.close(); } catch (Throwable ignored) {}
-                sFaceLandmarker = null;
-                sHandLandmarker = null;
-                if (sReusableBitmap != null && !sReusableBitmap.isRecycled()) {
-                    sReusableBitmap.recycle();
-                    sReusableBitmap = null;
+                try { if (faceToClose != null) faceToClose.close(); } catch (Throwable ignored) {}
+                try { if (handToClose != null) handToClose.close(); } catch (Throwable ignored) {}
+                if (bmpToRecycle != null && !bmpToRecycle.isRecycled()) {
+                    bmpToRecycle.recycle();
                 }
             });
             exec.shutdown();
+        } else {
+            try { if (faceToClose != null) faceToClose.close(); } catch (Throwable ignored) {}
+            try { if (handToClose != null) handToClose.close(); } catch (Throwable ignored) {}
+            if (bmpToRecycle != null && !bmpToRecycle.isRecycled()) {
+                bmpToRecycle.recycle();
+            }
         }
     }
 

@@ -25,7 +25,7 @@ public final class CaptureService extends Service {
         MIC_CONFIG = "org.obsandroid.port.MIC_CONFIG", UVC_CONFIG = "org.obsandroid.port.UVC_CONFIG",
         STOP_SCREEN = "org.obsandroid.port.STOP_SCREEN", SCREEN_AUDIO = "org.obsandroid.port.SCREEN_AUDIO", STREAM_KEEPALIVE = "org.obsandroid.port.STREAM_KEEPALIVE",
         SESSION_KEEPALIVE = "org.obsandroid.port.SESSION_KEEPALIVE";
-    static volatile boolean cameraActive, cameraDesired, microphoneActive, screenActive, uvcActive, qtBroadcastActive, sessionBgActive;
+    static volatile boolean cameraActive, cameraDesired, microphoneActive, screenActive, screenProducing, uvcActive, qtBroadcastActive, sessionBgActive;
     private static volatile boolean nativeShutdownRequested;
     private static volatile CaptureService instance;
     private CameraController camera;
@@ -48,6 +48,7 @@ public final class CaptureService extends Service {
     private AudioDeviceCallback audioHotplugCb;
     private boolean audioHotplugPrimed;
     private boolean foregroundStarted;
+    private boolean specialUseTimedOut;
     private int activeForegroundTypes;
     private int cameraRetryAttempt;
     private final java.util.Map<String, Integer> micFailures = new java.util.HashMap<>();
@@ -145,7 +146,7 @@ public final class CaptureService extends Service {
     }
 
     static boolean outputBusy() {
-        if (qtBroadcastActive || screenActive || uvcActive || nativeShutdownRequested) return true;
+        if (qtBroadcastActive || screenProducing || uvcActive || nativeShutdownRequested) return true;
         try { return NativeBridge.hasActiveVideoOutputs(); }
         catch (Throwable unavailable) { return true; }
     }
@@ -244,6 +245,7 @@ public final class CaptureService extends Service {
             catch (Throwable error) { Log.e("ObsCaptureService", "Microphone shutdown", error); }
         }
         screenActive = false;
+        screenProducing = false;
         if (oldScreen != null) {
             try { oldScreen.stop(); }
             catch (Throwable error) { Log.e("ObsCaptureService", "Screen/audio shutdown", error); }
@@ -317,6 +319,7 @@ public final class CaptureService extends Service {
             svc.endProjection();
             return;
         }
+        screenProducing = video || audio;
         svc.screen.setVideoEnabled(video);
         svc.screen.setAudioEnabled(audio);
         svc.screen.setMaxDimension(maxDim);
@@ -329,6 +332,7 @@ public final class CaptureService extends Service {
             screen = null;
         }
         screenActive = false;
+        screenProducing = false;
         stopScreenAsync(previous);
         ScreenCaptureController.captureStopped(false);
         foreground();
@@ -492,7 +496,8 @@ public final class CaptureService extends Service {
             stopSelf();
             return;
         }
-        int specialFlag = android.os.Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        int specialFlag = (android.os.Build.VERSION.SDK_INT >= 34 && !specialUseTimedOut)
+            ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         // Include SPECIAL_USE upfront alongside hardware/broadcast FGS types on API 34+ so transitioning
         // to background or toggling broadcast/recording never triggers a background FGS type mutation.
         // Also retain already-acquired CAMERA capability while projection/broadcast is running so
@@ -649,6 +654,7 @@ public final class CaptureService extends Service {
                 }
             } else if ("screen".equals(source) && (controller == null || controller == screen)) {
                 screenActive = false;
+                screenProducing = false;
                 ScreenController s;
                 synchronized (producerLock) { s = screen; screen = null; }
                 stopScreenAsync(s);
@@ -689,15 +695,22 @@ public final class CaptureService extends Service {
                 foreground();
                 return START_NOT_STICKY;
             }
+            boolean disablingOnly = (CAMERA_CONFIG.equals(action) || MIC_CONFIG.equals(action))
+                && !intent.getBooleanExtra("enabled", true);
             if (sleeping) {
-                if (CAMERA_RECOVER.equals(action) && !outputBusy()) return START_NOT_STICKY;
-                wakeInputs();
+                if (CAMERA_RECOVER.equals(action) && !outputBusy()) {
+                    if (!foregroundStarted) satisfyForegroundBeforeStop();
+                    return START_NOT_STICKY;
+                }
+                if (!disablingOnly) wakeInputs();
             }
             if (!visibleStudio && !main.hasCallbacks(idleCheck)) main.postDelayed(idleCheck, PREVIEW_GRACE_MS);
             if (CAMERA_RECOVER.equals(action)) {
                 if (routedCameraMode) {
                     if (cameraDesired && !cameraActive) {
                         cameraActive = true;
+                        foreground();
+                    } else if (!foregroundStarted) {
                         foreground();
                     }
                     cameraGroup.recover();
@@ -706,17 +719,22 @@ public final class CaptureService extends Service {
                 if (cameraDesired && (!cameraActive || camera == null)) {
                     cameraRetryAttempt = 0;
                     attemptCameraReconnect();
+                } else if (!foregroundStarted) {
+                    foreground();
                 }
                 return START_NOT_STICKY;
             }
             if (CAMERA_RECONFIGURE.equals(action)) {
                 if (routedCameraMode) {
+                    if (!foregroundStarted) foreground();
                     cameraGroup.reopen();
                     return START_NOT_STICKY;
                 }
                 if (cameraDesired && cameraActive && camera != null) {
                     cameraRetryAttempt = 0;
                     startCameraControllerLocked(currentCameraId, currentZoom, currentExposure);
+                } else if (!foregroundStarted) {
+                    foreground();
                 }
                 return START_NOT_STICKY;
             }
@@ -736,11 +754,16 @@ public final class CaptureService extends Service {
                     if (enabled && !cameraActive) {
                         cameraActive = true;
                         foreground();
+                    } else if (!foregroundStarted) {
+                        foreground();
                     }
                     cameraGroup.update(enabled ? devId : "[]");
                     return START_NOT_STICKY;
                 }
-                if (routedCameraMode) return START_NOT_STICKY;
+                if (routedCameraMode) {
+                    if (!foregroundStarted) foreground();
+                    return START_NOT_STICKY;
+                }
                 float zoom = intent.getFloatExtra("zoom", 1.0f);
                 int exposure = intent.getIntExtra("exposure", 0);
                 if (!enabled) {
@@ -891,6 +914,7 @@ public final class CaptureService extends Service {
                 Intent consent = intent.getParcelableExtra("consent");
                 if (consent == null) throw new IllegalArgumentException("A fresh MediaProjection consent is required");
                 screenActive = true;
+                screenProducing = true;
                 try {
                     foreground();
                     final ScreenController[] ref = new ScreenController[1];
@@ -904,6 +928,7 @@ public final class CaptureService extends Service {
                     ScreenController previous;
                     synchronized (producerLock) { previous = screen; screen = null; }
                     screenActive = false;
+                    screenProducing = false;
                     stopScreenAsync(previous);
                     ScreenCaptureController.captureStopped(true);
                     foreground();
@@ -923,7 +948,12 @@ public final class CaptureService extends Service {
                 currentExposure = intent.getIntExtra("ev", 0);
                 camera.setExposure(currentExposure);
             }
-        } catch (Exception error) { Log.e("ObsCaptureService", "Capture service command error", error); }
+        } catch (Exception error) {
+            Log.e("ObsCaptureService", "Capture service command error", error);
+        }
+        if (!foregroundStarted) {
+            foreground();
+        }
         return START_NOT_STICKY;
     }
     @Override public void onTimeout(int startId) {
@@ -949,6 +979,7 @@ public final class CaptureService extends Service {
         }
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) != 0 && screenActive) {
             screenActive = false;
+            screenProducing = false;
             ScreenCaptureController.captureStopped(false);
             ScreenController oldSc;
             synchronized (producerLock) { oldSc = screen; screen = null; }
@@ -956,6 +987,7 @@ public final class CaptureService extends Service {
         }
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) != 0) {
             sessionBgActive = false;
+            specialUseTimedOut = true;
             // On Android 15+/targetSdk 36, keeping FGS alive with only SPECIAL_USE after SPECIAL_USE timed out
             // triggers ForegroundServiceDidNotStopInTimeException. Stop cleanly unless a non-expired HW FGS remains.
             if (!cameraActive && !microphoneActive && !screenActive) {
@@ -980,7 +1012,7 @@ public final class CaptureService extends Service {
             cameraGroup.stop();
         }
         cameraDesired = false;
-        cameraActive = microphoneActive = screenActive = uvcActive = false;
+        cameraActive = microphoneActive = screenActive = screenProducing = uvcActive = false;
         qtBroadcastActive = false;
         sessionBgActive = false;
         foregroundStarted = false;

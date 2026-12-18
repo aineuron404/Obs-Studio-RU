@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ffmpeg-output.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs-module.h>
 #include <util/platform.h>
 #include <util/platform-android.h>
@@ -23,7 +26,7 @@ extern "C" {
 #include <vector>
 
 namespace {
-constexpr size_t maxQueue = 128 * 1024 * 1024;
+constexpr size_t maxQueue = 48 * 1024 * 1024;
 struct Packet {
     std::vector<uint8_t> bytes;
     int64_t pts{}, dts{};
@@ -36,6 +39,7 @@ using PacketRef = std::shared_ptr<Packet>;
 struct MuxFile {
     AVFormatContext *format{};
     AVIOContext *custom{};
+    AVPacket *reusablePkt{};
     int fd{-1};
     std::array<int, 6> audioIndex{{-1, -1, -1, -1, -1, -1}};
     int64_t origin{};
@@ -97,25 +101,36 @@ struct MuxFile {
         }
         AVDictionary *options = nullptr;
         if (name == "hls") { av_dict_set(&options, "hls_time", "2", 0); av_dict_set(&options, "hls_list_size", "0", 0); }
+        else if (name == "mp4" || name == "mov") { av_dict_set(&options, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0); }
         int result = avformat_write_header(format, &options); av_dict_free(&options);
-        header = result >= 0; return header;
+        if (result >= 0) reusablePkt = av_packet_alloc();
+        header = result >= 0 && reusablePkt != nullptr;
+        return header;
     }
-    bool write(const Packet &packet) {
-        int index = packet.video ? 0 : packet.track >= 0 && packet.track < 6 ? audioIndex[packet.track] : -1;
-        if (index < 0 || packet.usec() < origin) return true;
-        auto *data = av_packet_alloc(); if (!data) return false;
-        if (av_new_packet(data, int(packet.bytes.size())) < 0) { av_packet_free(&data); return false; }
-        memcpy(data->data, packet.bytes.data(), packet.bytes.size()); data->stream_index = index;
+    bool writeRaw(const uint8_t *bytes, size_t size, int64_t pts, int64_t dts, int num, int den, int track, bool video, bool key) {
+        int index = video ? 0 : (track >= 0 && track < 6 ? audioIndex[track] : -1);
+        const AVRational srcTb{num > 0 ? num : 1, den > 0 ? den : 1};
+        const int64_t usec = av_rescale_q(dts, srcTb, AV_TIME_BASE_Q);
+        if (index < 0 || usec < origin || !reusablePkt) return true;
+        av_packet_unref(reusablePkt);
+        if (av_new_packet(reusablePkt, int(size)) < 0) return false;
+        memcpy(reusablePkt->data, bytes, size);
+        reusablePkt->stream_index = index;
         auto timebase = format->streams[index]->time_base;
         const int64_t originTicks = av_rescale_q(origin, AV_TIME_BASE_Q, timebase);
-        const AVRational srcTb{packet.num > 0 ? packet.num : 1, packet.den};
-        data->pts = av_rescale_q(packet.pts, srcTb, timebase) - originTicks;
-        data->dts = av_rescale_q(packet.dts, srcTb, timebase) - originTicks;
-        if (packet.key) data->flags |= AV_PKT_FLAG_KEY;
-        int result = av_interleaved_write_frame(format, data); av_packet_free(&data); return result >= 0;
+        reusablePkt->pts = av_rescale_q(pts, srcTb, timebase) - originTicks;
+        reusablePkt->dts = av_rescale_q(dts, srcTb, timebase) - originTicks;
+        if (key) reusablePkt->flags |= AV_PKT_FLAG_KEY;
+        int result = av_interleaved_write_frame(format, reusablePkt);
+        return result >= 0;
+    }
+    bool write(const Packet &packet) {
+        return writeRaw(packet.bytes.data(), packet.bytes.size(), packet.pts, packet.dts,
+                        packet.num, packet.den, packet.track, packet.video, packet.key);
     }
     bool close() {
         bool ok = !header || av_write_trailer(format) >= 0; header = false;
+        if (reusablePkt) { av_packet_free(&reusablePkt); reusablePkt = nullptr; }
         if (custom) { avio_flush(custom); if (custom->error < 0) ok = false; av_freep(&custom->buffer); avio_context_free(&custom); }
         else if (format && format->pb) { if (avio_closep(&format->pb) < 0) ok = false; }
         if (fd >= 0) { if (fsync(fd) != 0) ok = false; ::close(fd); fd = -1; }
@@ -131,6 +146,11 @@ struct Output {
     std::condition_variable ready;
     std::deque<PacketRef> packets;
     std::vector<PacketRef> saveJob;
+#ifdef OBS_RUST_CORE
+    ObsRustRing *rustRing{};
+    ObsRustSnapshot rustSaveJob{};
+    bool hasRustSaveJob{};
+#endif
     std::thread worker;
     std::string path, lastReplay;
     std::atomic<uint64_t> bytes{};
@@ -138,10 +158,47 @@ struct Output {
     int64_t duration{20 * AV_TIME_BASE};
     bool accepting{}, stopping{}, failed{}, saving{};
 
+    ~Output() {
+#ifdef OBS_RUST_CORE
+        if (hasRustSaveJob) { obs_rust_snapshot_free(&rustSaveJob); hasRustSaveJob = false; }
+        if (rustRing) { obs_rust_ring_destroy(rustRing); rustRing = nullptr; }
+#endif
+    }
+
     void run() {
         bool ok = true;
         if (replay) {
             for (;;) {
+#ifdef OBS_RUST_CORE
+                ObsRustSnapshot rjob{};
+                bool haveJob = false;
+                std::string destination;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    ready.wait(lock, [&] { return stopping || hasRustSaveJob; });
+                    if (!hasRustSaveJob && stopping) break;
+                    rjob = rustSaveJob;
+                    rustSaveJob = {};
+                    hasRustSaveJob = false;
+                    haveJob = true;
+                    destination = path;
+                }
+                MuxFile file;
+                bool saved = false;
+                if (haveJob && rjob.packet_count > 0 && rjob.packets && rjob.payload) {
+                    const auto &first = rjob.packets[0];
+                    const AVRational ftb{first.tb_num > 0 ? first.tb_num : 1, first.tb_den > 0 ? first.tb_den : 1};
+                    const int64_t startUsec = av_rescale_q(first.dts_us, ftb, AV_TIME_BASE_Q);
+                    saved = file.open(output, destination, startUsec);
+                    for (size_t i = 0; i < rjob.packet_count && saved; ++i) {
+                        const auto &p = rjob.packets[i];
+                        saved = file.writeRaw(rjob.payload + p.offset, p.size, p.pts_us, p.dts_us,
+                                              p.tb_num, p.tb_den, p.track, (p.flags & 1u) == 0, (p.flags & 2u) != 0);
+                    }
+                    saved = file.close() && saved;
+                }
+                if (haveJob) obs_rust_snapshot_free(&rjob);
+#else
                 std::vector<PacketRef> job; std::string destination;
                 { std::unique_lock<std::mutex> lock(mutex); ready.wait(lock, [&] { return stopping || !saveJob.empty(); });
                   if (saveJob.empty() && stopping) break; job.swap(saveJob); destination = path; }
@@ -149,6 +206,7 @@ struct Output {
                 bool saved = !job.empty() && file.open(output, destination, job.front()->usec());
                 for (auto &packet : job) if (saved) saved = file.write(*packet);
                 saved = file.close() && saved;
+#endif
                 { std::lock_guard<std::mutex> lock(mutex); if (saved) lastReplay = destination; saving = false; }
                 if (saved) { calldata_t event; calldata_init(&event); signal_handler_signal(obs_output_get_signal_handler(output), "saved", &event); calldata_free(&event); }
                 else obs_output_set_last_error(output, "No se pudo guardar el replay");
@@ -169,7 +227,13 @@ struct Output {
             }
             ok = file.close() && opened && ok;
         }
-        { std::lock_guard<std::mutex> lock(mutex); accepting = false; ok = ok && !failed; packets.clear(); buffered = 0; }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            accepting = false; ok = ok && !failed; packets.clear(); buffered = 0;
+#ifdef OBS_RUST_CORE
+            if (rustRing) obs_rust_ring_clear(rustRing);
+#endif
+        }
         if (!ok) obs_output_set_last_error(output, "Error de escritura o límite de memoria del muxer Android");
         obs_output_signal_stop(output, ok ? OBS_OUTPUT_SUCCESS : OBS_OUTPUT_ERROR);
     }
@@ -184,9 +248,14 @@ void stop(void *data, uint64_t) {
 void save(void *data, calldata_t *) {
     auto *self = static_cast<Output *>(data);
     std::lock_guard<std::mutex> lock(self->mutex);
-    if (!self->accepting || self->saving || self->packets.empty()) return;
+    if (!self->accepting || self->saving) return;
+#ifdef OBS_RUST_CORE
+    if (!self->rustRing || obs_rust_ring_stats(self->rustRing).packet_count == 0) return;
+#else
+    if (self->packets.empty()) return;
     auto first = std::find_if(self->packets.begin(), self->packets.end(), [](auto &p) { return p->video && p->key; });
     if (first == self->packets.end()) return;
+#endif
     auto *settings = obs_output_get_settings(self->output);
     std::string directory = obs_data_get_string(settings, "directory");
     std::string extension = obs_data_get_string(settings, "extension");
@@ -196,7 +265,16 @@ void save(void *data, calldata_t *) {
     os_mkdirs(directory.c_str());
     self->path = directory + "/Replay_" + std::to_string(os_gettime_ns()) + "." + extension;
     obs_data_release(settings);
+#ifdef OBS_RUST_CORE
+    ObsRustSnapshot snap{};
+    if (!obs_rust_ring_snapshot(self->rustRing, 0, &snap)) return;
+    self->rustSaveJob = snap;
+    self->hasRustSaveJob = true;
+    self->saving = true;
+    self->ready.notify_one();
+#else
     self->saveJob.assign(first, self->packets.end()); self->saving = true; self->ready.notify_one();
+#endif
 }
 }
 void android_ffmpeg_outputs_register() {
@@ -226,7 +304,20 @@ void android_ffmpeg_outputs_register() {
         self->memoryLimit = size_t(std::clamp<int64_t>(obs_data_get_int(settings, "max_size_mb"), 16, 128)) * 1024 * 1024;
         obs_data_release(settings);
         if (!self->replay && self->path.empty()) return false;
-        { std::lock_guard<std::mutex> lock(self->mutex); self->packets.clear(); self->buffered = 0; self->failed = self->stopping = false; self->accepting = true; self->bytes = 0; }
+        {
+            std::lock_guard<std::mutex> lock(self->mutex);
+            self->packets.clear(); self->buffered = 0; self->failed = self->stopping = false; self->accepting = true; self->bytes = 0;
+#ifdef OBS_RUST_CORE
+            if (self->replay) {
+                if (!self->rustRing) {
+                    self->rustRing = obs_rust_ring_create(self->memoryLimit, 65536, self->duration);
+                } else {
+                    obs_rust_ring_clear(self->rustRing);
+                    obs_rust_ring_set_limits(self->rustRing, self->memoryLimit, self->duration);
+                }
+            }
+#endif
+        }
         if (!obs_output_begin_data_capture(self->output, 0)) { std::lock_guard<std::mutex> lock(self->mutex); self->accepting = false; return false; }
         self->worker = std::thread([self] { self->run(); }); return true;
     };
@@ -235,20 +326,46 @@ void android_ffmpeg_outputs_register() {
         auto *self = static_cast<Output *>(data);
         if (!packet) { std::lock_guard<std::mutex> lock(self->mutex); self->failed = self->stopping = true; self->ready.notify_one(); return; }
         if (!packet->data || !packet->size || packet->timebase_den <= 0) return;
+        const int num = packet->timebase_num > 0 ? int(packet->timebase_num) : 1;
+        const int den = int(packet->timebase_den);
+        const bool isAudio = packet->type != OBS_ENCODER_VIDEO;
+        const bool key = !isAudio && packet->keyframe;
+#ifdef OBS_RUST_CORE
+        if (self->replay) {
+            std::lock_guard<std::mutex> lock(self->mutex);
+            if (!self->accepting || !self->rustRing) return;
+            // Store raw pts/dts ticks + tb_num/tb_den; compute usec inside ringbuf via pts_us?
+            // Ring time-window pruning compares pts_us in microseconds; store pts/dts in raw ticks
+            // only if we pass usec! Wait: writeRaw needs pts & dts in srcTb ticks -> pass pts_us=usec?
+            // Use av_rescale_q for time-window pruning? Let's pass pts_us = pts_usec, dts_us = dts_usec
+            // with tb_num = 1, tb_den = AV_TIME_BASE so BOTH ringbuf time pruning AND writeRaw are exact!
+            const AVRational srcTb{num, den};
+            const int64_t ptsUs = av_rescale_q(packet->pts, srcTb, AV_TIME_BASE_Q);
+            const int64_t dtsUs = av_rescale_q(packet->dts, srcTb, AV_TIME_BASE_Q);
+            obs_rust_ring_push(self->rustRing, packet->data, packet->size,
+                               ptsUs, dtsUs, 1, AV_TIME_BASE,
+                               int32_t(packet->track_idx), isAudio, key);
+            // Fix: DO NOT notify worker here in replay mode (eliminates 107 spurious wakeups/sec!)
+            return;
+        }
+#endif
         auto copy = std::make_shared<Packet>(); copy->bytes.assign(packet->data, packet->data + packet->size);
         copy->pts = packet->pts; copy->dts = packet->dts;
-        copy->num = packet->timebase_num > 0 ? int(packet->timebase_num) : 1;
-        copy->den = int(packet->timebase_den); copy->track = int(packet->track_idx);
-        copy->video = packet->type == OBS_ENCODER_VIDEO; copy->key = packet->keyframe;
+        copy->num = num; copy->den = den; copy->track = int(packet->track_idx);
+        copy->video = !isAudio; copy->key = key;
+        bool shouldNotify = false;
         { std::lock_guard<std::mutex> lock(self->mutex); if (!self->accepting) return;
           self->buffered += copy->bytes.size(); self->packets.push_back(copy);
           if (self->replay) {
               while (!self->packets.empty() && (self->buffered > self->memoryLimit || copy->usec() - self->packets.front()->usec() > self->duration)) {
                   self->buffered -= self->packets.front()->bytes.size(); self->packets.pop_front();
               }
-          } else if (self->buffered > maxQueue) { self->failed = self->stopping = true; self->accepting = false; }
+          } else {
+              if (self->buffered > maxQueue) { self->failed = self->stopping = true; self->accepting = false; }
+              shouldNotify = true;
+          }
         }
-        self->ready.notify_one();
+        if (shouldNotify) self->ready.notify_one();
     };
     info.get_total_bytes = [](void *data) { return static_cast<Output *>(data)->bytes.load(); };
     info.get_defaults = [](obs_data_t *data) { obs_data_set_default_int(data, "max_time_sec", 20); obs_data_set_default_int(data, "max_size_mb", 64); obs_data_set_default_string(data, "extension", "mkv"); };

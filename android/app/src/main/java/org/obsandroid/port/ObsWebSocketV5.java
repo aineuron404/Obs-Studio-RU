@@ -27,6 +27,7 @@ final class ObsWebSocketV5 {
     private static final int MAX_FRAME_BYTES = 131072;
 
     private static final AtomicInteger sessions = new AtomicInteger();
+    private static final SecureRandom SHARED_RNG = new SecureRandom();
 
     static void handleSession(Socket sock, InputStream in, OutputStream out,
                               String wsKey, String sessionPassword, boolean jsonSubprotocol) {
@@ -73,7 +74,7 @@ final class ObsWebSocketV5 {
                 if (!identified && now - started > 10_000_000_000L) break;
                 if (identified && now - lastPong > 45_000_000_000L) break;
                 if (identified && now - lastPing > 15_000_000_000L) {
-                    new SecureRandom().nextBytes(pingPayload);
+                    SHARED_RNG.nextBytes(pingPayload);
                     sendFrame(out, 0x9, pingPayload); lastPing = now;
                 }
                 if (identified && now >= nextState) {
@@ -488,9 +489,19 @@ final class ObsWebSocketV5 {
         if (masked && !readFully(in, mask, 4)) return null;
         byte[] payload = new byte[(int) len];
         if (len > 0 && !readFully(in, payload, (int) len)) return null;
-        if (masked) {
-            for (int i = 0; i < payload.length; ++i) {
-                payload[i] ^= mask[i & 3];
+        if (masked && payload.length > 0) {
+            boolean unmasked = false;
+            if (payload.length >= 64) {
+                int maskLe = (mask[0] & 0xFF) | ((mask[1] & 0xFF) << 8)
+                        | ((mask[2] & 0xFF) << 16) | ((mask[3] & 0xFF) << 24);
+                try {
+                    unmasked = NativeBridge.rustWsMaskInplace(payload, payload.length, maskLe);
+                } catch (LinkageError fallback) {
+                    unmasked = false;
+                }
+            }
+            if (!unmasked) {
+                for (int i = 0; i < payload.length; ++i) payload[i] ^= mask[i & 3];
             }
         }
         socket.setSoTimeout(500);
@@ -521,21 +532,24 @@ final class ObsWebSocketV5 {
     }
 
     private static void sendFrame(OutputStream out, int opcode, byte[] payload) throws IOException {
-        out.write(0x80 | (opcode & 0x0F));
         int len = payload.length;
+        int hdrLen = (len < 126) ? 2 : (len <= 65535 ? 4 : 10);
+        byte[] packet = new byte[hdrLen + len];
+        packet[0] = (byte) (0x80 | (opcode & 0x0F));
         if (len < 126) {
-            out.write(len);
+            packet[1] = (byte) len;
         } else if (len <= 65535) {
-            out.write(126);
-            out.write((len >> 8) & 0xFF);
-            out.write(len & 0xFF);
+            packet[1] = 126;
+            packet[2] = (byte) ((len >> 8) & 0xFF);
+            packet[3] = (byte) (len & 0xFF);
         } else {
-            out.write(127);
-            for (int i = 7; i >= 0; --i) {
-                out.write((int) (((long) len >>> (i * 8)) & 0xFF));
+            packet[1] = 127;
+            for (int i = 0; i < 8; ++i) {
+                packet[2 + i] = (byte) (((long) len >>> ((7 - i) * 8)) & 0xFF);
             }
         }
-        if (len > 0) out.write(payload);
+        if (len > 0) System.arraycopy(payload, 0, packet, hdrLen, len);
+        out.write(packet);
         out.flush();
     }
 

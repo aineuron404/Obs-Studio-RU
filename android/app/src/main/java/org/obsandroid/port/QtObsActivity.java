@@ -240,6 +240,12 @@ public final class QtObsActivity extends QtActivity {
         return NdiDiscoveryManager.listMdnsSources();
     }
 
+    public static String listOmtMdnsSources() {
+        Context ctx = sAppCtx != null ? sAppCtx : sInstance;
+        if (ctx != null) NdiDiscoveryManager.startDiscovery(ctx);
+        return NdiDiscoveryManager.listOmtMdnsSources();
+    }
+
     public static void setBroadcastKeepalive(boolean active) {
         if (active) StudioIdle.outputStarting();
         Context ctx = sAppCtx != null ? sAppCtx : sInstance;
@@ -830,7 +836,7 @@ public final class QtObsActivity extends QtActivity {
         LiveGraphicsManager.init(this);
         PtzControlManager.init(this);
         DeviceDiagnostics.applyReplayBudgetForDevice(this);
-        NdiDiscoveryManager.startDiscovery(this);
+        NdiDiscoveryManager.initContext(this);
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             PluginInstaller.syncExternalDropInPlugins(this);
             NdiDiscoveryManager.syncExternalDropInNdiLib(this);
@@ -919,6 +925,7 @@ public final class QtObsActivity extends QtActivity {
             NativeBridge.quiesceCallbacks();
             CaptureService.prepareForNativeShutdown();
             FloatingSceneOverlay.hide();
+            FloatingChatOverlay.hide();
             WebRemoteServer.stop();
             FaceTrackerManager.stopVmcReceiver();
             FaceTrackerManager.stopBackgroundFrontCamera();
@@ -929,12 +936,14 @@ public final class QtObsActivity extends QtActivity {
             BrowserSourceManager.destroyAll();
             NativeChatManager.destroyAll();
             CustomBrowserDockManager.destroyAll();
+            CustomBrowserDockManager.shutdownForQtExit();
             ExternalDisplayManager.stop(this);
             ThermalController.stop();
             stopService(new Intent(this, CaptureService.class));
             NativeBridge.prepareUiSwitch();
             ObsHost.switchUiProcess(this, targetMode);
         } catch (Throwable t) {
+            ObsHost.cancelUiSwitch();
             Log.e("QtObsActivity", "Failed to restart into " + targetMode, t);
             Toast.makeText(this, "No se pudo reiniciar OBS: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -951,6 +960,7 @@ public final class QtObsActivity extends QtActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        try { NativeBridge.setAppForeground(true); } catch (Throwable ignored) {}
         StudioIdle.visible(true);
         CustomBrowserDockManager.onActivityPaused(false);
         FloatingSceneOverlay.onAppForegrounded(this);
@@ -971,6 +981,7 @@ public final class QtObsActivity extends QtActivity {
 
     @Override
     protected void onPause() {
+        try { NativeBridge.setAppForeground(false); } catch (Throwable ignored) {}
         StudioIdle.visible(false);
         CustomBrowserDockManager.onActivityPaused(true);
         try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
@@ -1036,6 +1047,7 @@ public final class QtObsActivity extends QtActivity {
             ExternalDisplayManager.stop(this);
             ThermalController.stop();
         }
+        ObsHost.clearIfMatches(this);
         if (sInstance == this) sInstance = null;
         super.onDestroy();
         if (finishing) {

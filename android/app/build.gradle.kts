@@ -4,10 +4,12 @@ plugins {
 val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(false)
 val withVoice = providers.gradleProperty("withMobileVoice").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
-val excludeProprietary = providers.gradleProperty("excludeProprietary").map(String::toBoolean).orElse(false)
+val isReleaseRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+val allowProprietaryRelease = providers.gradleProperty("allowProprietaryRelease").map(String::toBoolean).orElse(false)
+val excludeProprietary = providers.gradleProperty("excludeProprietary").map(String::toBoolean)
+    .orElse(isReleaseRequested && !allowProprietaryRelease.get())
 val localNdiExists = file("../../out/android/jniLibs/arm64-v8a/libndi.so").isFile
 val withNdi = providers.gradleProperty("withNdi").map(String::toBoolean).orElse(!excludeProprietary.get() && localNdiExists)
-val isReleaseRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 val isRegressionApp = providers.gradleProperty("egmRegressionApp").orNull == "true"
 val qt6AndroidDir = providers.gradleProperty("qt6AndroidDir")
     .orElse(providers.environmentVariable("QT6_ANDROID_DIR"))
@@ -64,7 +66,12 @@ android {
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
         externalNativeBuild { cmake {
             arguments += "-DOBS_ALPHA_SCALAR=" + if (providers.gradleProperty("obsAlphaScalar").orNull == "true") "ON" else "OFF"
-            arguments += "-DOBS_RUST_MEDIA=" + if (providers.gradleProperty("obsRustMedia").orNull == "true") "ON" else "OFF"
+            val obsRustMediaProp = providers.gradleProperty("obsRustMedia").orNull
+            arguments += "-DOBS_RUST_MEDIA=" + when (obsRustMediaProp) {
+                "true", "ON" -> "ON"
+                "false", "OFF" -> "OFF"
+                else -> "AUTO"
+            }
             arguments += "-DOBS_RUST_LEVELS=" + if (providers.gradleProperty("obsRustLevels").orNull == "true") "ON" else "OFF"
             arguments += listOf("-DOBS_ANDROID_PGO_MODE=$obsPgoMode", "-DOBS_ANDROID_PGO_PROFILE=$obsPgoProfile")
         } }

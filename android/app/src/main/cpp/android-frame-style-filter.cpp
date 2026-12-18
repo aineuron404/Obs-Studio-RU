@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 
 namespace {
 
@@ -197,6 +198,7 @@ struct FrameStyleFilter {
 	gs_texrender_t *blur_h_tr{nullptr};
 	gs_texrender_t *blur_v_tr{nullptr};
 
+	std::mutex settings_mutex;
 	int shape_mode{0};
 	float corner_pct{14.0f};
 	float border_width{6.0f};
@@ -311,6 +313,7 @@ obs_properties_t *frame_get_properties(void *)
 void frame_update(void *data, obs_data_t *s)
 {
 	auto *f = static_cast<FrameStyleFilter *>(data);
+	std::lock_guard<std::mutex> lock(f->settings_mutex);
 	f->shape_mode = std::clamp(int(obs_data_get_int(s, "shape")), 0, 3);
 	f->corner_pct = std::clamp(float(obs_data_get_int(s, "corner_radius")), 0.0f, 50.0f);
 	f->border_width = std::clamp(float(obs_data_get_int(s, "border_width")), 0.0f, 48.0f);
@@ -502,8 +505,19 @@ void frame_video_render(void *data, gs_effect_t *)
 
 	// Fast 1-pass path when source_blur is 0: OBS_SOURCE_SRGB ensures matched
 	// GL_DECODE_EXT read + GL_FRAMEBUFFER_SRGB write (zero gamma washout on Adreno).
-	if (f->source_blur_pct < 0.5f) {
-		set_frame_uniforms(f, sw, sh, ow, oh);
+	float blur_pct = 0.0f;
+	{
+		std::lock_guard<std::mutex> lock(f->settings_mutex);
+		blur_pct = f->source_blur_pct;
+	}
+	if (blur_pct < 0.5f) {
+		if (f->src_tr) { gs_texrender_destroy(f->src_tr); f->src_tr = nullptr; }
+		if (f->blur_h_tr) { gs_texrender_destroy(f->blur_h_tr); f->blur_h_tr = nullptr; }
+		if (f->blur_v_tr) { gs_texrender_destroy(f->blur_v_tr); f->blur_v_tr = nullptr; }
+		{
+			std::lock_guard<std::mutex> lock(f->settings_mutex);
+			set_frame_uniforms(f, sw, sh, ow, oh);
+		}
 		gs_blend_state_push();
 		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 		obs_source_process_filter_tech_end(f->context, f->effect, ow, oh, "DrawFrame");
@@ -588,7 +602,10 @@ void frame_video_render(void *data, gs_effect_t *)
 
 	// Final SDF Frame + Border + Shadow pass directly to current OBS render target
 	gs_enable_framebuffer_srgb(true);
-	set_frame_uniforms(f, sw, sh, ow, oh);
+	{
+		std::lock_guard<std::mutex> lock(f->settings_mutex);
+		set_frame_uniforms(f, sw, sh, ow, oh);
+	}
 	gs_effect_set_texture_srgb(f->p_image, final_src);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);

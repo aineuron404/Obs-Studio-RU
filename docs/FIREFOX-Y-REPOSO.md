@@ -1,10 +1,17 @@
 # Firefox y reposo en OBS Android
 
-Los paneles Qt, Navegador, HTML Source, el chat web y flotante y el visor de avatares usan GeckoView. Cada página mantiene una sesión y todas comparten un motor Firefox por proceso. Android puede mostrar varios procesos de contenido, GPU, multimedia, utilidades e informes de fallos. El número de procesos de contenido no equivale al número de paneles.
+Los paneles de Flutter y Qt, Navegador, HTML Source, el chat web y flotante y el visor de avatares usan GeckoView. Cada página mantiene una sesión y todas comparten un motor Firefox por proceso. Android puede mostrar varios procesos de contenido, GPU, multimedia, utilidades e informes de fallos. El número de procesos de contenido no equivale al número de paneles.
+
+## Paneles compartidos
+
+Flutter y Qt guardan los paneles en `BasicWindow/ExtraBrowserDocks` de `user.ini`. Cuando abrís Qt por primera vez después de agregar un panel en Flutter, Qt lo coloca a la derecha o en una pestaña junto a otro panel web. El campo `qtPlaced` indica que Qt ya lo incorporó a la distribución. Si después lo cerrás, podés volver a abrirlo desde **Paneles**. Los paneles antiguos creados por Flutter con identificadores terminados en `dock` se incorporan una vez al actualizar.
+
+Al escribir en un panel de Flutter, el navegador se desplaza temporalmente por encima del teclado. Al cerrar el teclado recupera su posición. Si necesitás más espacio, usá el botón de pantalla completa del panel.
 
 ## Qué permanece cargado
 
-- Los paneles de YouTube, Facebook, TikTok y Streamlabs conservan la página aunque se oculte. Al pasar a segundo plano Firefox recibe el cambio de visibilidad. Android todavía puede recuperar procesos por presión de memoria.
+- Los paneles cargan la página la primera vez que están visibles. Se deniega la reproducción automática en los paneles de control para evitar que el teléfono decodifique una segunda copia de la emisión. Tocá el botón de reproducción si querés ver el video. Al ocultar un panel, el estudio desactiva la sesión y solicita a Firefox que suspenda el contenido multimedia. Esta política se aplica solo a los paneles, independientemente de las fuentes del programa.
+- Los paneles de YouTube, Facebook, TikTok y Streamlabs conservan la página después de abrirlos, aunque se oculten. Android todavía puede recuperar procesos por presión de memoria.
 - Los demás paneles se crean al mostrarlos. Tras dos minutos ocultos se libera la página si no hay salidas activas. Reabrirlos vuelve a cargar la URL configurada y puede perder cambios sin enviar.
 - La fuente Navegador aplaza la primera carga si se crea oculta con la opción de pausa. Al ocultar una fuente ya cargada se detiene la captura y se respeta la opción de pausa.
 - El chat nativo cierra conexiones ocultas tras 30 segundos, salvo interacción o chat flotante. Cuando vuelve a conectarse puede perder mensajes del intervalo. Los gráficos ocultos liberan sus búferes.

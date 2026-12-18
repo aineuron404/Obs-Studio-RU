@@ -2,6 +2,9 @@
 #include "android-ptp.h"
 #include "android-jni-guard.h"
 #include "android-session-gate.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs-module.h>
 #include <util/platform.h>
 #include <android/log.h>
@@ -93,10 +96,12 @@ struct PtpSession {
     AVPacket *av_pkt{};
     SwsContext *sws{};
     std::vector<uint8_t> i420_buf;
+    std::vector<uint8_t> scratch_rx;
+    std::vector<uint8_t> scratch_tx;
     int sws_w{0}, sws_h{0}, sws_fmt{-1};
     uint64_t frames{0};
 
-    bool bulk_write(const uint8_t *data, size_t len, unsigned timeout_ms = 2000) {
+    bool bulk_write(const uint8_t *data, size_t len, unsigned timeout_ms = 500) {
         size_t sent = 0;
         while (sent < len && running.load()) {
             size_t chunk = std::min(kMaxBulkChunk, len - sent);
@@ -117,7 +122,7 @@ struct PtpSession {
         return sent == len;
     }
 
-    int bulk_read_once(uint8_t *dst, size_t max_len, unsigned timeout_ms = 2000) {
+    int bulk_read_once(uint8_t *dst, size_t max_len, unsigned timeout_ms = 500) {
         usbdevfs_bulktransfer bt{};
         bt.ep = ep_in;
         bt.len = unsigned(std::min(max_len, kMaxBulkChunk));
@@ -131,26 +136,36 @@ struct PtpSession {
         }
     }
 
-    bool read_container(uint16_t &out_type, uint16_t &out_code, std::vector<uint8_t> &payload, unsigned timeout_ms = 2000) {
+    bool read_container(uint16_t &out_type, uint16_t &out_code, std::vector<uint8_t> &payload, unsigned timeout_ms = 500) {
         uint8_t first[kMaxBulkChunk];
         int r = bulk_read_once(first, sizeof(first), timeout_ms);
         if (r < 12) return false;
-        uint32_t total = rd32le(first);
+        uint32_t total = 0;
+#ifdef OBS_RUST_CORE
+        if (!obs_rust_ptp_decode_header(first, size_t(r), &total, &out_type, &out_code)) return false;
+#else
+        total = rd32le(first);
         out_type = rd16le(first + 4);
         out_code = rd16le(first + 6);
         if (total < 12 || total > 16u * 1024u * 1024u) return false;
-        payload.clear();
+#endif
         const uint32_t payload_total = total - 12;
-        payload.reserve(payload_total);
+        payload.resize(payload_total);
         size_t got = size_t(r);
-        if (r > 12) payload.insert(payload.end(), first + 12, first + std::min<size_t>(size_t(r), size_t(total)));
+        size_t copied = 0;
+        if (r > 12) {
+            copied = std::min<size_t>(size_t(r - 12), size_t(payload_total));
+            std::memcpy(payload.data(), first + 12, copied);
+        }
         while (got < total && running.load()) {
-            size_t want = std::min(kMaxBulkChunk, size_t(total) - got);
-            int n = bulk_read_once(first, want, timeout_ms);
+            size_t want = std::min(kMaxBulkChunk, size_t(payload_total) - copied);
+            if (want == 0) break;
+            int n = bulk_read_once(payload.data() + copied, want, timeout_ms);
             if (n <= 0) return false;
-            payload.insert(payload.end(), first, first + n);
+            copied += size_t(n);
             got += size_t(n);
         }
+        payload.resize(copied);
         return got >= total;
     }
 
@@ -159,32 +174,39 @@ struct PtpSession {
                      std::vector<uint8_t> *recv_data, uint16_t &resp_code) {
         resp_code = 0;
         uint32_t tid = ++tx_id;
-        uint32_t cmd_len = 12 + uint32_t(params.size()) * 4;
-        std::vector<uint8_t> cmd(cmd_len, 0);
-        wr32le(cmd.data(), cmd_len);
-        wr16le(cmd.data() + 4, PTP_CONTAINER_COMMAND);
-        wr16le(cmd.data() + 6, opcode);
-        wr32le(cmd.data() + 8, tid);
-        for (size_t i = 0; i < params.size(); ++i) wr32le(cmd.data() + 12 + i * 4, params[i]);
-        if (!bulk_write(cmd.data(), cmd.size())) return false;
+        uint8_t cmd_stack[64];
+        size_t cmd_len = 0;
+#ifdef OBS_RUST_CORE
+        cmd_len = obs_rust_ptp_encode_cmd(cmd_stack, sizeof(cmd_stack), opcode, tid,
+                                          params.empty() ? nullptr : params.data(), params.size());
+        if (cmd_len == 0) return false;
+#else
+        cmd_len = 12 + params.size() * 4;
+        if (cmd_len > sizeof(cmd_stack)) return false;
+        wr32le(cmd_stack, uint32_t(cmd_len));
+        wr16le(cmd_stack + 4, PTP_CONTAINER_COMMAND);
+        wr16le(cmd_stack + 6, opcode);
+        wr32le(cmd_stack + 8, tid);
+        for (size_t i = 0; i < params.size(); ++i) wr32le(cmd_stack + 12 + i * 4, params[i]);
+#endif
+        if (!bulk_write(cmd_stack, cmd_len)) return false;
 
         if (send_data && !send_data->empty()) {
             uint32_t dlen = 12 + uint32_t(send_data->size());
-            std::vector<uint8_t> pkt(dlen, 0);
-            wr32le(pkt.data(), dlen);
-            wr16le(pkt.data() + 4, PTP_CONTAINER_DATA);
-            wr16le(pkt.data() + 6, opcode);
-            wr32le(pkt.data() + 8, tid);
-            std::memcpy(pkt.data() + 12, send_data->data(), send_data->size());
-            if (!bulk_write(pkt.data(), pkt.size())) return false;
+            scratch_tx.resize(dlen);
+            wr32le(scratch_tx.data(), dlen);
+            wr16le(scratch_tx.data() + 4, PTP_CONTAINER_DATA);
+            wr16le(scratch_tx.data() + 6, opcode);
+            wr32le(scratch_tx.data() + 8, tid);
+            std::memcpy(scratch_tx.data() + 12, send_data->data(), send_data->size());
+            if (!bulk_write(scratch_tx.data(), scratch_tx.size())) return false;
         }
 
-        std::vector<uint8_t> tmp;
         for (int tries = 0; tries < 2; ++tries) {
             uint16_t ctype = 0, ccode = 0;
-            if (!read_container(ctype, ccode, tmp)) return false;
+            if (!read_container(ctype, ccode, scratch_rx)) return false;
             if (ctype == PTP_CONTAINER_DATA) {
-                if (recv_data) recv_data->swap(tmp);
+                if (recv_data) recv_data->swap(scratch_rx);
                 continue;
             }
             if (ctype == PTP_CONTAINER_RESPONSE) {
@@ -197,9 +219,13 @@ struct PtpSession {
 
     void deliver_jpeg(const std::vector<uint8_t> &buf) {
         if (buf.size() < 64) return;
-        // Locate JPEG SOI (FF D8) inside camera LiveView payload (skips Nikon/Canon/Sony LV header)
+        // Locate JPEG SOI (FF D8 FF) inside camera LiveView payload via Rust NEON scanner
         size_t soi = 0;
         bool found = false;
+#ifdef OBS_RUST_CORE
+        const intptr_t idx = obs_rust_ptp_find_jpeg_soi(buf.data(), buf.size(), 1024);
+        if (idx >= 0) { soi = size_t(idx); found = true; }
+#else
         const size_t scan_limit = std::min<size_t>(buf.size() - 2, 1024);
         for (size_t i = 0; i < scan_limit; ++i) {
             if (buf[i] == 0xFF && buf[i + 1] == 0xD8 && buf[i + 2] == 0xFF) {
@@ -208,6 +234,7 @@ struct PtpSession {
                 break;
             }
         }
+#endif
         if (!found) return;
         const uint8_t *jpg = buf.data() + soi;
         const size_t jpg_len = buf.size() - soi;
@@ -219,6 +246,8 @@ struct PtpSession {
             mjpeg_ctx = avcodec_alloc_context3(codec);
             if (!mjpeg_ctx) return;
             mjpeg_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            mjpeg_ctx->thread_count = 2;
+            mjpeg_ctx->thread_type = FF_THREAD_SLICE;
             if (avcodec_open2(mjpeg_ctx, codec, nullptr) < 0) {
                 avcodec_free_context(&mjpeg_ctx);
                 return;
@@ -237,10 +266,20 @@ struct PtpSession {
             f.width = uint32_t(w);
             f.height = uint32_t(h);
             f.format = VIDEO_FORMAT_I420;
+            f.full_range = true;
             f.timestamp = os_gettime_ns();
-            video_format_get_parameters(VIDEO_CS_709, VIDEO_RANGE_PARTIAL, f.color_matrix, f.color_range_min, f.color_range_max);
+            video_format_get_parameters(VIDEO_CS_709, VIDEO_RANGE_FULL, f.color_matrix, f.color_range_min, f.color_range_max);
 
             if (av_frame->format == AV_PIX_FMT_YUV420P || av_frame->format == AV_PIX_FMT_YUVJ420P) {
+                f.data[0] = av_frame->data[0];
+                f.data[1] = av_frame->data[1];
+                f.data[2] = av_frame->data[2];
+                f.linesize[0] = uint32_t(av_frame->linesize[0]);
+                f.linesize[1] = uint32_t(av_frame->linesize[1]);
+                f.linesize[2] = uint32_t(av_frame->linesize[2]);
+            } else if (av_frame->format == AV_PIX_FMT_YUV422P || av_frame->format == AV_PIX_FMT_YUVJ422P) {
+                // Deliver native 4:2:2 DSLR JPEG directly to libobs — skips CPU sws_scale!
+                f.format = VIDEO_FORMAT_I422;
                 f.data[0] = av_frame->data[0];
                 f.data[1] = av_frame->data[1];
                 f.data[2] = av_frame->data[2];
@@ -320,8 +359,10 @@ struct PtpSession {
         }
 
         std::vector<uint8_t> payload;
+        payload.reserve(256 * 1024);
         int consecutive_errors = 0;
         while (running.load()) {
+            const auto t0 = std::chrono::steady_clock::now();
             payload.clear();
             bool ok = false;
             if (vendor_id == kVendorCanon) {
@@ -335,6 +376,12 @@ struct PtpSession {
             if (ok && rc == PTP_RC_OK && !payload.empty()) {
                 consecutive_errors = 0;
                 deliver_jpeg(payload);
+                // Pace polling to <= 30 FPS to avoid overheating phone & DSLR sensor
+                const auto elapsed = std::chrono::steady_clock::now() - t0;
+                const auto budget = std::chrono::milliseconds(33);
+                if (elapsed < budget) {
+                    std::this_thread::sleep_for(budget - elapsed);
+                }
             } else {
                 if (++consecutive_errors > 40) {
                     PTP_LOGW("PTP LiveView stalled (rc=0x%04x); stopping worker", rc);
@@ -358,14 +405,20 @@ struct PtpSession {
 
 PtpSession *g_ptp_session = nullptr;
 
-void stop_ptp_session_locked() {
+PtpSession *detach_ptp_session_locked() {
     PtpSession *old = g_ptp_session;
     g_ptp_session = nullptr;
     if (old) {
         old->running.store(false);
-        if (old->worker.joinable()) old->worker.join();
-        delete old;
     }
+    return old;
+}
+
+void finish_stop_ptp_session(PtpSession *old) {
+    if (!old) return;
+    old->running.store(false);
+    if (old->worker.joinable()) old->worker.join();
+    delete old;
 }
 
 std::string call_java_list_ptp() {
@@ -465,6 +518,22 @@ void android_ptp_register() {
         if (inst->active) call_java_ptp_start(inst->device_id);
         else call_java_ptp_stop();
     };
+    info.show = [](void *data) {
+        auto *inst = static_cast<PtpSourceInst *>(data);
+        if (inst && inst->active) call_java_ptp_start(inst->device_id);
+    };
+    info.hide = [](void *data) {
+        auto *inst = static_cast<PtpSourceInst *>(data);
+        if (!inst) return;
+        bool any_showing = false;
+        {
+            std::lock_guard<std::mutex> lock(g_ptp_mutex);
+            for (obs_source_t *s : g_ptp_sources) {
+                if (s && s != inst->source && obs_source_showing(s)) { any_showing = true; break; }
+            }
+        }
+        if (!any_showing) call_java_ptp_stop();
+    };
     info.destroy = [](void *data) {
         auto *inst = static_cast<PtpSourceInst *>(data);
         bool empty = false;
@@ -475,8 +544,12 @@ void android_ptp_register() {
         }
         if (empty) {
             call_java_ptp_stop();
-            std::lock_guard<std::mutex> lock(g_ptp_mutex);
-            stop_ptp_session_locked();
+            PtpSession *old = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(g_ptp_mutex);
+                old = detach_ptp_session_locked();
+            }
+            finish_stop_ptp_session(old);
         }
         delete inst;
     };
@@ -485,9 +558,13 @@ void android_ptp_register() {
 
 void android_ptp_shutdown() {
     call_java_ptp_stop();
-    std::lock_guard<std::mutex> lock(g_ptp_mutex);
-    stop_ptp_session_locked();
-    g_ptp_sources.clear();
+    PtpSession *old = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_ptp_mutex);
+        old = detach_ptp_session_locked();
+        g_ptp_sources.clear();
+    }
+    finish_stop_ptp_session(old);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -509,8 +586,12 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_startPtpCapture(JNIEnv *, jclass, jint fd, jint vendorId, jint epIn, jint epOut, jint maxPkt) {
     AndroidCallbackScope callback;
     if (!callback || fd < 0 || epIn <= 0 || epOut <= 0) return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(g_ptp_mutex);
-    stop_ptp_session_locked();
+    PtpSession *old = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_ptp_mutex);
+        old = detach_ptp_session_locked();
+    }
+    finish_stop_ptp_session(old);
     auto *sess = new PtpSession();
     sess->fd = int(fd);
     sess->vendor_id = uint16_t(vendorId & 0xFFFF);
@@ -518,13 +599,20 @@ Java_org_obsandroid_port_NativeBridge_startPtpCapture(JNIEnv *, jclass, jint fd,
     sess->ep_out = uint8_t(epOut & 0xFF);
     sess->max_pkt = std::max(64, int(maxPkt));
     sess->running.store(true);
-    sess->worker = std::thread([sess]() { sess->run_loop(); });
-    g_ptp_session = sess;
+    {
+        std::lock_guard<std::mutex> lock(g_ptp_mutex);
+        g_ptp_session = sess;
+        sess->worker = std::thread([sess]() { sess->run_loop(); });
+    }
     return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_stopPtpCapture(JNIEnv *, jclass) {
-    std::lock_guard<std::mutex> lock(g_ptp_mutex);
-    stop_ptp_session_locked();
+    PtpSession *old = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_ptp_mutex);
+        old = detach_ptp_session_locked();
+    }
+    finish_stop_ptp_session(old);
 }

@@ -26,6 +26,7 @@ public final class VisualSourcePluginTestActivity extends Activity {
         label.setText("Verificando Waveform y HTML Source con datos aislados…");
         setContentView(label);
         ObsHost.setActiveActivity(this);
+        LiveGraphicsManager.init(this);
         new Thread(() -> {
             JSONObject report = new JSONObject();
             ServerSocket server = null;
@@ -52,6 +53,9 @@ public final class VisualSourcePluginTestActivity extends Activity {
                 NativeBridge.configurePaths(isolated.getAbsolutePath(), new File(getFilesDir(), "obs-data").getAbsolutePath(), getApplicationInfo().nativeLibraryDir);
                 NativeBridge.reopenSession();
                 NativeBridge.registerBrowserHost(BrowserSourceManager.class);
+                NativeBridge.registerGraphicsHost(LiveGraphicsManager.class);
+                NativeBridge.registerChatHost(NativeChatManager.class);
+                NativeBridge.registerActivityHost(EgmRegressionActivity.class);
                 started = NativeBridge.flutterStartEngine(isolated.getAbsolutePath(), new File(getFilesDir(), "obs-data").getAbsolutePath(), getApplicationInfo().nativeLibraryDir);
                 if (!started) throw new IllegalStateException("Engine did not start");
                 JSONObject timing = new JSONObject();

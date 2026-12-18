@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e836fd3..1bcde26 100644
+index e836fd3..3c0fb2a 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1,5 +1,9 @@
+@@ -1,35 +1,45 @@
  cmake_minimum_required(VERSION 3.28...3.30)
  
 +if(CMAKE_SYSTEM_NAME STREQUAL "Android")
@@ -12,7 +12,16 @@ index e836fd3..1bcde26 100644
  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCOPE)
  
  project(${_name} VERSION ${_version})
-@@ -11,25 +15,27 @@ include(compilerconfig)
+ 
+ option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" OFF)
+-option(ENABLE_QT "Use Qt functionality" OFF)
++if(ANDROID)
++  set(ENABLE_QT OFF)
++else()
++  option(ENABLE_QT "Use Qt functionality" OFF)
++endif()
+ 
+ include(compilerconfig)
  include(defaults)
  include(helpers)
  
@@ -47,7 +56,7 @@ index e836fd3..1bcde26 100644
      PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
    )
  endif()
-@@ -57,4 +63,8 @@ target_sources(
+@@ -57,4 +67,8 @@ target_sources(
      src/version.h
  )
  
@@ -528,7 +537,7 @@ index 8adf153..14117a6 100644
  
  float3 srgb_nonlinear_to_linear(float3 v)
 diff --git a/src/blur/gaussian.c b/src/blur/gaussian.c
-index 8b1afee..78b2271 100644
+index 8b1afee..3785a43 100644
 --- a/src/blur/gaussian.c
 +++ b/src/blur/gaussian.c
 @@ -26,7 +26,7 @@ void gaussian_setup_callbacks(composite_blur_filter_data_t *data)
@@ -540,7 +549,17 @@ index 8b1afee..78b2271 100644
  		data->radius_last = data->radius;
  		sample_kernel(data->radius, data);
  	}
-@@ -1054,9 +1054,12 @@ static void sample_kernel(float radius, composite_blur_filter_data_t *filter)
+@@ -527,6 +527,9 @@ static void gaussian_vector_gradient(composite_blur_filter_data_t* data)
+ 
+ 
+ 	if (!effect || !texture) {
++		if (source_render) {
++			gs_texrender_destroy(source_render);
++		}
+ 		return;
+ 	}
+ 	
+@@ -1054,9 +1057,12 @@ static void sample_kernel(float radius, composite_blur_filter_data_t *filter)
  		gs_texture_destroy(filter->kernel_texture);
  	}
  
@@ -556,19 +575,23 @@ index 8b1afee..78b2271 100644
  	if (!filter->kernel_texture) {
  		blog(LOG_WARNING, "Gaussian Texture couldn't be created.");
 diff --git a/src/obs-composite-blur-filter.c b/src/obs-composite-blur-filter.c
-index 774b6db..9f16fff 100644
+index 774b6db..f52785d 100644
 --- a/src/obs-composite-blur-filter.c
 +++ b/src/obs-composite-blur-filter.c
-@@ -31,6 +31,8 @@ static const char *composite_blur_name(void *unused)
+@@ -31,6 +31,12 @@ static const char *composite_blur_name(void *unused)
  
  static void composite_blur_defaults(obs_data_t *settings)
  {
++#ifdef __ANDROID__
++	obs_data_set_default_int(settings, "blur_algorithm", ALGO_DUAL_KAWASE);
++#else
 +	obs_data_set_default_int(settings, "blur_algorithm", ALGO_GAUSSIAN);
++#endif
 +	obs_data_set_default_int(settings, "blur_type", TYPE_AREA);
  	obs_data_set_default_double(settings, "radius", 10.0);
  	obs_data_set_default_string(
  		settings, "background",
-@@ -174,14 +176,12 @@ static void *composite_blur_create(obs_data_t *settings, obs_source_t *source)
+@@ -174,14 +180,12 @@ static void *composite_blur_create(obs_data_t *settings, obs_source_t *source)
  	filter->param_output_image = NULL;
  
  	da_init(filter->kernel);
@@ -586,7 +609,7 @@ index 774b6db..9f16fff 100644
  	return filter;
  }
  
-@@ -615,7 +615,7 @@ static void get_input_source(composite_blur_filter_data_t *filter)
+@@ -615,7 +619,7 @@ static void get_input_source(composite_blur_filter_data_t *filter)
  	// And set up your texrender to recieve the created texture.
  	if (obs_source_process_filter_begin_with_color_space(
  		    filter->context, format, source_space,
@@ -595,7 +618,7 @@ index 774b6db..9f16fff 100644
  	    gs_texrender_begin(filter->input_texrender, filter->width,
  			       filter->height)) {
  
-@@ -636,6 +636,17 @@ static void get_input_source(composite_blur_filter_data_t *filter)
+@@ -636,6 +640,17 @@ static void get_input_source(composite_blur_filter_data_t *filter)
  
  static void draw_output_to_source(composite_blur_filter_data_t *filter)
  {
@@ -613,7 +636,7 @@ index 774b6db..9f16fff 100644
  	const enum gs_color_space preferred_spaces[] = {
  		GS_CS_SRGB,
  		GS_CS_SRGB_16F,
-@@ -655,10 +666,6 @@ static void draw_output_to_source(composite_blur_filter_data_t *filter)
+@@ -655,10 +670,6 @@ static void draw_output_to_source(composite_blur_filter_data_t *filter)
  		return;
  	}
  
@@ -624,7 +647,7 @@ index 774b6db..9f16fff 100644
  	if (filter->param_output_image) {
  		gs_effect_set_texture(filter->param_output_image, texture);
  	}
-@@ -706,6 +713,8 @@ static void composite_blur_video_render(void *data, gs_effect_t *effect)
+@@ -706,6 +717,8 @@ static void composite_blur_video_render(void *data, gs_effect_t *effect)
  		// 4. Draw result (filter->output_texrender) to source
  		draw_output_to_source(filter);
  		filter->rendered = true;

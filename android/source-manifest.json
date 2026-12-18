@@ -41,8 +41,20 @@
       "sha256Lf": "ede23a8d3e2fcfdac0b596d5fb06901030eacff539ea2a73a9d25a3a2ee94474"
     },
     {
+      "path": "frontend/cmake/linux/icons/obs-logo-128.png",
+      "sha256Lf": "0d426ba6f38782c4d397dc618170e0181a385cb36543f58021ae3f99a701ae90"
+    },
+    {
+      "path": "frontend/cmake/linux/icons/obs-logo-256.png",
+      "sha256Lf": "b471db515120f80f9ac0028799022bc64e1e93742b1a08a3acec74756e886740"
+    },
+    {
+      "path": "frontend/cmake/linux/icons/obs-logo-512.png",
+      "sha256Lf": "2a16190e545edcf2ab8aeeaaebf011c699654bbf02c4e3b1e67f5f2d395f7823"
+    },
+    {
       "path": "frontend/cmake/os-android.cmake",
-      "sha256Lf": "8b32ffad88ca38c45f19c43261f3ad0d243d97bd5317d911fef81fad4f4565e2"
+      "sha256Lf": "772db183eeb86f9225984d5b3bb1c1bf42c4878ecf76dc69bb9d2abd50672b29"
     },
     {
       "path": "frontend/components/Multiview.cpp",
@@ -81,6 +93,30 @@
       "sha256Lf": "56957e553d3a078085334d21aed84b8b18d8c43b73dfd8bf0894677561cc6eaf"
     },
     {
+      "path": "frontend/forms/images/obs.png",
+      "sha256Lf": "b471db515120f80f9ac0028799022bc64e1e93742b1a08a3acec74756e886740"
+    },
+    {
+      "path": "frontend/forms/images/obs_macos.png",
+      "sha256Lf": "b471db515120f80f9ac0028799022bc64e1e93742b1a08a3acec74756e886740"
+    },
+    {
+      "path": "frontend/forms/images/obs_paused.png",
+      "sha256Lf": "ad91a99cf75d7d262326bb02a0768c26c6e0ef1b50aff8c6c6c86d37a77dfa54"
+    },
+    {
+      "path": "frontend/forms/images/obs_paused_macos.png",
+      "sha256Lf": "ad91a99cf75d7d262326bb02a0768c26c6e0ef1b50aff8c6c6c86d37a77dfa54"
+    },
+    {
+      "path": "frontend/forms/images/tray_active.png",
+      "sha256Lf": "f5d29c8f437f8db1ea66f45a8c5219c8e54a75f26dffe31c0ca340b97d3dc6d7"
+    },
+    {
+      "path": "frontend/forms/images/tray_active_macos.png",
+      "sha256Lf": "f5d29c8f437f8db1ea66f45a8c5219c8e54a75f26dffe31c0ca340b97d3dc6d7"
+    },
+    {
       "path": "frontend/importers/studio.cpp",
       "sha256Lf": "d39f0387916f9a759fb8748e84d40dfd879cbae9746d86c9b60b6be759539419"
     },
@@ -98,11 +134,11 @@
     },
     {
       "path": "frontend/plugin-manager/PluginModuleLoader_Android.cpp",
-      "sha256Lf": "d5e07f7537ca8187dabbe1d3767fc4aa525d0e08703a0ef4fea1597b60600e72"
+      "sha256Lf": "cf9a990ea5c2e5ff0ec31dfb41519a93d4f2ece06799324973ca3745a621b4ce"
     },
     {
       "path": "frontend/settings/OBSBasicSettings.cpp",
-      "sha256Lf": "54dfa19563371ecd4646514bc273a395ed8290c328267bdff02b5689e4a545a9"
+      "sha256Lf": "1bab2fb871e8eac5195287b92d134aae4c6a8b4d511b95fc12fd0a30ddb77995"
     },
     {
       "path": "frontend/settings/OBSBasicSettings.hpp",
@@ -134,15 +170,23 @@
     },
     {
       "path": "frontend/utility/SimpleOutput.cpp",
-      "sha256Lf": "5358e33dda2f5c7ca6dfeac7b9d3a5b2db8da90fa01655a987bf3973c65c693d"
+      "sha256Lf": "aedb64174fc25d6c8130751656639e9f17afa5a2c8c98206212e123bf8531aa9"
     },
     {
       "path": "frontend/utility/android-hardware-info.hpp",
       "sha256Lf": "9559a539ce27cf47104aa49c6a8d509c6408619d0a6ceac61738e80b74f28362"
     },
     {
+      "path": "frontend/utility/android-pc-remote.cpp",
+      "sha256Lf": "d2d8598dabb51704548e196ad2e907d8bd5412896d62450f74b0d795c1238996"
+    },
+    {
+      "path": "frontend/utility/android-pc-remote.hpp",
+      "sha256Lf": "1f5e66f30a43db6c1bfcef9a8eb7187b584745ca269a71c6f5ad10454a020c87"
+    },
+    {
       "path": "frontend/utility/android-tools.cpp",
-      "sha256Lf": "d5042e2bf0a5c3bf0c91275372606c34a8fee2f2a63e41336165e40e10adc517"
+      "sha256Lf": "f3a9628a8af75c0478c19545dd828a75582b2510d65b3b1df056d933716946a3"
     },
     {
       "path": "frontend/utility/android-touch-crop.hpp",
@@ -174,27 +218,31 @@
     },
     {
       "path": "frontend/widgets/OBSBasic.cpp",
-      "sha256Lf": "688e818397d1855207c6f2f61c89a813815942444e3dcef718534a71b4b69c74"
+      "sha256Lf": "458dafec25fe3d6465db4f6ffeca259785a01a82e9be064350c0dfe158764817"
     },
     {
       "path": "frontend/widgets/OBSBasic.hpp",
-      "sha256Lf": "73dba8c6d5d48ef5327bd14a599e94cd9997a4c8d5936cff502b134be1cf6927"
+      "sha256Lf": "6838658af8bbf609cea42623ed3b23b0c2a071f9a3753ab65191caa6315ce196"
     },
     {
       "path": "frontend/widgets/OBSBasicPreview.cpp",
-      "sha256Lf": "30ba2f507363a95f14288dff1ac2de9dee8d4145f7997df94880e19011455751"
+      "sha256Lf": "28cf90ebe9d94e088b879b24e25802b617a4235daed91112b10b593f5dce662b"
     },
     {
       "path": "frontend/widgets/OBSBasicPreview.hpp",
-      "sha256Lf": "ff4fe4317e532d56591f72d14d17fd86e591296d4367f73e2dafb2405128a1e6"
+      "sha256Lf": "019dbc3d9c5e7539f5730856d41be2b06fe57f28129e1e28f8daad5f82fb046a"
     },
     {
       "path": "frontend/widgets/OBSBasicStatusBar.cpp",
-      "sha256Lf": "d56f48b874da46832e623a1bb8a8a3f15e6c151fdb358e93442adaa5e5858e37"
+      "sha256Lf": "9a67d0c18049a359733492d68d09a454fb38adf7511555a6e59050ef9cf4c236"
     },
     {
       "path": "frontend/widgets/OBSBasic_Docks.cpp",
       "sha256Lf": "10ff9fa8547a922ff854c65b787f3d71bfcb6423688ee5f41c3e26c96dbd74b7"
+    },
+    {
+      "path": "frontend/widgets/OBSBasic_MainControls.cpp",
+      "sha256Lf": "e758f3e3539665f0e02fa2f5ee4a68ae6aca6806d094476e75038b23f471d39b"
     },
     {
       "path": "frontend/widgets/OBSBasic_Preview.cpp",
@@ -206,11 +254,19 @@
     },
     {
       "path": "frontend/widgets/OBSBasic_Recording.cpp",
-      "sha256Lf": "d55f7df6e7baf50e6aa6320f2abdc90ea0688d553f47ad09216f83bccd98ec13"
+      "sha256Lf": "3558afbf69b38fa938a4422857576122d917a3d4a63196a55d026389a09234c8"
     },
     {
       "path": "frontend/widgets/OBSBasic_SceneCollections.cpp",
-      "sha256Lf": "475b1c9d4584ecaf958a260b3ffbe59474013354d317a1c546011d8dbb34cb87"
+      "sha256Lf": "94998ba94b3732c8772ca70eb6a011e9df1d478f6634d87bfecb14916533b3b9"
+    },
+    {
+      "path": "frontend/widgets/OBSBasic_SceneItems.cpp",
+      "sha256Lf": "a57e5366a64dbce61ade6f1f7534c852272f4cae24014a87c23dbba825f61313"
+    },
+    {
+      "path": "frontend/widgets/OBSBasic_Scenes.cpp",
+      "sha256Lf": "f72dd1cc92664f3efc0882fb1b5471228ad15bd744f2878da4a67f4fa7434901"
     },
     {
       "path": "frontend/widgets/OBSBasic_Service.cpp",
@@ -218,15 +274,15 @@
     },
     {
       "path": "frontend/widgets/OBSBasic_Streaming.cpp",
-      "sha256Lf": "248e93c30cfcf1f3852712d0f07e305ae97ac2d2604613465c63af04439ba380"
+      "sha256Lf": "e763cdaef357110519dcf1c55ff373081f74273fd1531264927558f0af76eb6a"
     },
     {
       "path": "frontend/widgets/OBSBasic_StudioMode.cpp",
-      "sha256Lf": "a0a3e2801b749f25c9f9e3fbfaecba175387dbd6215cb2b0405792488de0a35c"
+      "sha256Lf": "758aea3dea74e80bc44d95922a5e6af8cf77c4d593889b407c9879cdaf71a097"
     },
     {
       "path": "frontend/widgets/OBSBasic_Transitions.cpp",
-      "sha256Lf": "9990301078b471ecebd1010dede484512032d67ec488e7441065d444b6ac69e5"
+      "sha256Lf": "fd764d2b9bd7730c0ac5ddb0695307264902b8b9f2ab52f349843ec031f60b16"
     },
     {
       "path": "frontend/widgets/OBSProjector.cpp",
@@ -318,7 +374,7 @@
     },
     {
       "path": "libobs-opengl/gl-subsystem.c",
-      "sha256Lf": "82915af1fc18e52ed724e2cf14ef20b0824fae3098a64be6bb8281babad0aeb9"
+      "sha256Lf": "9f04db1f564a3b5bb1c7aa97cc0906cd9041e50d1503a6282c77e0ae2b58a20e"
     },
     {
       "path": "libobs-opengl/gl-subsystem.h",
@@ -337,8 +393,12 @@
       "sha256Lf": "fc101256e29d111b01214930b463ba4b99c9b710f78009abd165a7984cb23657"
     },
     {
+      "path": "libobs/audio-monitoring/android/aaudio-monitoring.c",
+      "sha256Lf": "7ed753bf2dc944776e7c6b77df77f6e0ab5341f0c1e194a10af4a8a1c432fc02"
+    },
+    {
       "path": "libobs/cmake/os-android.cmake",
-      "sha256Lf": "c4186edc13340801f504261a676368461ac61a74fe7c413d377c61dc86e51935"
+      "sha256Lf": "c77153a1a45d762e83dda033b8b800a7488789e2a04da1d56c211fd45aa106ed"
     },
     {
       "path": "libobs/data/format_conversion.effect",
@@ -386,7 +446,7 @@
     },
     {
       "path": "libobs/obs-core-modules-loader-android.c",
-      "sha256Lf": "47c849be930b10da6a3a1296194b6bcf2a014437394395df80d643b6a3f24364"
+      "sha256Lf": "c52dba023e24b3b9c56865337249b0b5f6e7fa4158cb8b039261a44141abd2f9"
     },
     {
       "path": "libobs/obs-display.c",
@@ -417,6 +477,10 @@
       "sha256Lf": "80c970e43c575a38073a48d6b1f66beefa1159879e455378a6b8cf9f6dbb088f"
     },
     {
+      "path": "libobs/obs-source.c",
+      "sha256Lf": "0d4b825e59a8632a47a5c72577ba28aad90be18cb7906257d0d4a39e49731028"
+    },
+    {
       "path": "libobs/obs-video-gpu-encode.c",
       "sha256Lf": "eab12e280b6abd6bf2eb24ec5e3b196e2d8aebf36becf036982eb60f7a2a71c9"
     },
@@ -430,7 +494,7 @@
     },
     {
       "path": "libobs/obs.h",
-      "sha256Lf": "ffadd85c9a9a5f0d72d5681e2580d79d9da8081bae0f147253838eeac2a9ab8e"
+      "sha256Lf": "200f841b586a3419de15e7cc324b0c7e06f95fba983d799667662f8c49b894d3"
     },
     {
       "path": "libobs/util/android-encoder-pool.h",
@@ -450,11 +514,11 @@
     },
     {
       "path": "libobs/util/platform-android.c",
-      "sha256Lf": "4dc494a241e8c856b0afdbec2d82b12d5cfc177831dfeefde1570f6a16fa6c21"
+      "sha256Lf": "616f64acdc8decf6669699b324952946dfdac45a3ed8f55fc3e5302679ad8725"
     },
     {
       "path": "libobs/util/platform-android.h",
-      "sha256Lf": "88a08dfe27f8a8e638845724b6cf0f16fe98ab6075605bbcce336b5bbf200667"
+      "sha256Lf": "e0342b609a1b9a042080eddca90734ccf70ad5469a5369c9091a501492cc9e91"
     },
     {
       "path": "libobs/util/platform-nix.c",
@@ -469,16 +533,60 @@
       "sha256Lf": "4729659e0a57a7da3d93224412d895addd3101a0df8dc21620c4467bae81b23a"
     },
     {
+      "path": "plugins/frontend-tools/CMakeLists.txt",
+      "sha256Lf": "d254db7da040dac095dc27bdc6525c194f75e52db771d194eed8ba9af76ed76c"
+    },
+    {
+      "path": "plugins/frontend-tools/auto-scene-switcher-android.cpp",
+      "sha256Lf": "c9228cb45000692e2e419a897cc72eeba989302639211b28f01c158b88faf390"
+    },
+    {
+      "path": "plugins/image-source/obs-slideshow-mk2.c",
+      "sha256Lf": "ea490663367ad1e6f3facdc44f367f5fc0bae6bdf815d02ccdf7f9e16663a24d"
+    },
+    {
+      "path": "plugins/image-source/obs-slideshow.c",
+      "sha256Lf": "14ade878c8d9bce3b5b92401720d2718207b82d0ef4f558a89932f66602b29d0"
+    },
+    {
       "path": "plugins/obs-ffmpeg/CMakeLists.txt",
       "sha256Lf": "9c4eb857df42f5edf2826035a008d005cda55f82e97ea564cb05777fb8247056"
     },
     {
       "path": "plugins/obs-ffmpeg/cmake/android.cmake",
-      "sha256Lf": "948a31c44df3f2ad48356aad440a876912dd2c633d674404bf60d7b33a046979"
+      "sha256Lf": "5c46d858ce884231fa23a69e8c41cb917f90a624af8fabd8d1bd932f3e8f5aac"
     },
     {
       "path": "plugins/obs-ffmpeg/obs-ffmpeg-android.c",
-      "sha256Lf": "6a62fcbbcdd75c908b711eb51a12aa577bcfd967673cb544f85b61e8a82a2f31"
+      "sha256Lf": "6df58f8c830b17602d193abd9eac24f35e208619c1d309ea449949cb719f5266"
+    },
+    {
+      "path": "plugins/obs-ffmpeg/obs-ffmpeg-source.c",
+      "sha256Lf": "d9de5b24a595b24a92638beadf27989c43e36db26a847e2f5f58f516af8b4231"
+    },
+    {
+      "path": "plugins/obs-filters/CMakeLists.txt",
+      "sha256Lf": "e3d41611ad6362dbc996a1a5bb19b1f9074f43e5dab32a5bf61ce2169e4e7b3d"
+    },
+    {
+      "path": "plugins/obs-filters/gain-filter.c",
+      "sha256Lf": "977be2b5ee7aab054b3c2e523fbd747c544d51eb0572e0dfe09a0b918582068d"
+    },
+    {
+      "path": "plugins/obs-filters/gpu-delay.c",
+      "sha256Lf": "6d08b60356bd04075d92b9e16c0b4e944dbeb195b9b73fdd45eb0c54d6fafa09"
+    },
+    {
+      "path": "plugins/obs-filters/invert-audio-polarity.c",
+      "sha256Lf": "3ca42704613ae90597dc5ca60f4b9ed1c00c73c37a58d82726dfb42fa72389b8"
+    },
+    {
+      "path": "plugins/obs-filters/obs_filters_rust_dsp.rs",
+      "sha256Lf": "1bad651d80b36522d5441d96f8a408946c222500f136d4a83d47249d87d275a3"
+    },
+    {
+      "path": "plugins/obs-filters/rnnoise/src/rnn.c",
+      "sha256Lf": "ad9cab280aebdf0ec90aa767b5f5e6b13e266407eb4bcaa3f0c8699e68a81227"
     },
     {
       "path": "plugins/obs-outputs/CMakeLists.txt",
@@ -518,15 +626,27 @@
     },
     {
       "path": "plugins/obs-transitions/transition-stinger.c",
-      "sha256Lf": "c01fe21e814b0d1b53c5b27e5fdf2a266a2337afeac7348acaa54a9e537884bc"
+      "sha256Lf": "e23c786027b38a589780761c3b971c1470222413ba4d5a76b7578a05cb1014fa"
+    },
+    {
+      "path": "plugins/obs-webrtc/CMakeLists.txt",
+      "sha256Lf": "22b23c167097b7880fe5a0a597134d36d1731bf23c441cc6eb898e9d335e2104"
+    },
+    {
+      "path": "plugins/obs-webrtc/whip-output.cpp",
+      "sha256Lf": "13baf3e658f276543c93e2850f388586b3ca98e8d07e73c32bbca7287d76d99c"
     },
     {
       "path": "plugins/obs-x264/CMakeLists.txt",
       "sha256Lf": "686c6309bf7690603a44390c3cacff7266144809778dae882ff1458f5567c957"
     },
     {
+      "path": "plugins/obs-x264/obs-x264.c",
+      "sha256Lf": "2b78904904214e13272966db991531b24b515496943e179182c24b9b23ed7e3a"
+    },
+    {
       "path": "plugins/vlc-video/vlc-video-plugin.c",
-      "sha256Lf": "7215ec585e22c34f093742e5d6d1b663b94209771dcc007b040fc8a236913569"
+      "sha256Lf": "53b7237c1ec5190cbb8da56623bc025065b8ae206f81ad6f48e6694493adab1c"
     },
     {
       "path": "plugins/vlc-video/vlc-video-source.c",
@@ -534,11 +654,31 @@
     },
     {
       "path": "shared/media-playback/CMakeLists.txt",
-      "sha256Lf": "1d41a26038871d4b6fb8aa49c8693d89239db780e6d73e9c01c3c4325c98b326"
+      "sha256Lf": "91af7e50bd71b6c53634d3d396b64043d3b64d08643754cfef7c9f915b31a944"
+    },
+    {
+      "path": "shared/media-playback/media-playback/decode.c",
+      "sha256Lf": "69077ef2be105d8f9592cae263f3d619b7a04fdf0d7bcf66408dfb2d4ed095e1"
+    },
+    {
+      "path": "shared/media-playback/media-playback/decode.h",
+      "sha256Lf": "658d52c98372702e8f09b6ea12db608fe87b33a01ff1a4904b222cf7c2e596d5"
+    },
+    {
+      "path": "shared/media-playback/media-playback/media-playback.h",
+      "sha256Lf": "f31ae8eb917844f882c6f9e32e3692d9bae22326bd0ac6d98ad576df80efa212"
     },
     {
       "path": "shared/media-playback/media-playback/media.c",
-      "sha256Lf": "557fb158574d9f8f296060b7f3a863be3c45337c411555f11e57212a0949034c"
+      "sha256Lf": "95e86c79622df1260a3d0ec35ab04e38c6c52fda92671ebe2c946885be1dce9e"
+    },
+    {
+      "path": "shared/media-playback/media-playback/media.h",
+      "sha256Lf": "a0be6e2100f31ba6e242b8858733797b4265ef5890c8d4420aae3be9b9f1e82c"
+    },
+    {
+      "path": "shared/obs-scripting/obs-scripting-lua.c",
+      "sha256Lf": "685a6bcc7446922b170a2eadfccbe4524d2a0911d04915819a27e9b2910c358c"
     },
     {
       "path": "shared/qt/wrappers/qt-wrappers.cpp",

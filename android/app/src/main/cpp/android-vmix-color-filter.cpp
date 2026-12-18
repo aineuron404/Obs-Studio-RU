@@ -112,6 +112,7 @@ struct VmixColorFilter {
 	float temperature = 0.0f;
 	float tint = 0.0f;
 	float split_pos = 0.0f;
+	bool identity = true;
 };
 
 const char *vmix_color_get_name(void *)
@@ -166,6 +167,12 @@ void vmix_color_update(void *data, obs_data_t *settings)
 	f->temperature = temp;
 	f->tint = tnt;
 	f->split_pos = sp;
+	auto near = [](float a, float b) { return std::abs(a - b) < 1e-4f; };
+	f->identity = near(f->lift_rgb.x, 0.0f) && near(f->lift_rgb.y, 0.0f) && near(f->lift_rgb.z, 0.0f) &&
+		      near(f->gamma_inv.x, 1.0f) && near(f->gamma_inv.y, 1.0f) && near(f->gamma_inv.z, 1.0f) &&
+		      near(f->gain_rgb.x, 1.0f) && near(f->gain_rgb.y, 1.0f) && near(f->gain_rgb.z, 1.0f) &&
+		      near(f->hue_cos, 1.0f) && near(f->hue_sin, 0.0f) && near(f->saturation, 1.0f) &&
+		      near(f->temperature, 0.0f) && near(f->tint, 0.0f) && near(f->split_pos, 0.0f);
 }
 
 void vmix_color_get_defaults(obs_data_t *settings)
@@ -270,23 +277,30 @@ void vmix_color_render(void *data, gs_effect_t *)
 		obs_source_skip_video_filter(f ? f->context : nullptr);
 		return;
 	}
-	if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
-		return;
-
 	vec3 lift_rgb, gamma_inv, gain_rgb;
 	float hue_cos, hue_sin, saturation, temperature, tint, split_pos;
+	bool identity = false;
 	{
 		std::lock_guard<std::mutex> lock(f->mutex);
-		lift_rgb = f->lift_rgb;
-		gamma_inv = f->gamma_inv;
-		gain_rgb = f->gain_rgb;
-		hue_cos = f->hue_cos;
-		hue_sin = f->hue_sin;
-		saturation = f->saturation;
-		temperature = f->temperature;
-		tint = f->tint;
-		split_pos = f->split_pos;
+		identity = f->identity;
+		if (!identity) {
+			lift_rgb = f->lift_rgb;
+			gamma_inv = f->gamma_inv;
+			gain_rgb = f->gain_rgb;
+			hue_cos = f->hue_cos;
+			hue_sin = f->hue_sin;
+			saturation = f->saturation;
+			temperature = f->temperature;
+			tint = f->tint;
+			split_pos = f->split_pos;
+		}
 	}
+	if (identity) {
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+	if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
+		return;
 
 	gs_effect_set_vec3(f->p_lift, &lift_rgb);
 	gs_effect_set_vec3(f->p_gamma_inv, &gamma_inv);

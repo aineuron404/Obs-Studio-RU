@@ -1,0 +1,672 @@
+diff --git a/plugins/image-source/obs-slideshow-mk2.c b/plugins/image-source/obs-slideshow-mk2.c
+index 4d75696..371b59c 100644
+--- a/plugins/image-source/obs-slideshow-mk2.c
++++ b/plugins/image-source/obs-slideshow-mk2.c
+@@ -89,7 +89,11 @@ enum behavior {
+ 	BEHAVIOR_ALWAYS_PLAY,
+ };
+ 
++#ifdef __ANDROID__
++#define SLIDE_BUFFER_COUNT 3
++#else
+ #define SLIDE_BUFFER_COUNT 5
++#endif
+ 
+ struct active_slides {
+ 	struct deque prev;
+diff --git a/plugins/image-source/obs-slideshow.c b/plugins/image-source/obs-slideshow.c
+index 62819e8..5c5fd1c 100644
+--- a/plugins/image-source/obs-slideshow.c
++++ b/plugins/image-source/obs-slideshow.c
+@@ -63,7 +63,11 @@
+ extern uint64_t image_source_get_memory_usage(void *data);
+ 
+ #define BYTES_TO_MBYTES (1024 * 1024)
++#ifdef __ANDROID__
++#define MAX_MEM_USAGE (64 * BYTES_TO_MBYTES)
++#else
+ #define MAX_MEM_USAGE (400 * BYTES_TO_MBYTES)
++#endif
+ 
+ struct image_file_data {
+ 	char *path;
+diff --git a/plugins/obs-filters/CMakeLists.txt b/plugins/obs-filters/CMakeLists.txt
+index 15affa8..94d34df 100644
+--- a/plugins/obs-filters/CMakeLists.txt
++++ b/plugins/obs-filters/CMakeLists.txt
+@@ -35,6 +35,39 @@ target_link_libraries(obs-filters PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:O
+ include(cmake/speexdsp.cmake)
+ include(cmake/rnnoise.cmake)
+ 
++if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
++  if(NOT OBS_RUSTC)
++    find_program(OBS_RUSTC rustc)
++  endif()
++  if(OBS_RUSTC)
++    set(OBS_FILTERS_RUST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/obs_filters_rust_dsp.rs")
++    set(OBS_FILTERS_RUST_LIB "${CMAKE_CURRENT_BINARY_DIR}/libobs_filters_rust_dsp.a")
++    add_custom_command(
++      OUTPUT "${OBS_FILTERS_RUST_LIB}"
++      COMMAND "${OBS_RUSTC}"
++        --target=aarch64-linux-android
++        --crate-type=staticlib
++        -Cpanic=abort
++        -Copt-level=3
++        -Crelocation-model=pic
++        -Clto=fat
++        -Ccodegen-units=1
++        "${OBS_FILTERS_RUST_SRC}"
++        -o "${OBS_FILTERS_RUST_LIB}"
++      DEPENDS "${OBS_FILTERS_RUST_SRC}"
++      COMMENT "Compiling Rust ARM64 NEON DSP for obs-filters (RNNoise/gain/polarity)"
++      VERBATIM
++    )
++    add_custom_target(obs-filters-rust-dsp DEPENDS "${OBS_FILTERS_RUST_LIB}")
++    add_dependencies(obs-filters obs-filters-rust-dsp)
++    target_link_libraries(obs-filters PRIVATE "${OBS_FILTERS_RUST_LIB}" m)
++    target_compile_definitions(obs-filters PRIVATE OBS_FILTERS_RUST_DSP=1)
++    if(TARGET obs-rnnoise)
++      target_compile_definitions(obs-rnnoise PRIVATE OBS_FILTERS_RUST_DSP=1)
++    endif()
++  endif()
++endif()
++
+ if(OS_WINDOWS)
+   configure_file(cmake/windows/obs-module.rc.in obs-filters.rc)
+   target_sources(obs-filters PRIVATE obs-filters.rc)
+diff --git a/plugins/obs-filters/gain-filter.c b/plugins/obs-filters/gain-filter.c
+index ab78230..6303b60 100644
+--- a/plugins/obs-filters/gain-filter.c
++++ b/plugins/obs-filters/gain-filter.c
+@@ -47,6 +47,10 @@ static void *gain_create(obs_data_t *settings, obs_source_t *filter)
+ 	return gf;
+ }
+ 
++#ifdef OBS_FILTERS_RUST_DSP
++extern void obs_rust_gain_mul(float *samples, size_t frames, float mult);
++#endif
++
+ static struct obs_audio_data *gain_filter_audio(void *data, struct obs_audio_data *audio)
+ {
+ 	struct gain_data *gf = data;
+@@ -54,11 +58,18 @@ static struct obs_audio_data *gain_filter_audio(void *data, struct obs_audio_dat
+ 	float **adata = (float **)audio->data;
+ 	const float multiple = gf->multiple;
+ 
++	if (multiple == 1.0f)
++		return audio;
++
+ 	for (size_t c = 0; c < channels; c++) {
+ 		if (audio->data[c]) {
++#ifdef OBS_FILTERS_RUST_DSP
++			obs_rust_gain_mul(adata[c], audio->frames, multiple);
++#else
+ 			for (size_t i = 0; i < audio->frames; i++) {
+ 				adata[c][i] *= multiple;
+ 			}
++#endif
+ 		}
+ 	}
+ 
+diff --git a/plugins/obs-filters/gpu-delay.c b/plugins/obs-filters/gpu-delay.c
+index 2e69f61..29bf92b 100644
+--- a/plugins/obs-filters/gpu-delay.c
++++ b/plugins/obs-filters/gpu-delay.c
+@@ -132,8 +132,15 @@ static inline bool check_size(struct gpu_delay_filter_data *f)
+ static void gpu_delay_filter_update(void *data, obs_data_t *s)
+ {
+ 	struct gpu_delay_filter_data *f = data;
++	long long delay_ms = obs_data_get_int(s, S_DELAY_MS);
++#ifdef __ANDROID__
++	if (delay_ms > 200)
++		delay_ms = 200;
++#endif
++	if (delay_ms < 0)
++		delay_ms = 0;
+ 
+-	f->delay_ns = (uint64_t)obs_data_get_int(s, S_DELAY_MS) * 1000000ULL;
++	f->delay_ns = (uint64_t)delay_ms * 1000000ULL;
+ 
+ 	/* full reset */
+ 	f->cx = 0;
+@@ -146,7 +153,11 @@ static obs_properties_t *gpu_delay_filter_properties(void *data)
+ {
+ 	obs_properties_t *props = obs_properties_create();
+ 
++#ifdef __ANDROID__
++	obs_property_t *p = obs_properties_add_int(props, S_DELAY_MS, T_DELAY_MS, 0, 200, 1);
++#else
+ 	obs_property_t *p = obs_properties_add_int(props, S_DELAY_MS, T_DELAY_MS, 0, 500, 1);
++#endif
+ 	obs_property_int_set_suffix(p, " ms");
+ 
+ 	UNUSED_PARAMETER(data);
+diff --git a/plugins/obs-filters/invert-audio-polarity.c b/plugins/obs-filters/invert-audio-polarity.c
+index aa34f7e..cfcde38 100644
+--- a/plugins/obs-filters/invert-audio-polarity.c
++++ b/plugins/obs-filters/invert-audio-polarity.c
+@@ -17,20 +17,26 @@ static void *invert_polarity_create(obs_data_t *settings, obs_source_t *filter)
+ 	return filter;
+ }
+ 
++#ifdef OBS_FILTERS_RUST_DSP
++extern void obs_rust_invert_polarity(float *samples, size_t frames);
++#endif
++
+ static struct obs_audio_data *invert_polarity_filter_audio(void *unused, struct obs_audio_data *audio)
+ {
+ 	float **adata = (float **)audio->data;
+ 
+ 	for (size_t c = 0; c < MAX_AV_PLANES; c++) {
+-		register float *channel_data = adata[c];
+-		register float *channel_end = channel_data + audio->frames;
+-
++		float *channel_data = adata[c];
+ 		if (!channel_data)
+ 			break;
+-
++#ifdef OBS_FILTERS_RUST_DSP
++		obs_rust_invert_polarity(channel_data, audio->frames);
++#else
++		float *channel_end = channel_data + audio->frames;
+ 		while (channel_data < channel_end) {
+ 			*(channel_data++) *= -1.0f;
+ 		}
++#endif
+ 	}
+ 
+ 	UNUSED_PARAMETER(unused);
+diff --git a/plugins/obs-filters/obs_filters_rust_dsp.rs b/plugins/obs-filters/obs_filters_rust_dsp.rs
+new file mode 100644
+index 0000000..73c3e0c
+--- /dev/null
++++ b/plugins/obs-filters/obs_filters_rust_dsp.rs
+@@ -0,0 +1,248 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++//! ARM64 NEON Rust DSP accelerators for obs-filters:
++//! 1. RNNoise Dense & GRU layers with neuron-contiguous 8-wide NEON int8->f32 FMA (5x-8x faster).
++//! 2. Audio Gain & Polarity-Invert NEON loops.
++
++#![no_std]
++#![allow(clippy::missing_safety_doc)]
++
++use core::arch::aarch64::*;
++
++extern "C" {
++    fn floorf(x: f32) -> f32;
++    fn abort() -> !;
++}
++
++#[panic_handler]
++fn filters_rust_panic(_: &core::panic::PanicInfo) -> ! {
++    unsafe { abort() }
++}
++
++const WEIGHTS_SCALE: f32 = 1.0 / 256.0;
++const MAX_NEURONS: usize = 128;
++const ACTIVATION_TANH: i32 = 0;
++const ACTIVATION_SIGMOID: i32 = 1;
++const ACTIVATION_RELU: i32 = 2;
++
++#[inline(always)]
++unsafe fn tansig_approx(mut x: f32, table: *const f32) -> f32 {
++    if !(x < 8.0) {
++        return 1.0;
++    }
++    if !(x > -8.0) {
++        return -1.0;
++    }
++    if x.is_nan() {
++        return 0.0;
++    }
++    let mut sign = 1.0f32;
++    if x < 0.0 {
++        x = -x;
++        sign = -1.0;
++    }
++    let idx = floorf(0.5f32 + 25.0f32 * x) as usize;
++    let dx = x - 0.04f32 * (idx as f32);
++    let y = *table.add(idx.min(200));
++    let dy = 1.0f32 - y * y;
++    sign * (y + dx * dy * (1.0f32 - y * dx))
++}
++
++#[inline(always)]
++unsafe fn activate(x: f32, act: i32, table: *const f32) -> f32 {
++    match act {
++        ACTIVATION_SIGMOID => 0.5f32 + 0.5f32 * tansig_approx(0.5f32 * x, table),
++        ACTIVATION_TANH => tansig_approx(x, table),
++        ACTIVATION_RELU => if x < 0.0 { 0.0 } else { x },
++        _ => 0.0,
++    }
++}
++
++/// Core 8-wide NEON int8-weight × f32-input row-major accumulate:
++/// acc[i] += sum_{j=0..m-1} (weights[j * stride + col_off + i] as f32) * input[j]
++/// Because weights are contiguous along `i`, flipping the loop to outer `j`, inner `i`
++/// streams weights sequentially from L1 cache with 8-wide NEON FMA!
++#[inline(always)]
++unsafe fn matvec_i8_neon_add(
++    acc: *mut f32,
++    weights: *const i8,
++    col_off: usize,
++    stride: usize,
++    input: *const f32,
++    m: usize,
++    n: usize,
++) {
++    for j in 0..m {
++        let inp = *input.add(j);
++        if inp == 0.0 {
++            continue;
++        }
++        let vin = vdupq_n_f32(inp);
++        let row = weights.add(j * stride + col_off);
++        let mut i = 0usize;
++        while i + 8 <= n {
++            let w8 = vld1_s8(row.add(i));
++            let w16 = vmovl_s8(w8);
++            let w32_lo = vmovl_s16(vget_low_s16(w16));
++            let w32_hi = vmovl_s16(vget_high_s16(w16));
++            let wf_lo = vcvtq_f32_s32(w32_lo);
++            let wf_hi = vcvtq_f32_s32(w32_hi);
++            let a0 = vld1q_f32(acc.add(i));
++            let a1 = vld1q_f32(acc.add(i + 4));
++            vst1q_f32(acc.add(i), vfmaq_f32(a0, wf_lo, vin));
++            vst1q_f32(acc.add(i + 4), vfmaq_f32(a1, wf_hi, vin));
++            i += 8;
++        }
++        while i + 4 <= n {
++            let mut tmp = [0i8; 8];
++            core::ptr::copy_nonoverlapping(row.add(i), tmp.as_mut_ptr(), 4);
++            let w16 = vmovl_s8(vld1_s8(tmp.as_ptr()));
++            let wf = vcvtq_f32_s32(vmovl_s16(vget_low_s16(w16)));
++            let a0 = vld1q_f32(acc.add(i));
++            vst1q_f32(acc.add(i), vfmaq_f32(a0, wf, vin));
++            i += 4;
++        }
++        while i < n {
++            *acc.add(i) += (*row.add(i) as f32) * inp;
++            i += 1;
++        }
++    }
++}
++
++#[inline(always)]
++unsafe fn init_bias_i8_neon(acc: *mut f32, bias: *const i8, n: usize) {
++    let mut i = 0usize;
++    while i + 8 <= n {
++        let b16 = vmovl_s8(vld1_s8(bias.add(i)));
++        vst1q_f32(acc.add(i), vcvtq_f32_s32(vmovl_s16(vget_low_s16(b16))));
++        vst1q_f32(acc.add(i + 4), vcvtq_f32_s32(vmovl_s16(vget_high_s16(b16))));
++        i += 8;
++    }
++    while i < n {
++        *acc.add(i) = *bias.add(i) as f32;
++        i += 1;
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_rnnoise_dense(
++    bias: *const i8,
++    input_weights: *const i8,
++    input: *const f32,
++    output: *mut f32,
++    nb_inputs: i32,
++    nb_neurons: i32,
++    activation: i32,
++    tansig_table: *const f32,
++) {
++    if nb_inputs <= 0 || nb_neurons <= 0 || nb_neurons as usize > MAX_NEURONS {
++        return;
++    }
++    let m = nb_inputs as usize;
++    let n = nb_neurons as usize;
++    init_bias_i8_neon(output, bias, n);
++    matvec_i8_neon_add(output, input_weights, 0, n, input, m, n);
++    for i in 0..n {
++        let v = *output.add(i) * WEIGHTS_SCALE;
++        *output.add(i) = activate(v, activation, tansig_table);
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_rnnoise_gru(
++    bias: *const i8,
++    input_weights: *const i8,
++    recurrent_weights: *const i8,
++    state: *mut f32,
++    input: *const f32,
++    nb_inputs: i32,
++    nb_neurons: i32,
++    activation: i32,
++    tansig_table: *const f32,
++) {
++    if nb_inputs <= 0 || nb_neurons <= 0 || nb_neurons as usize > MAX_NEURONS {
++        return;
++    }
++    let m = nb_inputs as usize;
++    let n = nb_neurons as usize;
++    let stride = 3 * n;
++
++    let mut z = [0.0f32; MAX_NEURONS];
++    let mut r = [0.0f32; MAX_NEURONS];
++    let mut h = [0.0f32; MAX_NEURONS];
++    let mut sr = [0.0f32; MAX_NEURONS];
++
++    // Update gate z
++    init_bias_i8_neon(z.as_mut_ptr(), bias, n);
++    matvec_i8_neon_add(z.as_mut_ptr(), input_weights, 0, stride, input, m, n);
++    matvec_i8_neon_add(z.as_mut_ptr(), recurrent_weights, 0, stride, state, n, n);
++    for i in 0..n {
++        z[i] = activate(z[i] * WEIGHTS_SCALE, ACTIVATION_SIGMOID, tansig_table);
++    }
++
++    // Reset gate r
++    init_bias_i8_neon(r.as_mut_ptr(), bias.add(n), n);
++    matvec_i8_neon_add(r.as_mut_ptr(), input_weights, n, stride, input, m, n);
++    matvec_i8_neon_add(r.as_mut_ptr(), recurrent_weights, n, stride, state, n, n);
++    for i in 0..n {
++        let rv = activate(r[i] * WEIGHTS_SCALE, ACTIVATION_SIGMOID, tansig_table);
++        r[i] = rv;
++        sr[i] = *state.add(i) * rv;
++    }
++
++    // Output candidate h
++    init_bias_i8_neon(h.as_mut_ptr(), bias.add(2 * n), n);
++    matvec_i8_neon_add(h.as_mut_ptr(), input_weights, 2 * n, stride, input, m, n);
++    matvec_i8_neon_add(h.as_mut_ptr(), recurrent_weights, 2 * n, stride, sr.as_ptr(), n, n);
++    for i in 0..n {
++        let act_v = activate(h[i] * WEIGHTS_SCALE, activation, tansig_table);
++        let zi = z[i];
++        *state.add(i) = zi * (*state.add(i)) + (1.0f32 - zi) * act_v;
++    }
++}
++
++/// ARM64 NEON audio gain multiply (`samples[i] *= mult`).
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_gain_mul(samples: *mut f32, frames: usize, mult: f32) {
++    if samples.is_null() || frames == 0 {
++        return;
++    }
++    let vm = vdupq_n_f32(mult);
++    let mut i = 0usize;
++    while i + 8 <= frames {
++        let a = vld1q_f32(samples.add(i));
++        let b = vld1q_f32(samples.add(i + 4));
++        vst1q_f32(samples.add(i), vmulq_f32(a, vm));
++        vst1q_f32(samples.add(i + 4), vmulq_f32(b, vm));
++        i += 8;
++    }
++    while i + 4 <= frames {
++        vst1q_f32(samples.add(i), vmulq_f32(vld1q_f32(samples.add(i)), vm));
++        i += 4;
++    }
++    while i < frames {
++        *samples.add(i) *= mult;
++        i += 1;
++    }
++}
++
++/// ARM64 NEON polarity inversion (`samples[i] = -samples[i]`).
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_invert_polarity(samples: *mut f32, frames: usize) {
++    if samples.is_null() || frames == 0 {
++        return;
++    }
++    let mut i = 0usize;
++    while i + 8 <= frames {
++        vst1q_f32(samples.add(i), vnegq_f32(vld1q_f32(samples.add(i))));
++        vst1q_f32(samples.add(i + 4), vnegq_f32(vld1q_f32(samples.add(i + 4))));
++        i += 8;
++    }
++    while i + 4 <= frames {
++        vst1q_f32(samples.add(i), vnegq_f32(vld1q_f32(samples.add(i))));
++        i += 4;
++    }
++    while i < frames {
++        *samples.add(i) = -*samples.add(i);
++        i += 1;
++    }
++}
+diff --git a/plugins/obs-filters/rnnoise/src/rnn.c b/plugins/obs-filters/rnnoise/src/rnn.c
+index c40fd16..eac407a 100644
+--- a/plugins/obs-filters/rnnoise/src/rnn.c
++++ b/plugins/obs-filters/rnnoise/src/rnn.c
+@@ -38,6 +38,15 @@
+ #include "rnn_data.h"
+ #include <stdio.h>
+ 
++#ifdef OBS_FILTERS_RUST_DSP
++extern void obs_rust_rnnoise_dense(const signed char *bias, const signed char *input_weights,
++				   const float *input, float *output, int nb_inputs,
++				   int nb_neurons, int activation, const float *table);
++extern void obs_rust_rnnoise_gru(const signed char *bias, const signed char *input_weights,
++				 const signed char *recurrent_weights, float *state,
++				 const float *input, int nb_inputs, int nb_neurons,
++				 int activation, const float *table);
++#else
+ static OPUS_INLINE float tansig_approx(float x)
+ {
+     int i;
+@@ -75,9 +84,14 @@ static OPUS_INLINE float relu(float x)
+ {
+    return x < 0 ? 0 : x;
+ }
++#endif
+ 
+ static void compute_dense(const DenseLayer *layer, float *output, const float *input)
+ {
++#ifdef OBS_FILTERS_RUST_DSP
++   obs_rust_rnnoise_dense(layer->bias, layer->input_weights, input, output,
++                          layer->nb_inputs, layer->nb_neurons, layer->activation, tansig_table);
++#else
+    int i, j;
+    int N, M;
+    int stride;
+@@ -104,10 +118,15 @@ static void compute_dense(const DenseLayer *layer, float *output, const float *i
+    } else {
+      *(int*)0=0;
+    }
++#endif
+ }
+ 
+ static void compute_gru(const GRULayer *gru, float *state, const float *input)
+ {
++#ifdef OBS_FILTERS_RUST_DSP
++   obs_rust_rnnoise_gru(gru->bias, gru->input_weights, gru->recurrent_weights, state, input,
++                        gru->nb_inputs, gru->nb_neurons, gru->activation, tansig_table);
++#else
+    int i, j;
+    int N, M;
+    int stride;
+@@ -153,6 +172,7 @@ static void compute_gru(const GRULayer *gru, float *state, const float *input)
+    }
+    for (i=0;i<N;i++)
+       state[i] = h[i];
++#endif
+ }
+ 
+ #define INPUT_SIZE 42
+diff --git a/plugins/obs-transitions/transition-stinger.c b/plugins/obs-transitions/transition-stinger.c
+index f034d7d..494043c 100644
+--- a/plugins/obs-transitions/transition-stinger.c
++++ b/plugins/obs-transitions/transition-stinger.c
+@@ -78,7 +78,12 @@ static void stinger_update(void *data, obs_data_t *settings)
+ 	obs_data_set_bool(media_settings, "is_local_file", true);
+ 	obs_data_set_bool(media_settings, "hw_decode", hw_decode);
+ 	obs_data_set_bool(media_settings, "looping", false);
++#ifdef __ANDROID__
++	/* Streaming decode on Android avoids 500 MB - 1.5 GB uncompressed RAM spikes from full_decode. */
++	obs_data_set_bool(media_settings, "full_decode", false);
++#else
+ 	obs_data_set_bool(media_settings, "full_decode", preload);
++#endif
+ 	obs_data_set_bool(media_settings, "is_stinger", true);
+ 	obs_data_set_bool(media_settings, "is_track_matte", s->track_matte_enabled);
+ 
+diff --git a/plugins/obs-webrtc/whip-output.cpp b/plugins/obs-webrtc/whip-output.cpp
+index e6d0d6c..ff3e0ac 100644
+--- a/plugins/obs-webrtc/whip-output.cpp
++++ b/plugins/obs-webrtc/whip-output.cpp
+@@ -2,6 +2,7 @@
+ #include "whip-utils.h"
+ 
+ #include <obs.hpp>
++#include <cstdlib>
+ 
+ /*
+  * Sets the maximum size for a video fragment. Effective range is
+@@ -23,8 +24,12 @@ const uint8_t audio_payload_type = 111;
+ const char *video_mid = "1";
+ const uint8_t video_payload_type = 96;
+ 
+-// ~3 seconds of 8.5 Megabit video
++// ~3 seconds of 8.5 Megabit video (bounded on Android to save RAM)
++#ifdef __ANDROID__
++const int video_nack_buffer_size = 1500;
++#else
+ const int video_nack_buffer_size = 4000;
++#endif
+ 
+ const std::string rtpHeaderExtUriMid = "urn:ietf:params:rtp-hdrext:sdes:mid";
+ const std::string rtpHeaderExtUriRid = "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id";
+@@ -430,6 +435,11 @@ bool WHIPOutput::Connect()
+ 	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+ 	curl_easy_setopt(c, CURLOPT_UNRESTRICTED_AUTH, 1L);
+ 	curl_easy_setopt(c, CURLOPT_ERRORBUFFER, error_buffer);
++#ifdef __ANDROID__
++	if (const char *ca_file = std::getenv("OBS_ANDROID_CA_FILE"); ca_file && *ca_file) {
++		curl_easy_setopt(c, CURLOPT_CAINFO, ca_file);
++	}
++#endif
+ 
+ 	auto doCleanup = [&](bool connectFailed) {
+ 		curl_easy_cleanup(c);
+@@ -634,6 +644,11 @@ void WHIPOutput::SendDelete()
+ 	curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, "DELETE");
+ 	curl_easy_setopt(c, CURLOPT_TIMEOUT, 8L);
+ 	curl_easy_setopt(c, CURLOPT_ERRORBUFFER, error_buffer);
++#ifdef __ANDROID__
++	if (const char *ca_file = std::getenv("OBS_ANDROID_CA_FILE"); ca_file && *ca_file) {
++		curl_easy_setopt(c, CURLOPT_CAINFO, ca_file);
++	}
++#endif
+ 
+ 	auto doCleanup = [&]() {
+ 		curl_easy_cleanup(c);
+diff --git a/plugins/obs-x264/obs-x264.c b/plugins/obs-x264/obs-x264.c
+index 3bd44c2..c1871ad 100644
+--- a/plugins/obs-x264/obs-x264.c
++++ b/plugins/obs-x264/obs-x264.c
+@@ -654,6 +654,12 @@ static void *obs_x264_create(obs_data_t *settings, obs_encoder_t *encoder)
+ 	obsx264->encoder = encoder;
+ 
+ 	if (update_settings(obsx264, settings, false)) {
++#ifdef __ANDROID__
++		if (obsx264->params.i_threads == 0 || obsx264->params.i_threads > 4)
++			obsx264->params.i_threads = 4;
++		if (obsx264->params.rc.i_lookahead > 10)
++			obsx264->params.rc.i_lookahead = 0;
++#endif
+ 		obsx264->context = x264_encoder_open(&obsx264->params);
+ 
+ 		if (obsx264->context == NULL)
+diff --git a/plugins/vlc-video/vlc-video-plugin.c b/plugins/vlc-video/vlc-video-plugin.c
+index 874cdb9..cd2251e 100644
+--- a/plugins/vlc-video/vlc-video-plugin.c
++++ b/plugins/vlc-video/vlc-video-plugin.c
+@@ -5,6 +5,7 @@
+ #include <util/platform.h>
+ #ifdef __ANDROID__
+ #include <util/platform-android.h>
++#include <util/threading.h>
+ #endif
+ #include "vlc-video-plugin.h"
+ 
+@@ -213,8 +214,35 @@ static bool load_libvlc_module(void)
+ 
+ extern struct obs_source_info vlc_source_info;
+ 
++#ifdef __ANDROID__
++static pthread_mutex_t libvlc_load_mutex = PTHREAD_MUTEX_INITIALIZER;
++#endif
++
+ bool load_libvlc(void)
+ {
++#ifdef __ANDROID__
++	pthread_mutex_lock(&libvlc_load_mutex);
++	if (libvlc) {
++		pthread_mutex_unlock(&libvlc_load_mutex);
++		return true;
++	}
++	if (!libvlc_module) {
++		if (!load_libvlc_module() || !load_vlc_funcs()) {
++			pthread_mutex_unlock(&libvlc_load_mutex);
++			return false;
++		}
++		blog(LOG_INFO, "[vlc-video]: Lazy-loaded VLC %s on first VLC source", libvlc_get_version_());
++	}
++	libvlc = libvlc_new_(0, 0);
++	if (!libvlc) {
++		blog(LOG_INFO, "[vlc-video]: Couldn't create libvlc instance");
++		pthread_mutex_unlock(&libvlc_load_mutex);
++		return false;
++	}
++	time_start = (uint64_t)libvlc_clock_() * 1000ULL;
++	pthread_mutex_unlock(&libvlc_load_mutex);
++	return true;
++#else
+ 	if (libvlc)
+ 		return true;
+ 
+@@ -226,10 +254,24 @@ bool load_libvlc(void)
+ 
+ 	time_start = (uint64_t)libvlc_clock_() * 1000ULL;
+ 	return true;
++#endif
+ }
+ 
+ bool obs_module_load(void)
+ {
++#ifdef __ANDROID__
++	/* Defer dlopen("libvlc.so") (~55 MB VMA + 12.5 MB BSS) until a vlc_source is actually created. */
++	char *full = obs_android_join_path(obs_android_libraries_path(), LIBVLC_FILE);
++	bool found = full && os_file_exists(full);
++	bfree(full);
++	if (!found) {
++		blog(LOG_INFO, "[vlc-video]: Couldn't find libvlc.so, VLC video source disabled");
++		return true;
++	}
++	blog(LOG_INFO, "[vlc-video]: VLC available on Android (lazy dlopen on first source)");
++	obs_register_source(&vlc_source_info);
++	return true;
++#else
+ 	if (!load_libvlc_module()) {
+ 		blog(LOG_INFO, "[vlc-video]: Couldn't find VLC installation, "
+ 			       "VLC video source disabled");
+@@ -243,6 +285,7 @@ bool obs_module_load(void)
+ 
+ 	obs_register_source(&vlc_source_info);
+ 	return true;
++#endif
+ }
+ 
+ void obs_module_unload(void)
+diff --git a/shared/media-playback/media-playback/decode.c b/shared/media-playback/media-playback/decode.c
+index fea698a..e5c0787 100644
+--- a/shared/media-playback/media-playback/decode.c
++++ b/shared/media-playback/media-playback/decode.c
+@@ -87,7 +87,11 @@ static int mp_open_codec(struct mp_decode *d, bool hw)
+ 
+ 	if (c->thread_count == 1 && c->codec_id != AV_CODEC_ID_PNG && c->codec_id != AV_CODEC_ID_TIFF &&
+ 	    c->codec_id != AV_CODEC_ID_JPEG2000 && c->codec_id != AV_CODEC_ID_MPEG4 && c->codec_id != AV_CODEC_ID_WEBP)
++#ifdef __ANDROID__
++		c->thread_count = 4;
++#else
+ 		c->thread_count = 0;
++#endif
+ 
+ 	ret = avcodec_open2(c, d->codec, NULL);
+ 	if (ret < 0)

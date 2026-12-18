@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$ExcludeProprietary, [switch]$RegressionApp,
+param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$ExcludeProprietary, [switch]$AllowProprietaryRelease, [switch]$RegressionApp,
       [switch]$WithMobilePlugins,
       [ValidateSet('Debug', 'Release')][string]$BuildType = 'Debug',
       [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
+if ($BuildType -eq 'Release' -and -not $AllowProprietaryRelease) {
+    $ExcludeProprietary = $true
+}
 if ($WithMobilePlugins) {
     $WithOmt = $true
     $WithSceneSwitcher = $true
@@ -242,7 +245,7 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
 }
 # Identify the actual local sources, including uncommitted Android/UI changes.
 $buildIdentityFiles = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'android/app/src'), (Join-Path $ProjectRoot 'flutter_ui/lib') -Recurse -File |
-    Where-Object { $_.Extension -in '.cpp', '.h', '.java', '.dart' })
+    Where-Object { $_.Extension -in '.cpp', '.h', '.java', '.dart', '.rs' })
 $buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-tools.cpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-touch-crop.hpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/widgets/OBSBasic_SceneCollections.cpp')
 $buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'dependencies-lock.json')
 foreach ($visualModule in @('waveform', 'html-source')) {

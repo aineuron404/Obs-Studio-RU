@@ -98,42 +98,60 @@ public final class UsbPtpController {
         }
     }
 
+    private static final java.util.concurrent.ExecutorService PTP_EXEC =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "OBS-USB-PTP");
+            t.setDaemon(true);
+            return t;
+        });
+    private static Context registeredCtx;
+
     public static void stopStatic() {
+        final Context ctxToUnreg;
+        final BroadcastReceiver rxToUnreg;
         synchronized (LOCK) {
             desiredActive = false;
             closeLocked();
+            ctxToUnreg = registeredCtx;
+            rxToUnreg = receiver;
+            registeredCtx = null;
+            receiver = null;
+        }
+        if (ctxToUnreg != null && rxToUnreg != null) {
+            try { ctxToUnreg.unregisterReceiver(rxToUnreg); } catch (Throwable ignored) {}
         }
     }
 
     private static void ensureReceiverLocked(Context appCtx) {
         if (receiver != null) return;
         final Context ctx = appCtx.getApplicationContext();
+        registeredCtx = ctx;
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent intent) {
-                String act = intent.getAction();
-                synchronized (LOCK) {
-                    if (ACTION_PTP_PERMISSION.equals(act)) {
-                        boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
-                        UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                        if (granted && dev != null && desiredActive) {
-                            UsbManager mgr = ctx.getSystemService(UsbManager.class);
-                            if (mgr != null) openLocked(mgr, dev);
-                        }
-                    } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(act)) {
-                        UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                        if (dev != null && activeDevice != null && dev.getDeviceName().equals(activeDevice.getDeviceName())) {
-                            Log.i(TAG, "USB PTP DSLR detached");
-                            closeLocked();
-                        }
-                    } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(act)) {
-                        UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                        if (desiredActive && dev != null && findPtpInterface(dev) != null && activeDevice == null) {
-                            Log.i(TAG, "USB PTP DSLR attached; auto-connecting");
-                            UsbManager mgr = ctx.getSystemService(UsbManager.class);
-                            if (mgr != null) connectLocked(ctx, mgr, dev);
+                final String act = intent.getAction();
+                final boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                final UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                PTP_EXEC.execute(() -> {
+                    synchronized (LOCK) {
+                        if (ACTION_PTP_PERMISSION.equals(act)) {
+                            if (granted && dev != null && desiredActive) {
+                                UsbManager mgr = ctx.getSystemService(UsbManager.class);
+                                if (mgr != null) openLocked(mgr, dev);
+                            }
+                        } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(act)) {
+                            if (dev != null && activeDevice != null && dev.getDeviceName().equals(activeDevice.getDeviceName())) {
+                                Log.i(TAG, "USB PTP DSLR detached");
+                                closeLocked();
+                            }
+                        } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(act)) {
+                            if (desiredActive && dev != null && findPtpInterface(dev) != null && activeDevice == null) {
+                                Log.i(TAG, "USB PTP DSLR attached; auto-connecting");
+                                UsbManager mgr = ctx.getSystemService(UsbManager.class);
+                                if (mgr != null) connectLocked(ctx, mgr, dev);
+                            }
                         }
                     }
-                }
+                });
             }
         };
         IntentFilter filter = new IntentFilter();

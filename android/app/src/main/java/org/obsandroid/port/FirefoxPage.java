@@ -40,6 +40,14 @@ final class FirefoxPage extends GeckoView {
         if (runtime == null) throw new IllegalStateException("Firefox unavailable");
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public void onCanGoBack(GeckoSession s, boolean enabled) { back = enabled; }
+            @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s, LoadRequest request) {
+                String uri = request != null ? request.uri : null;
+                if (isAllowedUri(uri)) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW);
+                }
+                Log.w("ObsFirefox", "Blocked disallowed URI scheme in FirefoxPage: " + uri);
+                return GeckoResult.fromValue(AllowOrDeny.DENY);
+            }
         });
         session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override public void onPageStart(GeckoSession s, String url) { currentUrl = url; }
@@ -146,12 +154,26 @@ final class FirefoxPage extends GeckoView {
             pendingScripts.addLast(js);
         } else send("script",js);
     }
+    static boolean isAllowedUri(String uri) {
+        if (uri == null || uri.isEmpty()) return false;
+        String lower = uri.trim().toLowerCase(java.util.Locale.US);
+        return lower.startsWith("https://")
+                || lower.startsWith("http://")
+                || lower.equals("about:blank")
+                || lower.startsWith("blob:")
+                || lower.startsWith("data:");
+    }
+
     void loadUrl(String url) {
         if (destroyed) return;
         if (document != null) { documents.remove(document); document = null; }
-        if (url.startsWith("file:///android_asset/chat/preview.html")) {
+        if (url != null && url.startsWith("file:///android_asset/chat/preview.html")) {
             WebRemoteServer.ensureStarted(getContext());
             url = WebRemoteServer.getLocalLoopbackBase() + url.substring("file:///android_asset".length());
+        }
+        if (!isAllowedUri(url)) {
+            Log.w("ObsFirefox", "Rejected disallowed URL in loadUrl: " + url);
+            return;
         }
         pendingUrl = url;
         port = null;

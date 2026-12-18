@@ -429,6 +429,8 @@ void SrtSourceWorker(SrtSourceInstance *inst)
             SwrContext *swr = nullptr;
             int swsW = 0, swsH = 0, swsFmt = AV_PIX_FMT_NONE;
             std::vector<uint8_t> i420Buf;
+            std::vector<float> ch0;
+            std::vector<float> ch1;
 
             if (vIdx >= 0) {
                 const AVCodec *vc = avcodec_find_decoder(fmt->streams[vIdx]->codecpar->codec_id);
@@ -463,32 +465,51 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                         while (avcodec_receive_frame(vDec, frm) == 0 && inst->running.load()) {
                             int w = frm->width, h = frm->height;
                             if (w > 0 && h > 0) {
-                                if (!sws || swsW != w || swsH != h || swsFmt != frm->format) {
-                                    if (sws) sws_freeContext(sws);
-                                    sws = sws_getContext(w, h, static_cast<AVPixelFormat>(frm->format),
-                                                         w, h, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
-                                    swsW = w; swsH = h; swsFmt = frm->format;
-                                    i420Buf.resize(size_t(w) * size_t(h) * 3 / 2);
+                                obs_source_frame of{};
+                                bool frameReady = false;
+                                if ((frm->format == AV_PIX_FMT_YUV420P || frm->format == AV_PIX_FMT_YUVJ420P) &&
+                                    frm->data[0] && frm->data[1] && frm->data[2]) {
+                                    of.data[0] = frm->data[0]; of.data[1] = frm->data[1]; of.data[2] = frm->data[2];
+                                    of.linesize[0] = uint32_t(frm->linesize[0]);
+                                    of.linesize[1] = uint32_t(frm->linesize[1]);
+                                    of.linesize[2] = uint32_t(frm->linesize[2]);
+                                    of.format = VIDEO_FORMAT_I420;
+                                    frameReady = true;
+                                } else if (frm->format == AV_PIX_FMT_NV12 && frm->data[0] && frm->data[1]) {
+                                    of.data[0] = frm->data[0]; of.data[1] = frm->data[1];
+                                    of.linesize[0] = uint32_t(frm->linesize[0]);
+                                    of.linesize[1] = uint32_t(frm->linesize[1]);
+                                    of.format = VIDEO_FORMAT_NV12;
+                                    frameReady = true;
+                                } else {
+                                    if (!sws || swsW != w || swsH != h || swsFmt != frm->format) {
+                                        if (sws) sws_freeContext(sws);
+                                        sws = sws_getContext(w, h, static_cast<AVPixelFormat>(frm->format),
+                                                             w, h, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                        swsW = w; swsH = h; swsFmt = frm->format;
+                                        i420Buf.resize(size_t(w) * size_t(h) * 3 / 2);
+                                    }
+                                    if (sws) {
+                                        uint8_t *dst[3] = {
+                                            i420Buf.data(),
+                                            i420Buf.data() + size_t(w) * size_t(h),
+                                            i420Buf.data() + size_t(w) * size_t(h) * 5 / 4
+                                        };
+                                        int dstStride[3] = {w, w / 2, w / 2};
+                                        sws_scale(sws, frm->data, frm->linesize, 0, h, dst, dstStride);
+                                        of.data[0] = dst[0]; of.data[1] = dst[1]; of.data[2] = dst[2];
+                                        of.linesize[0] = uint32_t(dstStride[0]);
+                                        of.linesize[1] = uint32_t(dstStride[1]);
+                                        of.linesize[2] = uint32_t(dstStride[2]);
+                                        of.format = VIDEO_FORMAT_I420;
+                                        frameReady = true;
+                                    }
                                 }
-                                if (sws) {
-                                    uint8_t *dst[3] = {
-                                        i420Buf.data(),
-                                        i420Buf.data() + size_t(w) * size_t(h),
-                                        i420Buf.data() + size_t(w) * size_t(h) * 5 / 4
-                                    };
-                                    int dstStride[3] = {w, w / 2, w / 2};
-                                    sws_scale(sws, frm->data, frm->linesize, 0, h, dst, dstStride);
-
-                                    obs_source_frame of{};
-                                    of.data[0] = dst[0]; of.data[1] = dst[1]; of.data[2] = dst[2];
-                                    of.linesize[0] = uint32_t(dstStride[0]);
-                                    of.linesize[1] = uint32_t(dstStride[1]);
-                                    of.linesize[2] = uint32_t(dstStride[2]);
+                                if (frameReady) {
                                     of.width = uint32_t(w);
                                     of.height = uint32_t(h);
-                                    of.format = VIDEO_FORMAT_I420;
                                     of.timestamp = os_gettime_ns();
-                                    bool full = (frm->color_range == AVCOL_RANGE_JPEG);
+                                    bool full = (frm->color_range == AVCOL_RANGE_JPEG || frm->format == AV_PIX_FMT_YUVJ420P);
                                     of.full_range = full;
                                     video_format_get_parameters(h >= 720 ? VIDEO_CS_709 : VIDEO_CS_601,
                                                                 full ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
@@ -518,8 +539,10 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                             }
                             if (swr) {
                                 int outSamples = int(av_rescale_rnd(swr_get_delay(swr, sr) + frm->nb_samples, 48000, sr, AV_ROUND_UP));
-                                std::vector<float> ch0(static_cast<size_t>(outSamples), 0.0f);
-                                std::vector<float> ch1(static_cast<size_t>(outSamples), 0.0f);
+                                if (ch0.size() < static_cast<size_t>(outSamples)) {
+                                    ch0.resize(static_cast<size_t>(outSamples));
+                                    ch1.resize(static_cast<size_t>(outSamples));
+                                }
                                 uint8_t *outPlanes[2] = {
                                     reinterpret_cast<uint8_t *>(ch0.data()),
                                     reinterpret_cast<uint8_t *>(ch1.data())
@@ -660,6 +683,7 @@ struct EncodedPkt {
     std::vector<uint8_t> data;
     int64_t pts{};
     int64_t dts{};
+    int timebase_num{1};
     int timebase_den{};
     bool is_video{true};
     bool keyframe{false};
@@ -684,6 +708,7 @@ struct SrtOutputInstance {
     int height{720};
     int sample_rate{48000};
     int channels{2};
+    bool has_audio{true};
     int v_bitrate{3500000};
     AVCodecID v_codec_id{AV_CODEC_ID_H264};
 
@@ -760,7 +785,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
             o->recovering = false;
             o->q_cv.wait(lock, [&] {
                 return !o->running.load() ||
-                    (!o->queue.empty() && !o->v_extradata.empty() && !o->a_extradata.empty());
+                    (!o->queue.empty() && !o->v_extradata.empty() && (!o->has_audio || !o->a_extradata.empty()));
             });
             if (!o->running.load()) {
                 if (o->sock.exchange(SRT_INVALID_SOCK) == sock) srt_close(sock);
@@ -799,23 +824,26 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
                     vs->codecpar->extradata_size = int(videoConfig.size());
                 }
             }
-            as = avformat_new_stream(fmt, nullptr);
-            if (as) {
-                as->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
-                as->codecpar->codec_id = AV_CODEC_ID_AAC;
-                as->codecpar->sample_rate = o->sample_rate;
-                av_channel_layout_default(&as->codecpar->ch_layout, o->channels);
-                as->codecpar->bit_rate = 128000;
-                as->time_base = AVRational{1, 90000};
-                if (!audioConfig.empty()) {
-                    as->codecpar->extradata = static_cast<uint8_t *>(av_mallocz(audioConfig.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-                    if (as->codecpar->extradata) std::memcpy(as->codecpar->extradata, audioConfig.data(), audioConfig.size());
-                    as->codecpar->extradata_size = int(audioConfig.size());
+            if (o->has_audio) {
+                as = avformat_new_stream(fmt, nullptr);
+                if (as) {
+                    as->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+                    as->codecpar->codec_id = AV_CODEC_ID_AAC;
+                    as->codecpar->sample_rate = o->sample_rate;
+                    av_channel_layout_default(&as->codecpar->ch_layout, o->channels);
+                    as->codecpar->bit_rate = 128000;
+                    as->time_base = AVRational{1, 90000};
+                    if (!audioConfig.empty()) {
+                        as->codecpar->extradata = static_cast<uint8_t *>(av_mallocz(audioConfig.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+                        if (as->codecpar->extradata) std::memcpy(as->codecpar->extradata, audioConfig.data(), audioConfig.size());
+                        as->codecpar->extradata_size = int(audioConfig.size());
+                    }
                 }
             }
             AVDictionary *opts = nullptr;
             av_dict_set(&opts, "mpegts_flags", "resend_headers", 0);
-            muxOk = vs && as && vs->codecpar->extradata && as->codecpar->extradata &&
+            const bool audioReady = !o->has_audio || (as && as->codecpar->extradata);
+            muxOk = vs && vs->codecpar->extradata && audioReady &&
                 avformat_write_header(fmt, &opts) >= 0;
             av_dict_free(&opts);
         }
@@ -843,6 +871,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
             }
             if (!waitedKey) continue;
 
+            if (!epkt.is_video && !as) continue;
             av_packet_unref(avp);
             if (av_new_packet(avp, int(epkt.data.size())) == 0) {
                 std::memcpy(avp->data, epkt.data.data(), epkt.data.size());
@@ -850,7 +879,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
                 avp->stream_index = st->index;
                 // Convert OBS packet pts/dts from encoder timebase into 90kHz MPEG-TS timebase
                 // OBS encodes the fractional frame duration into the tick increment.
-                AVRational srcTb{1, epkt.timebase_den};
+                AVRational srcTb{std::max(1, epkt.timebase_num), epkt.timebase_den};
                 avp->pts = av_rescale_q(epkt.pts, srcTb, st->time_base);
                 avp->dts = av_rescale_q(epkt.dts, srcTb, st->time_base);
                 if (avp->dts > avp->pts) avp->dts = avp->pts;
@@ -956,6 +985,7 @@ void srt_out_destroy(void *data)
 bool srt_out_start(void *data)
 {
     auto *o = static_cast<SrtOutputInstance *>(data);
+    srt_out_stop_internal(o);
     if (!obs_output_can_begin_data_capture(o->output, 0))
         return false;
     if (!obs_output_initialize_encoders(o->output, 0))
@@ -971,6 +1001,7 @@ bool srt_out_start(void *data)
             ? AV_CODEC_ID_HEVC
             : AV_CODEC_ID_H264;
     }
+    o->has_audio = (aenc != nullptr);
     if (aenc) {
         o->sample_rate = int(obs_encoder_get_sample_rate(aenc));
         if (o->sample_rate <= 0) o->sample_rate = 48000;
@@ -978,11 +1009,11 @@ bool srt_out_start(void *data)
 
     o->start_ms = os_gettime_ns() / 1000000ULL;
     o->running.store(true);
-    o->sender_thread = std::thread(SrtOutputSenderLoop, o);
     if (!obs_output_begin_data_capture(o->output, 0)) {
-        srt_out_stop_internal(o);
+        o->running.store(false);
         return false;
     }
+    o->sender_thread = std::thread(SrtOutputSenderLoop, o);
     return true;
 }
 
@@ -1004,6 +1035,7 @@ void srt_out_encoded_packet(void *data, struct encoder_packet *packet)
     ep.keyframe = packet->keyframe;
     ep.pts = packet->pts;
     ep.dts = packet->dts;
+    ep.timebase_num = packet->timebase_num > 0 ? packet->timebase_num : 1;
     ep.timebase_den = packet->timebase_den;
 
     std::lock_guard<std::mutex> lock(o->q_mutex);

@@ -30,6 +30,7 @@ final class NativeBridge {
     static native float getMicLevel();
     static native void pushVtuberFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
     static native boolean pushGraphicsFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
+    static native boolean pushGraphicsBitmap(long instanceId, android.graphics.Bitmap bitmap);
     static native String sourceTimings(boolean enabled);
     static native void saveAllState();
     static native boolean beginUiSwitch();
@@ -88,6 +89,7 @@ final class NativeBridge {
     static native void detachExternalDisplay();
     static native boolean attachFlutterPreview(android.view.Surface surface, int width, int height);
     static native void detachFlutterPreview();
+    static native boolean attachFlutterVerticalPreview(android.view.Surface surface, int width, int height, String scene);
     static native boolean attachFlutterStudioPreview(android.view.Surface surface, int width, int height);
     static native void detachFlutterStudioPreview();
     static native String flutterGetAudioLevels();
@@ -102,6 +104,7 @@ final class NativeBridge {
     static native String flutterSaveSettings(String settingsJson);
     static native boolean enableCapture(int kind, boolean enabled);
     static native void setCameraRoutes(String routes);
+    static native String queryCameraRequests();
     static native void cameraFrame(java.nio.ByteBuffer y, java.nio.ByteBuffer u, java.nio.ByteBuffer v,
         int yStride, int uStride, int vStride, int uPixelStride, int vPixelStride,
         int width, int height, long timestamp, int rotation, boolean mirror, boolean fullRange, boolean rec709, String cameraId);
@@ -126,5 +129,12 @@ final class NativeBridge {
     static native String flutterClickPropertyButton(String sourceName, String filterName, String propName);
     static native String flutterGetFilters(String sourceName);
     static native String flutterFilterAction(String actionJson);
+    static native long rustSrtlaCreate();
+    static native int rustSrtlaPort(long handle);
+    static native int rustSrtlaActivePaths(long handle);
+    static native boolean rustSrtlaSetRoute(long handle, int index, long netHandle, byte[] ipBytes, int port);
+    static native void rustSrtlaDestroy(long handle);
+    static native boolean rustWsMaskInplace(byte[] payload, int len, int maskLe);
+    static native byte[] rustExtractJsonImageB64(byte[] jsonBytes);
     private NativeBridge() {}
 }

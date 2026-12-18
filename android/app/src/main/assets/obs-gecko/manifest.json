@@ -5,7 +5,7 @@
   "browser_specific_settings": {"gecko": {"id": "sources@obsandroid.local"}},
   "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons", "<all_urls>"],
   "content_scripts": [{
-    "matches": ["http://*/*", "https://*/*", "file:///*"],
+    "matches": ["http://*/*", "https://*/*"],
     "run_at": "document_start",
     "js": ["chat.js", "bridge.js"]
   }]

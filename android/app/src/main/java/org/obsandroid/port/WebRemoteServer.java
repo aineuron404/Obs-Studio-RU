@@ -50,11 +50,14 @@ public final class WebRemoteServer {
     private static ServerSocket sSocket;
     private static Thread sAcceptThread;
     private static ExecutorService sWorkers;
+    private static ExecutorService sLoopbackWorkers;
     private static final java.util.Set<Socket> sActiveClients = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static volatile boolean sRunning = false;
     private static int sPort = DEFAULT_PORT;
     private static volatile String sToken = "";
     private static final String LOCAL_TOKEN = generateToken();
+    private static final java.util.regex.Pattern IPV4_PATTERN =
+        java.util.regex.Pattern.compile("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
 
     static String getLocalToken() {
         return LOCAL_TOKEN;
@@ -91,17 +94,25 @@ public final class WebRemoteServer {
                 lan ? null : InetAddress.getByName("127.0.0.1"));
             sSocket = listener;
             sRunning = true;
-            ExecutorService workers = new java.util.concurrent.ThreadPoolExecutor(
-                2, 16, 15, java.util.concurrent.TimeUnit.SECONDS,
-                new java.util.concurrent.ArrayBlockingQueue<>(64));
+            java.util.concurrent.ThreadPoolExecutor workers = new java.util.concurrent.ThreadPoolExecutor(
+                2, 12, 15, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(48));
+            workers.allowCoreThreadTimeOut(true);
             sWorkers = workers;
+            java.util.concurrent.ThreadPoolExecutor loopbackWorkers = new java.util.concurrent.ThreadPoolExecutor(
+                2, 8, 15, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(64));
+            loopbackWorkers.allowCoreThreadTimeOut(true);
+            sLoopbackWorkers = loopbackWorkers;
             sAcceptThread = new Thread(() -> {
                 while (!listener.isClosed()) {
                     try {
                         Socket client = listener.accept();
                         sActiveClients.add(client);
+                        boolean loopback = client.getInetAddress() != null && client.getInetAddress().isLoopbackAddress();
+                        ExecutorService pool = loopback ? loopbackWorkers : workers;
                         try {
-                            workers.execute(() -> handleClient(client));
+                            pool.execute(() -> handleClient(client));
                         } catch (java.util.concurrent.RejectedExecutionException busy) {
                             sActiveClients.remove(client);
                             client.close();
@@ -135,6 +146,18 @@ public final class WebRemoteServer {
         if (sWorkers != null) {
             sWorkers.shutdownNow();
             sWorkers = null;
+        }
+        if (sLoopbackWorkers != null) {
+            sLoopbackWorkers.shutdownNow();
+            sLoopbackWorkers = null;
+        }
+        synchronized (sProgJpgLock) {
+            if (sProgramBitmap != null) {
+                sProgramBitmap.recycle();
+                sProgramBitmap = null;
+            }
+            sLastProgJpg = null;
+            sLastProgJpgMs = 0L;
         }
     }
 
@@ -334,10 +357,12 @@ public final class WebRemoteServer {
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
+            final long headerDeadlineMs = System.currentTimeMillis() + 3000L;
             ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
             int tail = 0, cur, headerEnd = -1;
             int totalRead = 0;
             while (totalRead < 16384 && (cur = in.read()) != -1) {
+                if (System.currentTimeMillis() > headerDeadlineMs) return;
                 headerBuf.write(cur);
                 totalRead++;
                 tail = (tail << 8) | cur;
@@ -522,6 +547,11 @@ public final class WebRemoteServer {
             }
 
             if ("/api/graphics".equals(path) && "POST".equals(method)) {
+                if (!isLoopback && body != null && body.contains("\"bb_import\"")) {
+                    sendResponse(out, 403, "application/json; charset=utf-8",
+                        "{\"ok\":false,\"message\":\"bb_import solo permitido localmente\"}".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
                 String res = LiveGraphicsManager.executeActionJson(sAppCtx, body);
                 sendResponse(out, 200, "application/json; charset=utf-8", res.getBytes(StandardCharsets.UTF_8));
                 return;
@@ -646,7 +676,7 @@ public final class WebRemoteServer {
         }
         if ("127.0.0.1".equals(h) || "localhost".equals(h) || "::1".equals(h)) return true;
         // Allow direct IPv4 literals (LAN IPs) and block external DNS rebinding hostnames
-        return h.matches("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
+        return IPV4_PATTERN.matcher(h).matches();
     }
 
     private static boolean isAllowedWsOrigin(String originHeader, String hostHeader) {

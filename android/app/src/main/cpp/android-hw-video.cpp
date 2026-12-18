@@ -595,7 +595,7 @@ void hw_video_render(void *data, gs_effect_t *effect)
     if (!self) return;
 
     // Prevent reader deletion until the acquired image has finished its GPU copy.
-    std::lock_guard<std::mutex> frame_lock(self->frame_mutex);
+    std::unique_lock<std::mutex> frame_lock(self->frame_mutex);
     AImage *image = self->pending_image;
     self->pending_image = nullptr;
     AHardwareBuffer *ahb = nullptr;
@@ -728,6 +728,7 @@ void hw_video_render(void *data, gs_effect_t *effect)
         else AImage_delete(image);
     }
     if (ahb) AHardwareBuffer_release(ahb);
+    frame_lock.unlock();
 
     if (!self->obs_tex || self->tex_w == 0 || self->tex_h == 0) return;
     gs_effect_t *eff = effect ? effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
@@ -841,8 +842,20 @@ void android_hw_video_register()
     info.video_tick = [](void *data, float) {
         auto *self = static_cast<HwVideoSource *>(data);
         if (self && self->cache_purge_needed.exchange(false, std::memory_order_acq_rel)) {
+            bool release_tex = false;
+            {
+                std::lock_guard<std::mutex> lock(self->cfg_mutex);
+                release_tex = self->close_when_inactive && !self->visible;
+            }
             obs_enter_graphics();
             self->clear_img_cache();
+            if (release_tex && self->obs_tex) {
+                gs_texture_destroy(self->obs_tex);
+                self->obs_tex = nullptr;
+                self->tex_w = 0;
+                self->tex_h = 0;
+                self->fbo_ready = false;
+            }
             obs_leave_graphics();
         }
     };

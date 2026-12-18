@@ -1,0 +1,354 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -5900,6 +5900,12 @@
+ 			}
+ 		}
+ 		QDockWidget *ctrlDock = mainWindow->findChild<QDockWidget *>(QStringLiteral("controlsDock"));
++		if (ctrlDock) {
++			// Starting a stream temporarily disables its button. Touch focus
++			// would jump to Record and scroll the user's controls underneath them.
++			if (auto *stream = ctrlDock->findChild<QPushButton *>(QStringLiteral("streamButton")))
++				stream->setFocusPolicy(Qt::TabFocus);
++		}
+ 		QAction *undoAct = mainWindow->findChild<QAction *>(QStringLiteral("actionMainUndo"));
+ 		if (ctrlDock && ctrlDock->widget() && undoAct) {
+ 			QWidget *ctrlW = ctrlDock->widget();
+@@ -11075,6 +11081,7 @@
+ namespace {
+ struct AndroidBrowserDockEntry {
+ 	int64_t nativeId = 0;
++	bool needsPlacement = false;
+ 	QString uuid;
+ 	QString dockObjId;
+ 	QString title;
+@@ -11113,7 +11120,9 @@
+ 	explicit AndroidBrowserDockEventFilter(QObject *parent) : QObject(parent) {}
+ 	bool eventFilter(QObject *obj, QEvent *ev) override
+ 	{
+-		if (ev) {
++		// Android draws Gecko above Qt. Track dialogs (including the destination
++		// picker) as soon as they appear, without polling every child widget.
++		if (ev && !g_browserDocks.empty() && obj->isWidgetType()) {
+ 			switch (ev->type()) {
+ 			case QEvent::Resize:
+ 			case QEvent::Move:
+@@ -11122,9 +11131,12 @@
+ 			case QEvent::WindowStateChange:
+ 			case QEvent::WindowActivate:
+ 			case QEvent::WindowDeactivate:
+-			case QEvent::LayoutRequest:
+-				ScheduleBrowserDockSyncSoon();
++			case QEvent::LayoutRequest: {
++				auto *widget = static_cast<QWidget *>(obj);
++				if (widget->isWindow() || widget->property("androidBrowserGeometry").toBool())
++					ScheduleBrowserDockSyncSoon();
+ 				break;
++			}
+ 			default:
+ 				break;
+ 			}
+@@ -11192,6 +11204,7 @@
+ 		arr.push_back({{"title", e.title.toStdString()},
+ 			       {"url", e.url.toStdString()},
+ 			       {"uuid", e.uuid.toStdString()},
++			       {"qtPlaced", !e.needsPlacement},
+ 			       {"desktop", e.desktopMode}});
+ 	}
+ 	const std::string dump = arr.dump();
+@@ -11201,9 +11214,6 @@
+ 
+ void SyncAllAndroidBrowserDocks()
+ {
+-	if (g_browserDocks.empty())
+-		return;
+-
+ 	const bool globalSuspend =
+ 		g_browserDockDragSuspended || (QGuiApplication::applicationState() != Qt::ApplicationActive);
+ 
+@@ -11211,7 +11221,7 @@
+ 		g_lastBrowserDocksSuspended = globalSuspend;
+ 		BrowserDockCallSuspended(globalSuspend);
+ 	}
+-	if (globalSuspend)
++	if (globalSuspend || g_browserDocks.empty())
+ 		return;
+ 
+ 	// Collect actual global rects of visible popups, menus, and dialogs so we only hide
+@@ -11302,7 +11312,7 @@
+ void OpenManageCustomBrowserDocksDialog();
+ 
+ void AddAndroidCustomBrowserDock(const QString &title, const QString &url, const QString &uuidIn, bool desktopMode,
+-				 bool showNow)
++				 bool showNow, bool needsPlacement = false)
+ {
+ 	QString uuid = uuidIn;
+ 	if (uuid.isEmpty()) {
+@@ -11311,6 +11321,7 @@
+ 	}
+ 
+ 	AndroidBrowserDockEntry entry;
++	entry.needsPlacement = needsPlacement;
+ 	entry.nativeId = g_nextBrowserDockId++;
+ 	entry.uuid = uuid;
+ 	entry.dockObjId = QStringLiteral("obs_android_webdock_") + uuid;
+@@ -11405,7 +11416,10 @@
+ 
+ 	const QByteArray idUtf8 = entry.dockObjId.toUtf8();
+ 	const QByteArray titleUtf8 = entry.title.toUtf8();
+-	obs_frontend_add_dock_by_id(idUtf8.constData(), titleUtf8.constData(), container);
++	if (!obs_frontend_add_dock_by_id(idUtf8.constData(), titleUtf8.constData(), container)) {
++		delete container;
++		return;
++	}
+ 
+ 	g_browserDocks.push_back(entry);
+ 	BrowserDockCallUpsert(entry.nativeId, entry.url, entry.desktopMode);
+@@ -11413,10 +11427,8 @@
+ 	if (g_browserDockMainWin) {
+ 		if (auto *dock = g_browserDockMainWin->findChild<QDockWidget *>(entry.dockObjId)) {
+ 			HardenAndroidDock(dock);
+-			if (g_browserDockEventFilter) {
+-				dock->installEventFilter(g_browserDockEventFilter);
+-				webSlot->installEventFilter(g_browserDockEventFilter);
+-			}
++			dock->setProperty("androidBrowserGeometry", true);
++			webSlot->setProperty("androidBrowserGeometry", true);
+ 			if (showNow) {
+ 				dock->show();
+ 				dock->raise();
+@@ -11637,7 +11649,7 @@
+ 	g_browserDockMainWin = mainWindow;
+ 	if (!g_browserDockEventFilter && mainWindow) {
+ 		g_browserDockEventFilter = new AndroidBrowserDockEventFilter(mainWindow);
+-		mainWindow->installEventFilter(g_browserDockEventFilter);
++		qApp->installEventFilter(g_browserDockEventFilter);
+ 	}
+ 	if (!g_browserDockSyncTimer && mainWindow) {
+ 		// Low-power 1 Hz fallback; primary sync is event-driven via AndroidBrowserDockEventFilter
+@@ -11676,12 +11688,60 @@
+ 					const QString uuid = QString::fromStdString(item.value("uuid", ""));
+ 					const bool desktop = item.value("desktop", false);
+ 					if (!title.isEmpty() && !url.isEmpty()) {
+-						AddAndroidCustomBrowserDock(title, url, uuid, desktop, false);
++						// Older Flutter builds generated hex timestamps with a "dock" suffix.
++						const bool placed = item.value("qtPlaced", !uuid.endsWith("dock"));
++						AddAndroidCustomBrowserDock(title, url, uuid, desktop, false, !placed);
+ 					}
+ 				}
+ 			}
+ 		} catch (...) {
+ 		}
++	}
++}
++
++// A new Flutter dock has no slot in the previous QMainWindow state. Place it
++// only after restoreState/resetDocks, then let Qt own visibility and position.
++void PlaceImportedAndroidBrowserDocks(QMainWindow *window)
++{
++	QDockWidget *anchor = nullptr;
++	for (const auto &entry : g_browserDocks) {
++		auto *dock = window->findChild<QDockWidget *>(entry.dockObjId);
++		if (!entry.needsPlacement && dock && !dock->isHidden() && !dock->isFloating()) {
++			anchor = dock;
++			break;
++		}
++	}
++	const bool addingColumn = !anchor;
++	QDockWidget *last = nullptr;
++	for (auto &entry : g_browserDocks) {
++		if (!entry.needsPlacement)
++			continue;
++		auto *dock = window->findChild<QDockWidget *>(entry.dockObjId);
++		if (!dock)
++			continue;
++		HardenAndroidDock(dock);
++		if (anchor) {
++			window->tabifyDockWidget(anchor, dock);
++		} else {
++			window->addDockWidget(Qt::RightDockWidgetArea, dock);
++			anchor = dock;
++		}
++		dock->show();
++		last = dock;
++		entry.needsPlacement = false;
++	}
++	if (last) {
++		last->raise();
++		if (addingColumn) {
++			// HardenAndroidDock allows a 56px minimum for manual resizing.
++			// Without an initial width Qt collapses the entire new column to it.
++			const int width = std::clamp(window->width() * 30 / 100, 240, 440);
++			window->resizeDocks({last}, {width}, Qt::Horizontal);
++		}
++		if (auto *cfg = App()->GetUserConfig())
++			config_set_string(cfg, "BasicWindow", "DockState", window->saveState().toBase64().constData());
++		SaveAndroidCustomBrowserDocks();
++		ScheduleBrowserDockSyncSoon();
+ 	}
+ }
+ 
+@@ -12263,6 +12323,7 @@
+ 
+ 		auto *badge = new QLabel(QStringLiteral("Listo"), host);
+ 		badge->setFixedHeight(28);
++		badge->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+ 		badge->setAlignment(Qt::AlignCenter);
+ 		g_mobileUi.statusBadge = badge;
+ 
+@@ -12277,7 +12338,8 @@
+ 		});
+ 		g_mobileUi.btnStudio = btnStudio;
+ 
+-		auto *btnRec = makeTopBtn(QStringLiteral("Grabar"), 72);
++		auto *btnRec = makeTopBtn(QStringLiteral("Grabar"), 106);
++		btnRec->setFixedWidth(106);
+ 		QObject::connect(btnRec, &QPushButton::clicked, mw, [mw]() {
+ 			if (auto *b = mw->findChild<QPushButton *>(QStringLiteral("recordButton"))) {
+ 				b->click();
+@@ -12286,7 +12348,8 @@
+ 		});
+ 		g_mobileUi.btnRec = btnRec;
+ 
+-		auto *btnStream = makeTopBtn(QStringLiteral("En Vivo"), 78);
++		auto *btnStream = makeTopBtn(QStringLiteral("En Vivo"), 120);
++		btnStream->setFixedWidth(120);
+ 		QObject::connect(btnStream, &QPushButton::clicked, mw, [mw]() {
+ 			if (auto *b = mw->findChild<QPushButton *>(QStringLiteral("streamButton"))) {
+ 				b->click();
+@@ -12312,9 +12375,7 @@
+ 
+ 		h->addWidget(btnMenu);
+ 		h->addWidget(sceneCb);
+-		h->addStretch(1);
+-		h->addWidget(badge);
+-		h->addStretch(1);
++		h->addWidget(badge, 1);
+ 		h->addWidget(btnPc);
+ 		h->addWidget(btnStudio);
+ 		h->addWidget(btnRec);
+diff --git a/frontend/widgets/OBSBasic.cpp b/frontend/widgets/OBSBasic.cpp
+--- a/frontend/widgets/OBSBasic.cpp
++++ b/frontend/widgets/OBSBasic.cpp
+@@ -1204,6 +1204,11 @@
+ 			on_resetDocks_triggered(true);
+ 		}
+ 	}
++
++#if defined(__ANDROID__) && !defined(BROWSER_AVAILABLE)
++	extern void PlaceImportedAndroidBrowserDocks(QMainWindow *window);
++	PlaceImportedAndroidBrowserDocks(this);
++#endif
+ 
+ 	bool pre23Defaults = config_get_bool(App()->GetUserConfig(), "General", "Pre23Defaults");
+ 	if (pre23Defaults) {
+diff --git a/frontend/widgets/OBSBasicStatusBar.cpp b/frontend/widgets/OBSBasicStatusBar.cpp
+--- a/frontend/widgets/OBSBasicStatusBar.cpp
++++ b/frontend/widgets/OBSBasicStatusBar.cpp
+@@ -2,6 +2,10 @@
+ #include "ui_StatusBarWidget.h"
+ 
+ #include <widgets/OBSBasic.hpp>
++#ifdef __ANDROID__
++#include <QScrollArea>
++#include <QScroller>
++#endif
+ 
+ #include "moc_OBSBasicStatusBar.cpp"
+ 
+@@ -36,7 +40,22 @@
+ 	statusWidget->ui->issuesFrame->hide();
+ 	statusWidget->ui->kbps->hide();
+ 
++#ifdef __ANDROID__
++	// The lost-frame and bitrate labels appear on stream start. Their combined
++	// width must not become the minimum width of the entire Android window.
++	auto *metrics = new QScrollArea(this);
++	metrics->setFrameShape(QFrame::NoFrame);
++	metrics->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
++	metrics->setFixedHeight(statusWidget->minimumHeight());
++	metrics->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
++	metrics->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
++	metrics->setWidgetResizable(true);
++	metrics->setWidget(statusWidget);
++	QScroller::grabGesture(metrics->viewport(), QScroller::LeftMouseButtonGesture);
++	addPermanentWidget(metrics, 1);
++#else
+ 	addPermanentWidget(statusWidget, 1);
++#endif
+ 	setMinimumHeight(statusWidget->height());
+ 
+ 	UpdateIcons();
+@@ -75,11 +94,17 @@
+ 	if (streamOutput) {
+ 		statusWidget->ui->streamIcon->setPixmap(streamingActivePixmap);
+ 		statusWidget->ui->streamTime->setDisabled(false);
++#ifdef __ANDROID__
++		statusWidget->ui->droppedFrames->setText(QStringLiteral("↓ 0 (0%)"));
++#endif
+ 		statusWidget->ui->issuesFrame->show();
+ 		statusWidget->ui->kbps->show();
+ 		firstCongestionUpdate = true;
+ 	}
+ 
++#ifdef __ANDROID__
++	statusWidget->ui->recordFrame->setVisible(!streamOutput || recordOutput);
++#endif
+ 	if (recordOutput) {
+ 		statusWidget->ui->recordIcon->setPixmap(recordingActivePixmap);
+ 		statusWidget->ui->recordTime->setDisabled(false);
+@@ -107,6 +132,9 @@
+ 		firstCongestionUpdate = false;
+ 	}
+ 
++#ifdef __ANDROID__
++	statusWidget->ui->recordFrame->setVisible(!streamOutput || recordOutput);
++#endif
+ 	if (!recordOutput) {
+ 		statusWidget->ui->recordTime->setText(QString("00:00:00"));
+ 		statusWidget->ui->recordTime->setDisabled(true);
+@@ -196,7 +224,9 @@
+ 	text += QString::number(kbitsPerSec, 'f', 0) + QString(" kbps");
+ 
+ 	statusWidget->ui->kbps->setText(text);
++#ifndef __ANDROID__
+ 	statusWidget->ui->kbps->setMinimumWidth(statusWidget->ui->kbps->width());
++#endif
+ 
+ 	if (!statusWidget->ui->kbps->isVisible()) {
+ 		statusWidget->ui->kbps->show();
+@@ -253,7 +283,9 @@
+ #endif
+ 
+ 	statusWidget->ui->cpuUsage->setText(text);
++#ifndef __ANDROID__
+ 	statusWidget->ui->cpuUsage->setMinimumWidth(statusWidget->ui->cpuUsage->width());
++#endif
+ 
+ 	UpdateCurrentFPS();
+ }
+@@ -266,8 +298,13 @@
+ 
+ 	QString text = QString::asprintf("%.2f / %.2f FPS", obs_get_active_fps(), targetFPS);
+ 
++#ifdef __ANDROID__
++	statusWidget->ui->fpsCurrent->setToolTip(text);
++	statusWidget->ui->fpsCurrent->setText(QString::asprintf("%.1f FPS", obs_get_active_fps()));
++#else
+ 	statusWidget->ui->fpsCurrent->setText(text);
+ 	statusWidget->ui->fpsCurrent->setMinimumWidth(statusWidget->ui->fpsCurrent->width());
++#endif
+ }
+ 
+ void OBSBasicStatusBar::UpdateStreamTime()
+@@ -368,6 +405,10 @@
+ 
+ 	QString text = QTStr("DroppedFrames");
+ 	text = text.arg(QString::number(totalDropped), QString::number(percent, 'f', 1));
++#ifdef __ANDROID__
++	statusWidget->ui->droppedFrames->setToolTip(text);
++	text = QStringLiteral("↓ %1 (%2%)").arg(totalDropped).arg(percent, 0, 'f', 1);
++#endif
+ 	statusWidget->ui->droppedFrames->setText(text);
+ 
+ 	if (!statusWidget->ui->issuesFrame->isVisible()) {

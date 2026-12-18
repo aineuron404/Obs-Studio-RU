@@ -37,6 +37,8 @@ jstring Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *, jcla
 jstring Java_org_obsandroid_port_NativeBridge_flutterGetState(JNIEnv *, jclass);
 jstring Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterGetCollections(JNIEnv *, jclass);
+jboolean Java_org_obsandroid_port_NativeBridge_attachFlutterVerticalPreview(JNIEnv *, jclass, jobject, jint, jint, jstring);
+jstring Java_org_obsandroid_port_NativeBridge_flutterGetMultistream(JNIEnv *, jclass);
 jboolean Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *, jclass, jobject, jint, jint);
 void Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(JNIEnv *, jclass);
 jboolean Java_org_obsandroid_port_NativeBridge_beginUiSwitch(JNIEnv *, jclass);
@@ -317,6 +319,81 @@ bool obs_android_egm_record_export_barrier() {
     return true;
 }
 
+static void test_flutter_vertical(JNIEnv *env, jobject surface, json &report)
+{
+    const auto layout = [&](const json &request) { return call(env, Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction, request); };
+    const auto edit = [&](const json &request) { return call(env, Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction, request); };
+    const auto take = [&](const json &request) { return call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, request); };
+    const auto state = [&] {
+        auto raw = Java_org_obsandroid_port_NativeBridge_flutterGetMultistream(env, nullptr);
+        auto data = json::parse(str(env, raw));
+        env->DeleteLocalRef(raw);
+        return data.at("vertical");
+    };
+    std::string error;
+    require(obs_flutter_switch_collection("C", error), "vertical fixture unavailable");
+    layout({{"action", "save_vertical"}, {"bitrate", 6000}, {"res", 1}});
+    layout({{"action", "layout_create"}, {"program", true}, {"name", "A"}});
+    const auto details = [&] { return edit({{"action", "vertical_details"}, {"verticalScene", "[V] A"}}); };
+    auto layers = details().at("sources");
+    require(layers.size() == 1 && layers[0]["name"] == "Color", "program copy lost its input");
+    const auto id = layers[0]["id"];
+    auto *portrait = obs_flutter_vertical_preview("[V] A");
+    require(portrait && obs_source_get_width(portrait) == 720 && obs_source_get_height(portrait) == 1280,
+            "portrait canvas dimensions incorrect");
+    obs_source_release(portrait);
+    auto name = env->NewStringUTF("[V] A");
+    require(Java_org_obsandroid_port_NativeBridge_attachFlutterVerticalPreview(env, nullptr, surface, 320, 240, name),
+            "portrait preview attachment failed");
+    std::this_thread::sleep_for(300ms);
+    Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(env, nullptr);
+    env->DeleteLocalRef(name);
+    edit({{"action", "transform_set"}, {"verticalScene", "[V] A"}, {"id", id}, {"cropLeft", 12}, {"posY", 54}});
+    edit({{"action", "set_source_visible"}, {"verticalScene", "[V] A"}, {"id", id}, {"visible", false}});
+    auto *program = obs_get_source_by_name("Scene");
+    auto *original = obs_scene_find_source(obs_scene_from_source(program), "Color");
+    obs_sceneitem_crop crop{};
+    obs_sceneitem_get_crop(original, &crop);
+    require(original && obs_sceneitem_visible(original) && crop.left == 0, "edits affected horizontal Program");
+    obs_source_release(program);
+    report["vertical_preview_and_isolation"] = true;
+    layout({{"action", "layout_create"}, {"name", "B"}});
+    edit({{"action", "add_source"}, {"verticalScene", "[V] B"}, {"existing", "Color"}});
+    layout({{"action", "layout_link"}, {"main", "Scene"}, {"scene", "[V] A"}});
+    require(state()["resolved"] == "[V] A", "Program link not activated");
+    edit({{"action", "create_scene"}, {"name", "Second"}});
+    layout({{"action", "layout_link"}, {"main", "Second"}, {"scene", "[V] B"}});
+    take({{"action", "set_studio_mode"}, {"enabled", true}});
+    take({{"action", "set_preview_scene"}, {"scene", "Scene"}});
+    require(state()["resolved"] == "[V] B", "Preview switched the linked output");
+    take({{"action", "transition"}});
+    require(state()["resolved"] == "[V] A", "take did not switch portrait");
+    take({{"action", "set_studio_mode"}, {"enabled", false}});
+    layout({{"action", "layout_link"}, {"main", "Second"}, {"hold", true}});
+    take({{"action", "set_program_scene"}, {"scene", "Second"}});
+    require(state()["resolved"] == "[V] A", "hold failed");
+    layout({{"action", "layout_link"}, {"main", "Second"}});
+    require(state()["resolved"] == "", "follow failed");
+    layout({{"action", "layout_link"}, {"main", "Second"}, {"scene", "[V] B"}});
+    layout({{"action", "layout_rename"}, {"scene", "[V] B"}, {"name", "Live"}});
+    layout({{"action", "layout_move"}, {"scene", "[V] Live"}, {"up", true}});
+    require(state()["resolved"] == "[V] Live", "renaming broke the link");
+    report["vertical_program_preview_hold_follow_and_rename"] = true;
+    require(obs_flutter_switch_collection("A", error), "cannot leave vertical collection");
+    require(state()["sceneChoices"].empty(), "layouts leaked between collections");
+    require(obs_flutter_switch_collection("C", error), "cannot reload vertical collection");
+    auto loaded = state();
+    require(loaded["sceneChoices"] == json::array({"[V] Live", "[V] A"}) &&
+            loaded["mainScenes"].size() == 2 && loaded["bitrate"] == 6000 && loaded["res"] == 1 &&
+            loaded["resolved"] == "[V] Live", "portrait collection order or links lost");
+    auto layer = details().at("sources").at(0);
+    require(layer["cropLeft"] == 12 && !layer.value("visible", true), "vertical edits did not persist");
+    layout({{"action", "layout_create"}, {"scene", "[V] A"}, {"name", "Clone"}});
+    layout({{"action", "layout_delete"}, {"scene", "[V] Live"}});
+    require(state()["resolved"] == "" && state()["sceneChoices"].size() == 2, "deleted scene stayed linked");
+    report["vertical_reload_order_duplicate_delete"] = true;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jstring files, jstring data,
                                                        jstring libs, jobject surface, jboolean nativeOnly) {
@@ -340,6 +417,7 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
         started = Java_org_obsandroid_port_NativeBridge_flutterStartEngine(env, nullptr, files, data, libs);
         require(started, "direct engine startup failed");
         if (nativeOnly) {
+            test_flutter_vertical(env, surface, report);
             std::string error;
             require(obs_flutter_switch_collection("B", error), "filter test collection B unavailable");
             auto filter = [&](const char *action, const char *source, const char *name = "") {

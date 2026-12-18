@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class CameraController {
     private static volatile CameraController sFaceCamera;
-    private static final int GPU_READER_MAX_IMAGES = 10;
+    private static final int GPU_READER_MAX_IMAGES = 6;
     private final String routedId;
     private final boolean concurrent;
     private final CountDownLatch deviceClosed = new CountDownLatch(1);
@@ -61,17 +61,36 @@ final class CameraController {
     private int activeFps = 30;
     private Range<Integer> normalRate, idleRate, liveRate;
     private long nextRateCheck;
+    private static final long STANDBY_REFRESH_INTERVAL_NS = 500_000_000L; // 2 fps GPU heartbeat while hidden
     private boolean liveAt30;
     private boolean slowed;
+    private volatile boolean hiddenStandby;
+    private volatile long nextStandbyNs;
+    private volatile boolean hasDeliveredFrame;
+    private String lastConfigSpec;
+    private float lastConfigZoom = Float.NaN;
+    private int lastConfigExposure = Integer.MIN_VALUE;
+
+    void setStandby(boolean standby) {
+        if (hiddenStandby == standby) return;
+        hiddenStandby = standby;
+        if (!standby) {
+            nextStandbyNs = 0L;
+            nextPreviewNs = 0L;
+        }
+        pacePreview(standby || CaptureService.cameraIdle());
+    }
 
     void pacePreview(boolean idle) {
         Handler h = handler;
         if (h == null || stopped) return;
         h.post(() -> {
             if (stopped || session == null || request == null || normalRate == null || idleRate == null) return;
-            boolean slow = idle && CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
-                    && !(front && VtuberSourceManager.isFaceTrackingNeeded())
-                    && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy();
+            boolean vtuberActive = front && VtuberSourceManager.isFaceTrackingNeeded();
+            boolean wantStandby = hiddenStandby && !faceDetectActive && !vtuberActive;
+            boolean slow = !manualExposureActive && !faceDetectActive && !vtuberActive
+                    && (wantStandby || (idle && CaptureService.cameraIdle()
+                        && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy()));
             if (slow == slowed) return;
             Range<Integer> target = slow ? idleRate : (liveAt30 ? liveRate : normalRate);
             try {
@@ -79,13 +98,13 @@ final class CameraController {
                 session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
                 slowed = slow;
                 if (slow) h.postDelayed(() -> {
-                    if (!stopped && slowed && reader != null && CaptureService.cameraIdle()
-                            && !CaptureService.outputBusy()) {
+                    if (!stopped && slowed && reader != null
+                            && (hiddenStandby || (CaptureService.cameraIdle() && !CaptureService.outputBusy()))) {
                         try { reader.discardFreeBuffers(); }
                         catch (IllegalStateException closed) { /* Reader replaced during reconfiguration. */ }
                     }
                 }, 2000);
-                Log.i("ObsCamera", "Preview AE range " + target + " idle=" + slow);
+                Log.i("ObsCamera", "Preview AE range " + target + " idle=" + slow + " standby=" + wantStandby);
             } catch (Exception error) {
                 request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slowed ? idleRate : (liveAt30 ? liveRate : normalRate));
                 Log.w("ObsCamera", "Could not change preview rate", error);
@@ -210,8 +229,11 @@ final class CameraController {
         this.front = "front".equals(this.requestedDeviceId);
         this.targetZoom = Math.max(0.5f, initialZoom);
         decodeControls(initialExposure);
+        this.lastConfigSpec = (deviceId == null || deviceId.isEmpty()) ? "default" : deviceId;
+        this.lastConfigZoom = this.targetZoom;
+        this.lastConfigExposure = initialExposure;
         this.failure = failure;
-        this.orientationListener = new OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
+        this.orientationListener = new OrientationEventListener(context, SensorManager.SENSOR_DELAY_NORMAL) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;
                 int previous = deviceOrientationDegrees;
@@ -271,9 +293,13 @@ final class CameraController {
     void start() {
         if (orientationListener.canDetectOrientation()) orientationListener.enable();
         thread.start(); handler = new Handler(thread.getLooper());
+        if (routedId != null) {
+            handler.post(this::open);
+            return;
+        }
         EngineRuntime.EXECUTOR.execute(() -> {
             if (stopped) return;
-            if (routedId == null && !NativeBridge.enableCapture(0, true)) { failed(new IllegalStateException("OBS camera source unavailable")); return; }
+            if (!NativeBridge.enableCapture(0, true)) { failed(new IllegalStateException("OBS camera source unavailable")); return; }
             handler.post(this::open);
         });
     }
@@ -630,7 +656,7 @@ final class CameraController {
                     try {
                         applyControls();
                         session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
-                        if (CaptureService.cameraIdle()) pacePreview(true);
+                        if (hiddenStandby || CaptureService.cameraIdle()) pacePreview(true);
                         Runnable cb = onOpenedCallback;
                         if (cb != null) cb.run();
                     } catch (Exception error) { failed(error); }
@@ -669,21 +695,23 @@ final class CameraController {
         if (stopped || source != reader) return;
         final int maxAsync = Math.max(1, readerMaxImages - 3);
         try (GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync)) {
-            if (lease == null || lease.image == null || stopped
-                    || (!lease.allowAsync() && inFlightImages.get() >= maxAsync)) {
-                if (!stopped && inFlightImages.get() > 0) {
-                    long nowMs = SystemClock.uptimeMillis();
-                    if (nowMs - lastBusyDropLogMs >= 5000) {
-                        lastBusyDropLogMs = nowMs;
-                        Log.w("ObsCamera", "Dropping transient camera frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
-                    }
-                }
+            if (lease == null || lease.image == null || stopped) {
                 return;
             }
             // Always acquire and close the ImageReader lease. Avoid importing or
-            // converting frames that a preview-only display cannot present.
-            if (CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
-                    && !(front && VtuberSourceManager.isFaceTrackingNeeded())
+            // converting frames that a hidden or preview-only display does not need.
+            boolean vtuberActive = front && VtuberSourceManager.isFaceTrackingNeeded();
+            if (hiddenStandby && !faceDetectActive && !vtuberActive) {
+                if (hasDeliveredFrame) {
+                    long now = System.nanoTime();
+                    if (now < nextStandbyNs) return;
+                    nextStandbyNs = now + STANDBY_REFRESH_INTERVAL_NS;
+                } else {
+                    nextStandbyNs = System.nanoTime() + STANDBY_REFRESH_INTERVAL_NS;
+                }
+                if (!slowed && idleRate != null && !manualExposureActive) pacePreview(true);
+            } else if (CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
+                    && !vtuberActive
                     && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy()) {
                 long now = System.nanoTime();
                 if (now < nextPreviewNs) return;
@@ -694,6 +722,16 @@ final class CameraController {
                 if (slowed) pacePreview(false);
                 else matchOutputRate();
             }
+            if (!lease.allowAsync()) {
+                if (!stopped && inFlightImages.get() > 0) {
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsCamera", "Dropping transient camera frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
+                    }
+                }
+                return;
+            }
             Image image = lease.image;
             long timestamp = realtime ? image.getTimestamp() + (System.nanoTime() - SystemClock.elapsedRealtimeNanos()) : System.nanoTime();
             int displayRot = computeDisplayRelativeRotation();
@@ -702,7 +740,7 @@ final class CameraController {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     try {
-                        deliveredZeroCopy = lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, lease.allowAsync(), routedId));
+                        deliveredZeroCopy = lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, true, routedId));
                     } finally {
                         hb.close();
                     }
@@ -730,6 +768,7 @@ final class CameraController {
                     plane[0].getRowStride(), plane[1].getRowStride(), plane[2].getRowStride(), plane[1].getPixelStride(), plane[2].getPixelStride(),
                     image.getWidth(), image.getHeight(), timestamp, displayRot, front, full, rec709, routedId);
             }
+            hasDeliveredFrame = true;
             CaptureService.inputSubmitted(true);
             if (front && cpuReadEnabled && VtuberSourceManager.isFaceTrackingNeeded()) {
                 try { FaceTrackerManager.onFrontCameraYuv(image, true); } catch (Exception ignored) {}
@@ -751,11 +790,25 @@ final class CameraController {
     }
 
     void updateConfig(String spec, float zoom, int exposure) {
+        updateConfig(spec, zoom, exposure, hiddenStandby);
+    }
+
+    void updateConfig(String spec, float zoom, int exposure, boolean standby) {
+        setStandby(standby);
+        float clampedZoom = Math.max(0.5f, zoom);
+        if (spec != null && spec.equals(lastConfigSpec)
+                && Math.abs(clampedZoom - lastConfigZoom) < 1e-4f
+                && exposure == lastConfigExposure) {
+            return;
+        }
+        lastConfigSpec = spec;
+        lastConfigZoom = clampedZoom;
+        lastConfigExposure = exposure;
         Handler captureHandler = handler;
         if (captureHandler == null) return;
         captureHandler.post(() -> {
             if (stopped) return;
-            targetZoom = Math.max(0.5f, zoom);
+            targetZoom = clampedZoom;
             decodeControls(exposure);
             manualControls = parseManualControls(spec);
             if (request != null && session != null) updateRepeatingControls();

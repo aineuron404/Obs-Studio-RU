@@ -202,7 +202,10 @@ struct BgRemovalFilter {
 	uint32_t raw_mask_h{0};
 
 	std::vector<uint8_t> readback_rgba;
+	std::vector<uint8_t> upload_mask;
 	int64_t last_infer_ms{0};
+	std::atomic<bool> infer_in_flight{false};
+	int64_t infer_sent_ms{0};
 
 	// Incoming mask from Java ML Kit thread (or test harness)
 	std::mutex mask_mutex;
@@ -431,13 +434,12 @@ void bg_destroy(void *data)
 
 void upload_and_smooth_mask_if_ready(BgRemovalFilter *f, float temporal_smooth)
 {
-	std::vector<uint8_t> local_mask;
 	uint32_t mw = 0, mh = 0;
 	{
 		std::lock_guard<std::mutex> lock(f->mask_mutex);
 		if (!f->has_pending_mask || f->pending_w == 0 || f->pending_h == 0)
 			return;
-		local_mask.swap(f->pending_mask);
+		f->upload_mask.swap(f->pending_mask);
 		mw = f->pending_w;
 		mh = f->pending_h;
 		f->has_pending_mask = false;
@@ -455,10 +457,10 @@ void upload_and_smooth_mask_if_ready(BgRemovalFilter *f, float temporal_smooth)
 	if (!f->raw_mask_tex)
 		return;
 
-	gs_texture_set_image(f->raw_mask_tex, local_mask.data(), mw, false);
+	gs_texture_set_image(f->raw_mask_tex, f->upload_mask.data(), mw, false);
 
-	if (!f->smooth_tr[0]) f->smooth_tr[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	if (!f->smooth_tr[1]) f->smooth_tr[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	if (!f->smooth_tr[0]) f->smooth_tr[0] = gs_texrender_create(GS_R8, GS_ZS_NONE);
+	if (!f->smooth_tr[1]) f->smooth_tr[1] = gs_texrender_create(GS_R8, GS_ZS_NONE);
 
 	int next_idx = 1 - f->smooth_idx;
 	gs_texture_t *prev_tex = f->smooth_initialized
@@ -563,7 +565,8 @@ void bg_video_render(void *data, gs_effect_t *)
 			  : (thermal_tier == 1 ? std::min(infer_fps, 15) : infer_fps);
 	int64_t now = now_ms_steady();
 	int64_t min_interval = std::max<int64_t>(28, 1000 / std::max(8, eff_fps));
-	if (now - f->last_infer_ms >= min_interval) {
+	const bool busy_waiting = f->infer_in_flight.load(std::memory_order_acquire) && (now - f->infer_sent_ms < 150);
+	if (!busy_waiting && now - f->last_infer_ms >= min_interval) {
 		bool host_ready = false;
 		{
 			std::lock_guard<std::mutex> lock(g_bg_host_mutex);
@@ -588,6 +591,8 @@ void bg_video_render(void *data, gs_effect_t *)
 							    mapped + size_t(y) * linesize, row_bytes);
 					}
 					gs_stagesurface_unmap(f->stage_surf[read_idx]);
+					f->infer_sent_ms = now;
+					f->infer_in_flight.store(true, std::memory_order_release);
 					dispatch_frame_to_java(f->id, f->readback_rgba.data(), kInferW, kInferH);
 				}
 			}
@@ -689,6 +694,9 @@ void bg_video_render(void *data, gs_effect_t *)
 			if (gs_texture_t *v_tex = gs_texrender_get_texture(f->blur_v_tr))
 				blur_tex = v_tex;
 		}
+	} else {
+		if (f->blur_h_tr) { gs_texrender_destroy(f->blur_h_tr); f->blur_h_tr = nullptr; }
+		if (f->blur_v_tr) { gs_texrender_destroy(f->blur_v_tr); f->blur_v_tr = nullptr; }
 	}
 
 	// Final GPU composite onto OBS target (output is already sRGB-encoded)
@@ -728,6 +736,7 @@ void push_mask_internal(int64_t instance_id, const uint8_t *data, int w, int h)
 	f->pending_w = uint32_t(w);
 	f->pending_h = uint32_t(h);
 	f->has_pending_mask = true;
+	f->infer_in_flight.store(false, std::memory_order_release);
 }
 
 } // namespace

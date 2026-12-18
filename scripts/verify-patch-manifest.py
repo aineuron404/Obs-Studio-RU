@@ -15,6 +15,7 @@ MANIFEST = json.loads((ROOT / "android/source-manifest.json").read_text(encoding
 PATCHES = sorted((ROOT / "patches/obs-studio").glob("*.patch"))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--local-source", type=pathlib.Path, help="Use an existing OBS git checkout as the clone source (offline verification)")
+parser.add_argument("--check-local-tree", type=pathlib.Path, help="Also verify that a local patched out/src/obs-studio tree has zero drift against the clean patched clone")
 args = parser.parse_args()
 
 
@@ -42,6 +43,27 @@ with tempfile.TemporaryDirectory(prefix="obs-android-patches-") as temp:
         actual = hashlib.sha256(normalized).hexdigest()
         if actual != entry["sha256Lf"]:
             failures.append(f"hash mismatch: {entry['path']} (expected {entry['sha256Lf']}, got {actual})")
+
+    if args.check_local_tree:
+        local_tree = args.check_local_tree.resolve()
+        manifest_paths = {e["path"] for e in MANIFEST["files"]}
+        st_lines = subprocess.check_output(
+            ["git", "-C", str(local_tree), "status", "--porcelain", "-uall"], text=True
+        ).splitlines()
+        for line in st_lines:
+            if not line.strip():
+                continue
+            rel = line[3:].strip().strip('"')
+            if rel not in manifest_paths:
+                failures.append(f"untracked/unmanifested in local tree: {rel}")
+        for entry in MANIFEST["files"]:
+            lp = local_tree / entry["path"]
+            if not lp.is_file():
+                failures.append(f"missing in local tree: {entry['path']}")
+                continue
+            actual_local = hashlib.sha256(lp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            if actual_local != entry["sha256Lf"]:
+                failures.append(f"local tree drift: {entry['path']}")
 
     if failures:
         raise SystemExit("Patch manifest verification failed:\n" + "\n".join(failures))

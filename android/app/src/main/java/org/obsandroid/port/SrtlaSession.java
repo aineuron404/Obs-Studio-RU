@@ -152,11 +152,18 @@ final class SrtlaSession implements AutoCloseable, Runnable {
                         DatagramChannel io=(DatagramChannel)k.channel();
                         for(int i=0;i<32;i++) {
                             buffer.clear();
-                            SocketAddress src=io.receive(buffer);
-                            if (src==null) break;
-                            buffer.flip();
-                            if (link==null) upstream(buffer,src);
-                            else downstream(buffer,link,System.nanoTime()/1000000);
+                            if (link==null) {
+                                SocketAddress src=io.receive(buffer);
+                                if (src==null) break;
+                                buffer.flip();
+                                upstream(buffer,src);
+                            } else {
+                                // Remote link channels are connected -> read() avoids allocating InetSocketAddress per packet
+                                int n=io.read(buffer);
+                                if (n<=0) break;
+                                buffer.flip();
+                                downstream(buffer,link,System.nanoTime()/1000000);
+                            }
                         }
                     } catch(IOException e) { if(link!=null) link.reset(); }
                 }

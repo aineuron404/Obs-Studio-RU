@@ -66,9 +66,11 @@ public final class LiveGraphicsManager {
                     if (inst.bitmap != null) inst.bitmap.recycle();
                     inst.bitmap = null;
                     inst.canvas = null;
-                    inst.rgba = null;
                     inst.uploadedText = null;
                     inst.uploadedStyle = null;
+                    inst.uploadedFilePath = null;
+                    inst.uploadedFileMtime = -1L;
+                    inst.uploadedFileLen = -1L;
                 }
             }
         });
@@ -256,7 +258,6 @@ public final class LiveGraphicsManager {
         int height;
         Bitmap bitmap;
         Canvas canvas;
-        ByteBuffer rgba;
         float animAlpha = 1f;
         JSONObject localLowerThird;
         JSONObject localDtwConfig;
@@ -264,9 +265,12 @@ public final class LiveGraphicsManager {
         JSONObject localTextFt2;
         String uploadedText;
         JSONObject uploadedStyle;
+        String uploadedFilePath;
+        long uploadedFileMtime = -1L;
+        long uploadedFileLen = -1L;
         int deliveryFailures;
         boolean submitFrame(int w, int h) {
-            boolean ok = NativeBridge.pushGraphicsFrame(id, rgba, w, h, System.nanoTime());
+            boolean ok = bitmap != null && NativeBridge.pushGraphicsBitmap(id, bitmap);
             deliveryFailures = ok ? 0 : Math.min(5, deliveryFailures + 1);
             return ok;
         }
@@ -311,11 +315,10 @@ public final class LiveGraphicsManager {
             int minH = "text_ft2".equals(kind) ? 16 : 120;
             int cw = Math.max(minW, Math.min(1920, width));
             int ch = Math.max(minH, Math.min(1080, height));
-            if (bitmap != null && bitmap.getWidth() == cw && bitmap.getHeight() == ch && rgba != null) return;
+            if (bitmap != null && bitmap.getWidth() == cw && bitmap.getHeight() == ch) return;
             if (bitmap != null) bitmap.recycle();
             bitmap = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
             canvas = new Canvas(bitmap);
-            rgba = ByteBuffer.allocateDirect(cw * ch * 4);
             width = cw;
             height = ch;
         }
@@ -606,12 +609,14 @@ public final class LiveGraphicsManager {
             if (visible) {
                 sRender.post(inst.tick);
             } else {
-                // Free offscreen Bitmap/RGBA buffer (~4-8 MB per source) while hidden in another scene
+                // Free offscreen Bitmap (~4-8 MB per source) while hidden in another scene
                 if (inst.bitmap != null) { inst.bitmap.recycle(); inst.bitmap = null; }
                 inst.canvas = null;
-                inst.rgba = null;
                 inst.uploadedText = null;
                 inst.uploadedStyle = null;
+                inst.uploadedFilePath = null;
+                inst.uploadedFileMtime = -1L;
+                inst.uploadedFileLen = -1L;
             }
         });
     }
@@ -626,7 +631,7 @@ public final class LiveGraphicsManager {
         inst.destroyed = true;
         sRender.removeCallbacks(inst.tick);
         if (inst.bitmap != null) { inst.bitmap.recycle(); inst.bitmap = null; }
-        inst.rgba = null;
+        inst.canvas = null;
     }
 
     public static void destroyAll() {
@@ -679,17 +684,56 @@ public final class LiveGraphicsManager {
         return Color.argb(a, r, g, b);
     }
 
+    private static boolean isSafeExternalReadablePath(Context ctx, String path) {
+        if (path == null || path.trim().isEmpty()) return false;
+        try {
+            File f = new File(path.trim()).getCanonicalFile();
+            String canon = f.getPath();
+            if (canon.startsWith("/proc/") || canon.startsWith("/sys/")) return false;
+            if (ctx != null) {
+                File dataDir = ctx.getFilesDir().getParentFile();
+                if (dataDir != null) {
+                    String appRoot = dataDir.getCanonicalPath() + File.separator;
+                    if (canon.startsWith(appRoot)) {
+                        String filesRoot = ctx.getFilesDir().getCanonicalPath() + File.separator;
+                        String cacheRoot = ctx.getCacheDir().getCanonicalPath() + File.separator;
+                        boolean inAllowedInternal =
+                                canon.startsWith(filesRoot + "saf-staging" + File.separator)
+                                || canon.startsWith(filesRoot + "obs-studio" + File.separator + "imports" + File.separator)
+                                || canon.startsWith(filesRoot + "obs-media-cache" + File.separator)
+                                || canon.startsWith(cacheRoot + "obs-media-cache" + File.separator);
+                        if (!inAllowedInternal) return false;
+                    }
+                }
+            } else if (canon.startsWith("/data/")) {
+                return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static long renderTextFt2(GfxSourceInstance inst) {
         JSONObject cfg = inst.localTextFt2 != null ? inst.localTextFt2 : new JSONObject();
         String text = cfg.optString("text", "");
         boolean fromFile = cfg.optBoolean("fromFile", false);
+        long fileMtime = -1L;
+        long fileLen = -1L;
+        String filePath = null;
         if (fromFile) {
-            String path = cfg.optString("textFile", "").trim();
-            if (!path.isEmpty()) {
+            filePath = cfg.optString("textFile", "").trim();
+            if (!filePath.isEmpty() && isSafeExternalReadablePath(sAppCtx, filePath)) {
                 try {
-                    File f = new File(path);
+                    File f = new File(filePath);
                     if (f.isFile() && f.canRead() && f.length() <= 128L * 1024L) {
-                        byte[] buf = new byte[(int) f.length()];
+                        fileMtime = f.lastModified();
+                        fileLen = f.length();
+                        if (inst.uploadedStyle == cfg && filePath.equals(inst.uploadedFilePath)
+                                && fileMtime == inst.uploadedFileMtime && fileLen == inst.uploadedFileLen) {
+                            return 2000L;
+                        }
+                        byte[] buf = new byte[(int) fileLen];
                         try (FileInputStream fis = new FileInputStream(f)) {
                             int n = fis.read(buf);
                             if (n > 0) text = new String(buf, 0, n, StandardCharsets.UTF_8);
@@ -701,7 +745,12 @@ public final class LiveGraphicsManager {
         if (text == null) text = "";
         // Configuration objects are replaced on update. Keep the existing OBS
         // texture when a file poll returns identical content and style.
-        if (fromFile && inst.uploadedStyle == cfg && text.equals(inst.uploadedText)) return 2000L;
+        if (fromFile && inst.uploadedStyle == cfg && text.equals(inst.uploadedText)) {
+            inst.uploadedFilePath = filePath;
+            inst.uploadedFileMtime = fileMtime;
+            inst.uploadedFileLen = fileLen;
+            return 2000L;
+        }
         int fontSize = Math.max(12, Math.min(220, cfg.optInt("fontSize", 48)));
         boolean bold = cfg.optBoolean("bold", false);
         boolean italic = cfg.optBoolean("italic", false);
@@ -755,42 +804,38 @@ public final class LiveGraphicsManager {
             c.save();
             c.translate(pad, pad);
             if (dropShadow) {
-                TextPaint sp = new TextPaint(tp);
-                sp.setStyle(Paint.Style.FILL);
-                sp.setColor(Color.argb(170, 0, 0, 0));
-                StaticLayout sLay = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), sp, contentW)
-                    .setAlignment(align).setIncludePad(true).setLineSpacing(0f, 1.08f).build();
+                tp.setShader(null);
+                tp.setStyle(Paint.Style.FILL);
+                tp.setColor(Color.argb(170, 0, 0, 0));
                 c.save();
                 c.translate(Math.max(2f, fontSize * 0.06f), Math.max(2f, fontSize * 0.07f));
-                sLay.draw(c);
+                layout.draw(c);
                 c.restore();
             }
             if (outline) {
-                TextPaint op = new TextPaint(tp);
-                op.setStyle(Paint.Style.STROKE);
-                op.setStrokeWidth(outlineSize * 2f);
-                op.setStrokeJoin(Paint.Join.ROUND);
-                op.setColor(outlineColor);
-                StaticLayout oLay = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), op, contentW)
-                    .setAlignment(align).setIncludePad(true).setLineSpacing(0f, 1.08f).build();
-                oLay.draw(c);
+                tp.setShader(null);
+                tp.setStyle(Paint.Style.STROKE);
+                tp.setStrokeWidth(outlineSize * 2f);
+                tp.setStrokeJoin(Paint.Join.ROUND);
+                tp.setColor(outlineColor);
+                layout.draw(c);
             }
             tp.setStyle(Paint.Style.FILL);
             if (color1 != color2) {
                 tp.setShader(new LinearGradient(0f, 0f, 0f, Math.max(1f, layout.getHeight()), color1, color2, Shader.TileMode.CLAMP));
             } else {
+                tp.setShader(null);
                 tp.setColor(color1);
             }
-            StaticLayout fillLay = StaticLayout.Builder.obtain(renderStr, 0, renderStr.length(), tp, contentW)
-                .setAlignment(align).setIncludePad(true).setLineSpacing(0f, 1.08f).build();
-            fillLay.draw(c);
+            layout.draw(c);
             c.restore();
         }
-        inst.rgba.clear();
-        inst.bitmap.copyPixelsToBuffer(inst.rgba);
         if (!inst.submitFrame(outW, outH)) return MobilePolicy.retryDelayMs(inst.deliveryFailures);
         inst.uploadedText = text;
         inst.uploadedStyle = cfg;
+        inst.uploadedFilePath = filePath;
+        inst.uploadedFileMtime = fileMtime;
+        inst.uploadedFileLen = fileLen;
         return fromFile ? 2000L : 0L;
     }
 
@@ -905,23 +950,29 @@ public final class LiveGraphicsManager {
             }
 
             if (isAdvancedTitle) {
+                long elapsedOnAir = Math.max(0L, atNowMs - inst.atOnAirSinceMs);
                 if (inst.atProgress > 0.005f) {
                     drawAdvancedTitle(c, w, h, inst.atProgress, !atWantOnAir,
-                        Math.max(0L, atNowMs - inst.atOnAirSinceMs), inst.atTickerX, inst.localAtConfig);
+                        elapsedOnAir, inst.atTickerX, inst.localAtConfig);
                 }
-                inst.rgba.clear();
-                inst.bitmap.copyPixelsToBuffer(inst.rgba);
                 inst.submitFrame(w, h);
 
                 boolean animating = (atWantOnAir && inst.atProgress < 0.999f) || (!atWantOnAir && inst.atProgress > 0.001f);
                 long frameMs = sThermalTier >= 2 ? 50L : 33L;
                 if (animating) return frameMs;
-                if (atWantOnAir && (atTpl == 4 || atShimmer)) return frameMs;
+                if (atWantOnAir && atTpl == 4) return frameMs;
+                long autoHideDelay = 0L;
                 if (atWantOnAir && atAutoHideSec > 0) {
-                    long rem = atAutoHideSec * 1000L - (atNowMs - inst.atOnAirSinceMs);
-                    return Math.max(50L, Math.min(500L, rem));
+                    long rem = atAutoHideSec * 1000L - elapsedOnAir;
+                    autoHideDelay = Math.max(50L, Math.min(500L, rem));
                 }
-                return 0L;
+                if (atWantOnAir && atShimmer) {
+                    long mod = elapsedOnAir % 3200L;
+                    // Shimmer only sweeps during 0..1440 ms; sleep through the idle 1440..3200 ms tail.
+                    long shimmerDelay = (mod > 1440L) ? Math.max(frameMs, 3200L - mod) : frameMs;
+                    return (autoHideDelay > 0L) ? Math.min(shimmerDelay, autoHideDelay) : shimmerDelay;
+                }
+                return autoHideDelay;
             }
             float targetAlpha = targetVis ? 1f : 0f;
             float change = Math.max(-0.22f, Math.min(0.22f, targetAlpha - inst.animAlpha));
@@ -938,8 +989,6 @@ public final class LiveGraphicsManager {
                 else if ("datetime_weather".equals(inst.kind)) drawDateTimeWeather(c, w, h, inst.animAlpha, inst.localDtwConfig);
             }
 
-            inst.rgba.clear();
-            inst.bitmap.copyPixelsToBuffer(inst.rgba);
             inst.submitFrame(w, h);
             if (inst.animAlpha != targetAlpha) return 66L;
             return targetVis ? clockDelay : 0;
@@ -1818,7 +1867,9 @@ public final class LiveGraphicsManager {
                 String path = req.optString("path", "").trim();
                 String name = req.optString("name", "").trim();
                 String abbr = req.optString("abbr", "").trim();
-                BibleDatabase.ImportResult res = BibleDatabase.importBible(sAppCtx, path, name, abbr);
+                BibleDatabase.ImportResult res = isSafeExternalReadablePath(sAppCtx, path)
+                        ? BibleDatabase.importBible(sAppCtx, path, name, abbr)
+                        : new BibleDatabase.ImportResult(false, "", "", "", 0, "Ruta de archivo no permitida.");
                 if (res.ok) {
                     synchronized (sStateLock) {
                         sState.bbVersion = res.id;

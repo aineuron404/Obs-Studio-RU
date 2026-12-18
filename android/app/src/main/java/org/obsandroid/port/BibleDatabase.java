@@ -79,6 +79,15 @@ public final class BibleDatabase {
 
     private static final Map<Integer, Integer> MYBIBLE_BOOK_MAP = new HashMap<>();
     private static final Map<String, Integer> BOOK_ALIAS_MAP = new HashMap<>();
+    private static final Pattern P_RF = Pattern.compile("(?is)<rf[^>]*>.*?</rf>|<RF>.*?<Rf>");
+    private static final Pattern P_TS = Pattern.compile("(?is)<ts[^>]*>.*?</ts>|<TS\\d*>.*?<Ts>");
+    private static final Pattern P_F = Pattern.compile("(?is)<f[^>]*>.*?</f>");
+    private static final Pattern P_WHGT = Pattern.compile("<W[HGT][^>]*>");
+    private static final Pattern P_TAGS = Pattern.compile("<[^>]+>");
+    private static final Pattern P_BRACES = Pattern.compile("\\{[^{}]*\\}");
+    private static final Pattern P_MULTI_SPACE = Pattern.compile("\\s{2,}");
+    private static final Pattern P_DIACRITICS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
+    private static final Pattern P_NON_DIGIT = Pattern.compile("[^0-9]");
 
     static {
         int[] myBibleNums = {
@@ -1615,17 +1624,21 @@ public final class BibleDatabase {
         if (raw == null) return "";
         String s = raw;
         // Strip TheWord / MySword / e-Sword footnotes, headings, Strong's numbers, and RTF formatting
-        s = s.replaceAll("(?is)<rf[^>]*>.*?</rf>|<RF>.*?<Rf>", " ");
-        s = s.replaceAll("(?is)<ts[^>]*>.*?</ts>|<TS\\d*>.*?<Ts>", " ");
-        s = s.replaceAll("(?is)<f[^>]*>.*?</f>", " ");
-        s = s.replaceAll("<W[HGT][^>]*>", " ");
-        s = s.replaceAll("<[^>]+>", " ");
+        if (s.indexOf('<') >= 0) {
+            s = P_RF.matcher(s).replaceAll(" ");
+            s = P_TS.matcher(s).replaceAll(" ");
+            s = P_F.matcher(s).replaceAll(" ");
+            s = P_WHGT.matcher(s).replaceAll(" ");
+            s = P_TAGS.matcher(s).replaceAll(" ");
+        }
         if (s.contains("\\") && (s.contains("\\cf") || s.contains("\\par") || s.contains("\\i") || s.contains("\\'"))) {
             s = decodeRtfSimple(s);
         }
-        s = s.replaceAll("\\{[^{}]*\\}", " ");
+        if (s.indexOf('{') >= 0) {
+            s = P_BRACES.matcher(s).replaceAll(" ");
+        }
         s = s.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ');
-        s = s.replaceAll("\\s{2,}", " ").trim();
+        s = P_MULTI_SPACE.matcher(s).replaceAll(" ").trim();
         return s;
     }
 
@@ -1740,7 +1753,7 @@ public final class BibleDatabase {
     private static int parsePositiveInt(String s, int fallback) {
         if (s == null || s.isEmpty()) return fallback;
         try {
-            int v = Integer.parseInt(s.replaceAll("[^0-9]", ""));
+            int v = Integer.parseInt(P_NON_DIGIT.matcher(s).replaceAll(""));
             return v > 0 ? v : fallback;
         } catch (Throwable ignored) {
             return fallback;
@@ -1916,7 +1929,7 @@ public final class BibleDatabase {
     private static String normalize(String s) {
         if (s == null) return "";
         String n = Normalizer.normalize(s, Normalizer.Form.NFD);
-        return n.replaceAll("\\p{InCombiningDiacriticalMarks}+", "").toLowerCase(Locale.ROOT);
+        return P_DIACRITICS.matcher(n).replaceAll("").toLowerCase(Locale.ROOT);
     }
 
     private BibleDatabase() {}

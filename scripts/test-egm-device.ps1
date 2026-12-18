@@ -31,7 +31,7 @@ if ($LASTEXITCODE) { throw 'Could not launch regression activity.' }
 $taskDeadline = [DateTime]::UtcNow.AddSeconds(75)
 do {
     Start-Sleep -Milliseconds 300
-    $taskRaw = @(& $taskAdb -s $Serial shell run-as org.obsandroid.port.egmtest cat files/egm-regression.json 2>$null) -join "`n"
+    $taskRaw = @(& $taskAdb -s $Serial shell "run-as org.obsandroid.port.egmtest sh -c '[ -f files/egm-regression.json ] && cat files/egm-regression.json || true'") -join "`n"
     $taskReport = $null
     try { $taskReport = $taskRaw | ConvertFrom-Json } catch {}
     if ($taskReport -and $taskReport.PSObject.Properties['run_id'] -and $taskReport.run_id -eq $taskRunId) {

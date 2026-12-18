@@ -1,0 +1,329 @@
+diff --git a/plugins/obs-ffmpeg/obs-ffmpeg-source.c b/plugins/obs-ffmpeg/obs-ffmpeg-source.c
+--- a/plugins/obs-ffmpeg/obs-ffmpeg-source.c
++++ b/plugins/obs-ffmpeg/obs-ffmpeg-source.c
+@@ -82,6 +82,9 @@
+ 	volatile bool oes_active;
+ 	volatile long oes_w;
+ 	volatile long oes_h;
++	volatile long rotation_ccw;
++	volatile bool preview_frame_ready;
++	bool preview_opened;
+ 	gs_texture_t *oes_tex;
+ 	uint32_t oes_tex_w;
+ 	uint32_t oes_tex_h;
+@@ -110,6 +113,7 @@
+ 	PFN_ff_glEGLImageTargetTexture2DOES image_target_tex2d;
+ 	GLuint prog;
+ 	GLint loc_uv_rect;
++	GLint loc_turns;
+ 	GLuint vao;
+ };
+ 
+@@ -117,12 +121,17 @@
+ 
+ static const char *kFfOesVS = "#version 300 es\n"
+ 			      "uniform vec4 u_uv_rect;\n"
++			      "uniform int u_turns;\n"
+ 			      "out vec2 v_uv;\n"
+ 			      "void main() {\n"
+ 			      "  vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
+ 			      "                  (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+ 			      "  gl_Position = vec4(pos, 0.0, 1.0);\n"
+-			      "  v_uv = u_uv_rect.xy + (pos * 0.5 + 0.5) * u_uv_rect.zw;\n"
++			      "  vec2 uv = pos * 0.5 + 0.5;\n"
++			      "  if (u_turns == 1) uv = vec2(1.0 - uv.y, uv.x);\n"
++			      "  else if (u_turns == 2) uv = 1.0 - uv;\n"
++			      "  else if (u_turns == 3) uv = vec2(uv.y, 1.0 - uv.x);\n"
++			      "  v_uv = u_uv_rect.xy + uv * u_uv_rect.zw;\n"
+ 			      "}\n";
+ 
+ static const char *kFfOesFS = "#version 300 es\n"
+@@ -212,6 +221,7 @@
+ 	if (loc_tex >= 0)
+ 		glUniform1i(loc_tex, 0);
+ 	g_ff_oes_rt.loc_uv_rect = glGetUniformLocation(prog, "u_uv_rect");
++	g_ff_oes_rt.loc_turns = glGetUniformLocation(prog, "u_turns");
+ 	glUseProgram((GLuint)prev_prog);
+ 
+ 	glGenVertexArrays(1, &g_ff_oes_rt.vao);
+@@ -255,6 +265,25 @@
+ 	s->oes_ctx = EGL_NO_CONTEXT;
+ }
+ 
++static void android_set_rotation(void *opaque, int degrees_ccw)
++{
++	struct ffmpeg_source *s = opaque;
++	os_atomic_set_long(&s->rotation_ccw, degrees_ccw);
++	/* ByteBuffer and software fallback use libobs' normal async renderer. */
++	obs_source_set_async_rotation(s->source, degrees_ccw);
++}
++
++static int android_oes_size(struct ffmpeg_source *s, int *w, int *h)
++{
++	const int turns = (int)os_atomic_load_long(&s->rotation_ccw) / 90;
++	if (turns & 1) {
++		const int tmp = *w;
++		*w = *h;
++		*h = tmp;
++	}
++	return turns;
++}
++
+ static bool android_oes_blit_frame(struct ffmpeg_source *s, struct mp_android_oes_frame *frame)
+ {
+ 	if (!frame || !ff_oes_ensure_runtime())
+@@ -264,6 +293,7 @@
+ 		return false;
+ 	int out_w = 0, out_h = 0, cl = 0, ct = 0, cr = 0, cb = 0;
+ 	mp_android_oes_frame_get_info(frame, &out_w, &out_h, &cl, &ct, &cr, &cb);
++	const int turns = android_oes_size(s, &out_w, &out_h);
+ 	if (out_w <= 0 || out_h <= 0)
+ 		return false;
+ 
+@@ -362,6 +392,7 @@
+ 			glDisable(GL_FRAMEBUFFER_SRGB);
+ 		glViewport(0, 0, (GLsizei)out_w, (GLsizei)out_h);
+ 		glUseProgram(g_ff_oes_rt.prog);
++		glUniform1i(g_ff_oes_rt.loc_turns, turns);
+ 		if (g_ff_oes_rt.loc_uv_rect >= 0) {
+ 			const float u0 = (float)cl / (float)desc.width;
+ 			const float v0 = (float)ct / (float)desc.height;
+@@ -581,9 +612,31 @@
+ 	obs_source_output_video(s->source, f);
+ }
+ 
++#ifdef __ANDROID__
++/* An AUX_VIEW must not start playback or put preview-only audio on Program. */
++static bool android_preview_eligible(struct ffmpeg_source *s)
++{
++	return s->is_local_file && s->restart_on_activate && !s->is_stinger && !s->is_track_matte &&
++	       !s->full_decode && !obs_source_active(s->source);
++}
++
++static bool android_keep_poster(struct ffmpeg_source *s)
++{
++	return android_preview_eligible(s) && (!s->close_when_inactive || obs_source_showing(s->source));
++}
++#endif
++
+ static void preload_frame(void *opaque, struct obs_source_frame *f)
+ {
+ 	struct ffmpeg_source *s = opaque;
++#ifdef __ANDROID__
++	if (android_keep_poster(s)) {
++		obs_source_preload_video(s->source, f);
++		os_atomic_set_bool(&s->oes_active, false);
++		os_atomic_set_bool(&s->preview_frame_ready, true);
++		return;
++	}
++#endif
+ 	if (s->close_when_inactive)
+ 		return;
+ 
+@@ -612,12 +665,14 @@
+ 	struct ffmpeg_source *s = opaque;
+ 	if (!frame)
+ 		return;
+-	if (preload && (s->close_when_inactive || !(s->is_clear_on_media_end || s->is_looping))) {
++	if (preload && !android_keep_poster(s) &&
++	    (s->close_when_inactive || !(s->is_clear_on_media_end || s->is_looping))) {
+ 		mp_android_oes_frame_release(frame);
+ 		return;
+ 	}
+ 	int w = 0, h = 0;
+ 	mp_android_oes_frame_get_info(frame, &w, &h, NULL, NULL, NULL, NULL);
++	android_oes_size(s, &w, &h);
+ 	if (w > 0 && h > 0) {
+ 		os_atomic_set_long(&s->oes_w, w);
+ 		os_atomic_set_long(&s->oes_h, h);
+@@ -647,7 +702,13 @@
+ static void media_stopped(void *opaque)
+ {
+ 	struct ffmpeg_source *s = opaque;
+-	if (s->is_clear_on_media_end && !s->is_track_matte) {
++	bool clear = s->is_clear_on_media_end && !s->is_track_matte;
++#ifdef __ANDROID__
++	/* mp_media_reset already delivered the next poster before stop_cb. */
++	if (!s->close_when_inactive && android_preview_eligible(s))
++		clear = false;
++#endif
++	if (clear) {
+ #ifdef __ANDROID__
+ 		android_oes_request_clear(s);
+ #endif
+@@ -672,6 +733,8 @@
+ 			.v_preload_cb = preload_frame,
+ 			.v_seek_cb = seek_frame,
+ #ifdef __ANDROID__
++			.v_rotation_cb = android_set_rotation,
++			.v_rotation_opaque = s,
+ 			.v_oes_cb = (!s->is_stinger && !s->is_track_matte && !s->full_decode && !s->is_linear_alpha)
+ 					    ? get_oes_frame
+ 					    : NULL,
+@@ -698,6 +761,10 @@
+ 
+ static void ffmpeg_source_start(struct ffmpeg_source *s)
+ {
++#ifdef __ANDROID__
++	s->preview_opened = false;
++	os_atomic_set_bool(&s->preview_frame_ready, false);
++#endif
+ 	if (!s->media)
+ 		ffmpeg_source_open(s);
+ 
+@@ -737,6 +804,25 @@
+ 
+ 	struct ffmpeg_source *s = data;
+ #ifdef __ANDROID__
++	if (android_preview_eligible(s) && obs_source_showing(s->source)) {
++		/* Opening prepares just the first frame. Leave the media thread
++		 * asleep until normal activation. Only close what we opened. */
++		if (s->close_when_inactive && !s->media && !s->preview_opened && !s->destroy_media) {
++			s->preview_opened = true;
++			ffmpeg_source_open(s);
++		}
++		if (os_atomic_set_bool(&s->preview_frame_ready, false))
++			obs_source_show_preloaded_video(s->source);
++	} else if (s->preview_opened && !obs_source_active(s->source)) {
++		s->preview_opened = false;
++		if (s->media) {
++			media_playback_destroy(s->media);
++			s->media = NULL;
++		}
++		os_atomic_set_bool(&s->preview_frame_ready, false);
++		android_oes_request_clear(s);
++		obs_source_output_video(s->source, NULL);
++	}
+ 	if (s->oes_clear_requested) {
+ 		pthread_mutex_lock(&s->oes_mutex);
+ 		bool clear_now = s->oes_clear_requested && !s->oes_pending;
+@@ -876,6 +962,13 @@
+ 		media_playback_destroy(s->media);
+ 		s->media = NULL;
+ 	}
++#ifdef __ANDROID__
++	if (should_restart_media) {
++		s->preview_opened = false;
++		os_atomic_set_bool(&s->preview_frame_ready, false);
++		android_oes_request_clear(s);
++	}
++#endif
+ 
+ 	/* directly set options if media is playing */
+ 	if (s->media) {
+diff --git a/shared/media-playback/media-playback/decode.c b/shared/media-playback/media-playback/decode.c
+--- a/shared/media-playback/media-playback/decode.c
++++ b/shared/media-playback/media-playback/decode.c
+@@ -27,6 +27,8 @@
+ #include <android/hardware_buffer.h>
+ #include <android/native_window.h>
+ #include <libavcodec/bsf.h>
++#include <libavutil/display.h>
++#include <math.h>
+ #include <util/platform.h>
+ #include <stdatomic.h>
+ #include <string.h>
+@@ -868,6 +870,29 @@
+ 	return max_luminance;
+ }
+ 
++#ifdef __ANDROID__
++/* MediaCodec is configured with the coded dimensions. Apply the track's
++ * display transform just once, after cropping, in the actual render path. */
++static int android_display_rotation(const AVCodecParameters *par)
++{
++	for (int i = 0; i < par->nb_coded_side_data; ++i) {
++		const AVPacketSideData *sd = &par->coded_side_data[i];
++		int32_t matrix[9];
++		if (sd->type != AV_PKT_DATA_DISPLAYMATRIX || !sd->data || sd->size < sizeof(matrix))
++			continue;
++		memcpy(matrix, sd->data, sizeof(matrix));
++		if ((double)matrix[0] * matrix[4] <= (double)matrix[1] * matrix[3])
++			return 0; /* A mirror or singular transform isn't a rotation. */
++		const double degrees = av_display_rotation_get(matrix);
++		if (!isfinite(degrees))
++			return 0;
++		const int turns = (int)lround(degrees / 90.0);
++		return fabs(degrees - turns * 90.0) < 0.5 ? ((turns + 4) % 4) * 90 : 0;
++	}
++	return 0;
++}
++#endif
++
+ bool mp_decode_init(mp_media_t *m, enum AVMediaType type, bool hw)
+ {
+ 	struct mp_decode *d = type == AVMEDIA_TYPE_VIDEO ? &m->v : &m->a;
+@@ -884,6 +909,10 @@
+ 		return false;
+ 	stream = d->stream = m->fmt->streams[ret];
+ 	id = stream->codecpar->codec_id;
++#ifdef __ANDROID__
++	if (type == AVMEDIA_TYPE_VIDEO && m->v_rotation_cb)
++		m->v_rotation_cb(m->v_rotation_opaque, android_display_rotation(stream->codecpar));
++#endif
+ 
+ 	if (type == AVMEDIA_TYPE_VIDEO)
+ 		d->max_luminance = get_max_luminance(stream);
+diff --git a/shared/media-playback/media-playback/media-playback.h b/shared/media-playback/media-playback/media-playback.h
+--- a/shared/media-playback/media-playback/media-playback.h
++++ b/shared/media-playback/media-playback/media-playback.h
+@@ -42,6 +42,8 @@
+ 	mp_video_cb v_seek_cb;
+ #ifdef __ANDROID__
+ 	mp_android_oes_cb v_oes_cb;
++	void (*v_rotation_cb)(void *opaque, int degrees_ccw);
++	void *v_rotation_opaque; /* mp_cache replaces opaque with its internal frame collector. */
+ #endif
+ 	mp_audio_cb a_cb;
+ 	mp_stop_cb stop_cb;
+diff --git a/shared/media-playback/media-playback/media.c b/shared/media-playback/media-playback/media.c
+--- a/shared/media-playback/media-playback/media.c
++++ b/shared/media-playback/media-playback/media.c
+@@ -421,7 +421,8 @@
+ 		struct mp_android_oes_frame *fref = d->android_pending_oes;
+ 		if (fref && (!m->request_preload || m->seek_next_ts)) {
+ 			mp_android_oes_frame_retain(fref);
+-			m->v_oes_cb(m->opaque, fref, true);
++			/* A paused seek replaces the visible frame, even with close_when_inactive. */
++			m->v_oes_cb(m->opaque, fref, !m->seek_next_ts);
+ 		}
+ 		return;
+ 	}
+@@ -830,10 +831,14 @@
+ 			    !obs_video_active() && !obs_android_program_display_active()) {
+ 				os_sleep_ms(100);
+ 				reset_ts(m);
+-				continue;
++				/* Skip decoding, but still service kill, seek and reset below. */
++				timeout = true;
++			} else {
++				timeout = mp_media_sleep(m);
+ 			}
++#else
++			timeout = mp_media_sleep(m);
+ #endif
+-			timeout = mp_media_sleep(m);
+ 		}
+ 
+ 		pthread_mutex_lock(&m->mutex);
+@@ -954,6 +959,8 @@
+ 	media->v_preload_cb = info->v_preload_cb;
+ #ifdef __ANDROID__
+ 	media->v_oes_cb = info->v_oes_cb;
++	media->v_rotation_cb = info->v_rotation_cb;
++	media->v_rotation_opaque = info->v_rotation_opaque;
+ #endif
+ 	media->force_range = info->force_range;
+ 	media->is_linear_alpha = info->is_linear_alpha;
+diff --git a/shared/media-playback/media-playback/media.h b/shared/media-playback/media-playback/media.h
+--- a/shared/media-playback/media-playback/media.h
++++ b/shared/media-playback/media-playback/media.h
+@@ -45,6 +45,8 @@
+ 	mp_video_cb v_seek_cb;
+ #ifdef __ANDROID__
+ 	mp_android_oes_cb v_oes_cb;
++	void (*v_rotation_cb)(void *opaque, int degrees_ccw);
++	void *v_rotation_opaque;
+ #endif
+ 	mp_stop_cb stop_cb;
+ 	mp_video_cb v_cb;

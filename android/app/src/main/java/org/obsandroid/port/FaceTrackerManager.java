@@ -476,15 +476,33 @@ public final class FaceTrackerManager {
         } catch (Throwable ignored) {}
     }
 
+    private static boolean isValidOscIdentifier(String name) {
+        if (name == null || name.isEmpty() || name.length() > 64) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     public static synchronized void startVmcReceiver(int port) {
+        startVmcReceiver(port, false);
+    }
+
+    public static synchronized void startVmcReceiver(int port, boolean allowLan) {
         if (sVmcRunning) return;
         sVmcRunning = true;
         sVmcThread = new Thread(() -> {
-            try (DatagramSocket sock = new DatagramSocket(port)) {
+            try (DatagramSocket sock = allowLan
+                    ? new DatagramSocket(port)
+                    : new DatagramSocket(port, java.net.InetAddress.getByName("127.0.0.1"))) {
                 sVmcSocket = sock;
                 sock.setSoTimeout(500);
                 byte[] buf = new byte[2048];
-                Log.i(TAG, "VMC/OSC face tracker UDP receiver listening on port " + port);
+                Log.i(TAG, "VMC/OSC face tracker UDP receiver listening on "
+                        + (allowLan ? "0.0.0.0:" : "127.0.0.1:") + port);
                 while (sVmcRunning) {
                     try {
                         DatagramPacket pkt = new DatagramPacket(buf, buf.length);
@@ -544,9 +562,14 @@ public final class FaceTrackerManager {
             StringBuilder name = new StringBuilder();
             p = readPaddedString(data, p, end, name);
             if (p + 4 <= end) {
-                float val = Math.max(0f, Math.min(1f, ByteBuffer.wrap(data, p, 4).order(ByteOrder.BIG_ENDIAN).getFloat()));
+                float rawVal = ByteBuffer.wrap(data, p, 4).order(ByteOrder.BIG_ENDIAN).getFloat();
+                if (!Float.isFinite(rawVal)) return;
+                float val = Math.max(0f, Math.min(1f, rawVal));
                 String rawName = name.toString();
-                sState.blendshapes.put(rawName, val);
+                if (!isValidOscIdentifier(rawName)) return;
+                if (sState.blendshapes.containsKey(rawName) || sState.blendshapes.size() < 128) {
+                    sState.blendshapes.put(rawName, val);
+                }
                 String k = rawName.toLowerCase(Locale.US);
                 if (k.equals("a") || k.equals("aa") || k.equals("jawopen")) { sState.mouthOpen = val; sState.mouthA = val; }
                 else if (k.equals("i") || k.equals("ih")) sState.mouthI = val;
@@ -570,9 +593,11 @@ public final class FaceTrackerManager {
                 ByteBuffer bb = ByteBuffer.wrap(data, p, 28).order(ByteOrder.BIG_ENDIAN);
                 bb.getFloat(); bb.getFloat(); bb.getFloat(); // px, py, pz
                 float qx = bb.getFloat(), qy = bb.getFloat(), qz = bb.getFloat(), qw = bb.getFloat();
+                if (!Float.isFinite(qx) || !Float.isFinite(qy) || !Float.isFinite(qz) || !Float.isFinite(qw)) return;
                 String boneName = bone.toString();
+                if (!isValidOscIdentifier(boneName)) return;
                 // Store full humanoid skeleton bone quaternion for VRM/IK consumers
-                if (!boneName.isEmpty() && sState.vmcBones.size() < 64) {
+                if (sState.vmcBones.containsKey(boneName) || sState.vmcBones.size() < 64) {
                     sState.vmcBones.put(boneName, new float[]{qx, qy, qz, qw});
                 }
                 if ("Head".equalsIgnoreCase(boneName)) {
@@ -628,6 +653,10 @@ public final class FaceTrackerManager {
         sState.lastVmcMs = now;
     }
 
+    private static double safeDouble(float v) {
+        return Float.isFinite(v) ? Math.round(v * 10000.0) / 10000.0 : 0.0;
+    }
+
     public static String buildWebTrackingPayloadJson(float mic) {
         TrackingState ts = sState;
         long now = System.currentTimeMillis();
@@ -636,48 +665,79 @@ public final class FaceTrackerManager {
         boolean exprFresh = vmcFresh || mpFresh;
         String gesture = (ts.activeGestureUntilMs > now && ts.activeGesture != null) ? ts.activeGesture : "";
 
-        StringBuilder sb = new StringBuilder(640);
-        sb.append(String.format(Locale.US,
-            "{\"yaw\":%.2f,\"pitch\":%.2f,\"roll\":%.2f,\"eyeL\":%.3f,\"eyeR\":%.3f,"
-            + "\"eyeSmileL\":%.3f,\"eyeSmileR\":%.3f,\"eyeWideL\":%.3f,\"eyeWideR\":%.3f,"
-            + "\"lookX\":%.3f,\"lookY\":%.3f,\"browL\":%.3f,\"browR\":%.3f,\"browAngleL\":%.3f,\"browAngleR\":%.3f,\"cheekPuff\":%.3f,"
-            + "\"mouthOpen\":%.3f,\"mouthForm\":%.3f,\"mouthX\":%.3f,\"mFunnel\":%.3f,\"mPucker\":%.3f,\"mShrug\":%.3f,"
-            + "\"mA\":%.3f,\"mI\":%.3f,\"mU\":%.3f,\"mE\":%.3f,\"mO\":%.3f,"
-            + "\"happy\":%.3f,\"sad\":%.3f,\"angry\":%.3f,\"surprised\":%.3f,"
-            + "\"faceX\":%.3f,\"faceY\":%.3f,\"mic\":%.4f,\"detected\":%s,\"mp\":%s,\"vmc\":%s,"
-            + "\"handL\":%.3f,\"handR\":%.3f,\"handLX\":%.3f,\"handLY\":%.3f,\"handRX\":%.3f,\"handRY\":%.3f,"
-            + "\"curlL\":%.3f,\"curlR\":%.3f,\"gestL\":%d,\"gestR\":%d,\"waveOsc\":%.3f,\"gesture\":\"%s\"",
-            ts.yaw, ts.pitch, ts.roll, ts.eyeL, ts.eyeR,
-            exprFresh ? ts.eyeSmileL : 0f, exprFresh ? ts.eyeSmileR : 0f,
-            exprFresh ? ts.eyeWideL : 0f, exprFresh ? ts.eyeWideR : 0f,
-            exprFresh ? ts.lookX : 0f, exprFresh ? ts.lookY : 0f,
-            exprFresh ? ts.browL : 0f, exprFresh ? ts.browR : 0f,
-            exprFresh ? ts.browAngleL : 0f, exprFresh ? ts.browAngleR : 0f, exprFresh ? ts.cheekPuff : 0f,
-            ts.mouthOpen, exprFresh ? ts.mouthForm : 0f, exprFresh ? ts.mouthX : 0f,
-            exprFresh ? ts.mouthFunnel : 0f, exprFresh ? ts.mouthPucker : 0f, exprFresh ? ts.mouthShrug : 0f,
-            exprFresh ? ts.mouthA : ts.mouthOpen, exprFresh ? ts.mouthI : 0f,
-            exprFresh ? ts.mouthU : 0f, exprFresh ? ts.mouthE : 0f, exprFresh ? ts.mouthO : 0f,
-            exprFresh ? ts.happy : 0f, exprFresh ? ts.sad : 0f, exprFresh ? ts.angry : 0f, exprFresh ? ts.surprised : 0f,
-            ts.faceX, ts.faceY, mic, ts.faceDetected ? "true" : "false",
-            mpFresh ? "true" : "false", vmcFresh ? "true" : "false",
-            ts.handL, ts.handR, ts.handLX, ts.handLY, ts.handRX, ts.handRY,
-            ts.fingerCurlL, ts.fingerCurlR, ts.handGestureL, ts.handGestureR, ts.waveOsc, gesture));
+        try {
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("yaw", safeDouble(ts.yaw));
+            root.put("pitch", safeDouble(ts.pitch));
+            root.put("roll", safeDouble(ts.roll));
+            root.put("eyeL", safeDouble(ts.eyeL));
+            root.put("eyeR", safeDouble(ts.eyeR));
+            root.put("eyeSmileL", safeDouble(exprFresh ? ts.eyeSmileL : 0f));
+            root.put("eyeSmileR", safeDouble(exprFresh ? ts.eyeSmileR : 0f));
+            root.put("eyeWideL", safeDouble(exprFresh ? ts.eyeWideL : 0f));
+            root.put("eyeWideR", safeDouble(exprFresh ? ts.eyeWideR : 0f));
+            root.put("lookX", safeDouble(exprFresh ? ts.lookX : 0f));
+            root.put("lookY", safeDouble(exprFresh ? ts.lookY : 0f));
+            root.put("browL", safeDouble(exprFresh ? ts.browL : 0f));
+            root.put("browR", safeDouble(exprFresh ? ts.browR : 0f));
+            root.put("browAngleL", safeDouble(exprFresh ? ts.browAngleL : 0f));
+            root.put("browAngleR", safeDouble(exprFresh ? ts.browAngleR : 0f));
+            root.put("cheekPuff", safeDouble(exprFresh ? ts.cheekPuff : 0f));
+            root.put("mouthOpen", safeDouble(ts.mouthOpen));
+            root.put("mouthForm", safeDouble(exprFresh ? ts.mouthForm : 0f));
+            root.put("mouthX", safeDouble(exprFresh ? ts.mouthX : 0f));
+            root.put("mFunnel", safeDouble(exprFresh ? ts.mouthFunnel : 0f));
+            root.put("mPucker", safeDouble(exprFresh ? ts.mouthPucker : 0f));
+            root.put("mShrug", safeDouble(exprFresh ? ts.mouthShrug : 0f));
+            root.put("mA", safeDouble(exprFresh ? ts.mouthA : ts.mouthOpen));
+            root.put("mI", safeDouble(exprFresh ? ts.mouthI : 0f));
+            root.put("mU", safeDouble(exprFresh ? ts.mouthU : 0f));
+            root.put("mE", safeDouble(exprFresh ? ts.mouthE : 0f));
+            root.put("mO", safeDouble(exprFresh ? ts.mouthO : 0f));
+            root.put("happy", safeDouble(exprFresh ? ts.happy : 0f));
+            root.put("sad", safeDouble(exprFresh ? ts.sad : 0f));
+            root.put("angry", safeDouble(exprFresh ? ts.angry : 0f));
+            root.put("surprised", safeDouble(exprFresh ? ts.surprised : 0f));
+            root.put("faceX", safeDouble(ts.faceX));
+            root.put("faceY", safeDouble(ts.faceY));
+            root.put("mic", safeDouble(mic));
+            root.put("detected", ts.faceDetected);
+            root.put("mp", mpFresh);
+            root.put("vmc", vmcFresh);
+            root.put("handL", safeDouble(ts.handL));
+            root.put("handR", safeDouble(ts.handR));
+            root.put("handLX", safeDouble(ts.handLX));
+            root.put("handLY", safeDouble(ts.handLY));
+            root.put("handRX", safeDouble(ts.handRX));
+            root.put("handRY", safeDouble(ts.handRY));
+            root.put("curlL", safeDouble(ts.fingerCurlL));
+            root.put("curlR", safeDouble(ts.fingerCurlR));
+            root.put("gestL", ts.handGestureL);
+            root.put("gestR", ts.handGestureR);
+            root.put("waveOsc", safeDouble(ts.waveOsc));
+            root.put("gesture", gesture);
 
-        if (vmcFresh && !ts.vmcBones.isEmpty()) {
-            sb.append(",\"bones\":{");
-            boolean first = true;
-            for (Map.Entry<String, float[]> e : ts.vmcBones.entrySet()) {
-                float[] q = e.getValue();
-                if (q == null || q.length < 4) continue;
-                if (!first) sb.append(',');
-                first = false;
-                sb.append('"').append(e.getKey().replace("\"", "")).append("\":[")
-                  .append(String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f", q[0], q[1], q[2], q[3])).append(']');
+            if (vmcFresh && !ts.vmcBones.isEmpty()) {
+                org.json.JSONObject bones = new org.json.JSONObject();
+                for (Map.Entry<String, float[]> e : ts.vmcBones.entrySet()) {
+                    String key = e.getKey();
+                    float[] q = e.getValue();
+                    if (!isValidOscIdentifier(key) || q == null || q.length < 4) continue;
+                    org.json.JSONArray arr = new org.json.JSONArray();
+                    arr.put(safeDouble(q[0]));
+                    arr.put(safeDouble(q[1]));
+                    arr.put(safeDouble(q[2]));
+                    arr.put(safeDouble(q[3]));
+                    bones.put(key, arr);
+                }
+                if (bones.length() > 0) {
+                    root.put("bones", bones);
+                }
             }
-            sb.append('}');
+            return root.toString();
+        } catch (Throwable ignored) {
+            return "{}";
         }
-        sb.append('}');
-        return sb.toString();
     }
 
     private FaceTrackerManager() {}

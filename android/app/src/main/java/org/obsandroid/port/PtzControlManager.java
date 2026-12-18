@@ -65,8 +65,13 @@ public final class PtzControlManager {
     // Network transport state (accessed only on sNet thread)
     private static final Map<String, Integer> sViscaSeq = new HashMap<>();
     private static final Map<String, Socket> sTcpSockets = new HashMap<>();
+    private static DatagramSocket sUdpSocket;
     private static final Map<String, String> sOnvifProfileTokens = new HashMap<>();
     private static final Map<String, String> sOnvifPtzUrls = new HashMap<>();
+    private static final SecureRandom sWsseRandom = new SecureRandom();
+    private static final Pattern P_ONVIF_MEDIA = Pattern.compile("<[^>]*Media[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)</", Pattern.DOTALL);
+    private static final Pattern P_ONVIF_PTZ = Pattern.compile("<[^>]*PTZ[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)</", Pattern.DOTALL);
+    private static final Pattern P_ONVIF_TOKEN = Pattern.compile("token=\"([^\"]+)\"");
 
     // Gamepad state
     private static float sPadPan = 0f;
@@ -88,6 +93,22 @@ public final class PtzControlManager {
         boolean invertPan;
         boolean invertTilt;
         float speedScale; // 0.2 .. 1.0
+
+        CameraConfig copy() {
+            CameraConfig c = new CameraConfig();
+            c.id = id;
+            c.name = name;
+            c.protocol = protocol;
+            c.host = host;
+            c.port = port;
+            c.address = address;
+            c.username = username;
+            c.password = password;
+            c.invertPan = invertPan;
+            c.invertTilt = invertTilt;
+            c.speedScale = speedScale;
+            return c;
+        }
 
         JSONObject toJson() {
             return toJson(true, false);
@@ -151,6 +172,10 @@ public final class PtzControlManager {
                 try { s.close(); } catch (Throwable ignored) {}
             }
             sTcpSockets.clear();
+            if (sUdpSocket != null) {
+                try { sUdpSocket.close(); } catch (Throwable ignored) {}
+                sUdpSocket = null;
+            }
         });
     }
 
@@ -193,31 +218,39 @@ public final class PtzControlManager {
     }
 
     private static void saveLocked() {
-        File f = configFile();
+        final File f = configFile();
         if (f == null) return;
-        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+        final JSONObject root = new JSONObject();
         try {
-            JSONObject root = new JSONObject();
             root.put("gamepadEnabled", sGamepadEnabled);
             root.put("masterSpeed", sMasterSpeed);
             root.put("activeIndex", sActiveIndex);
             JSONArray arr = new JSONArray();
             for (CameraConfig c : sCameras) arr.put(c.toJson(true, true));
             root.put("cameras", arr);
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
-                fos.getFD().sync();
-            }
-            if (!tmp.renameTo(f)) {
-                try (FileOutputStream fos = new FileOutputStream(f)) {
-                    fos.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
-                }
-                tmp.delete();
-            }
         } catch (Throwable t) {
-            tmp.delete();
-            Log.w(TAG, "Failed to save PTZ config: " + t.getMessage());
+            Log.w(TAG, "Failed to serialize PTZ config: " + t.getMessage());
+            return;
         }
+        final byte[] bytes = root.toString().getBytes(StandardCharsets.UTF_8);
+        sNet.post(() -> {
+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+            try {
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(bytes);
+                    fos.getFD().sync();
+                }
+                if (!tmp.renameTo(f)) {
+                    try (FileOutputStream fos = new FileOutputStream(f)) {
+                        fos.write(bytes);
+                    }
+                    tmp.delete();
+                }
+            } catch (Throwable t) {
+                tmp.delete();
+                Log.w(TAG, "Failed to save PTZ config: " + t.getMessage());
+            }
+        });
     }
 
     public static String getConnectedGamepadName() {
@@ -242,7 +275,7 @@ public final class PtzControlManager {
         synchronized (sLock) {
             if (sCameras.isEmpty()) return null;
             if (sActiveIndex < 0 || sActiveIndex >= sCameras.size()) sActiveIndex = 0;
-            return CameraConfig.fromJson(sCameras.get(sActiveIndex).toJson());
+            return sCameras.get(sActiveIndex).copy();
         }
     }
 
@@ -693,6 +726,14 @@ public final class PtzControlManager {
         }
     }
 
+    private static DatagramSocket getUdpSocket() throws Exception {
+        if (sUdpSocket == null || sUdpSocket.isClosed()) {
+            sUdpSocket = new DatagramSocket();
+            sUdpSocket.setSoTimeout(350);
+        }
+        return sUdpSocket;
+    }
+
     // ---- VISCA UDP (Sony/PTZOptics 8-byte header) & VISCA TCP ----
     private static void sendVisca(CameraConfig cam, byte[] payload) throws Exception {
         if ("visca_tcp".equals(cam.protocol)) {
@@ -703,30 +744,28 @@ public final class PtzControlManager {
         int port = cam.port > 0 ? cam.port : 52381;
         Integer seqObj = sViscaSeq.get(cam.id);
         int seq;
-        try (DatagramSocket sock = new DatagramSocket()) {
-            sock.setSoTimeout(350);
-            if (seqObj == null) {
-                // Send VISCA-over-IP sequence reset first (standard Sony/PTZOptics spec)
-                byte[] rst = new byte[]{0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01};
-                sock.send(new DatagramPacket(rst, rst.length, addr, port));
-                seq = 1;
-            } else {
-                seq = seqObj + 1;
-            }
-            sViscaSeq.put(cam.id, seq);
-
-            byte[] pkt = new byte[8 + payload.length];
-            pkt[0] = 0x01;
-            pkt[1] = 0x00;
-            pkt[2] = (byte) ((payload.length >> 8) & 0xFF);
-            pkt[3] = (byte) (payload.length & 0xFF);
-            pkt[4] = (byte) ((seq >> 24) & 0xFF);
-            pkt[5] = (byte) ((seq >> 16) & 0xFF);
-            pkt[6] = (byte) ((seq >> 8) & 0xFF);
-            pkt[7] = (byte) (seq & 0xFF);
-            System.arraycopy(payload, 0, pkt, 8, payload.length);
-            sock.send(new DatagramPacket(pkt, pkt.length, addr, port));
+        DatagramSocket sock = getUdpSocket();
+        if (seqObj == null) {
+            // Send VISCA-over-IP sequence reset first (standard Sony/PTZOptics spec)
+            byte[] rst = new byte[]{0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01};
+            sock.send(new DatagramPacket(rst, rst.length, addr, port));
+            seq = 1;
+        } else {
+            seq = seqObj + 1;
         }
+        sViscaSeq.put(cam.id, seq);
+
+        byte[] pkt = new byte[8 + payload.length];
+        pkt[0] = 0x01;
+        pkt[1] = 0x00;
+        pkt[2] = (byte) ((payload.length >> 8) & 0xFF);
+        pkt[3] = (byte) (payload.length & 0xFF);
+        pkt[4] = (byte) ((seq >> 24) & 0xFF);
+        pkt[5] = (byte) ((seq >> 16) & 0xFF);
+        pkt[6] = (byte) ((seq >> 8) & 0xFF);
+        pkt[7] = (byte) (seq & 0xFF);
+        System.arraycopy(payload, 0, pkt, 8, payload.length);
+        sock.send(new DatagramPacket(pkt, pkt.length, addr, port));
     }
 
     private static void sendTcpBytes(CameraConfig cam, byte[] payload) throws Exception {
@@ -781,9 +820,7 @@ public final class PtzControlManager {
         if ("pelco_d_tcp".equals(cam.protocol)) {
             sendTcpBytes(cam, pkt);
         } else {
-            try (DatagramSocket sock = new DatagramSocket()) {
-                sock.send(new DatagramPacket(pkt, pkt.length, InetAddress.getByName(cam.host), cam.port > 0 ? cam.port : 4001));
-            }
+            getUdpSocket().send(new DatagramPacket(pkt, pkt.length, InetAddress.getByName(cam.host), cam.port > 0 ? cam.port : 4001));
         }
     }
 
@@ -791,7 +828,7 @@ public final class PtzControlManager {
     private static String buildWsseHeader(String user, String pass) throws Exception {
         if (user == null || user.isEmpty()) return "";
         byte[] nonceBytes = new byte[16];
-        new SecureRandom().nextBytes(nonceBytes);
+        sWsseRandom.nextBytes(nonceBytes);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
         sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
         String created = sdf.format(new Date());
@@ -938,12 +975,12 @@ public final class PtzControlManager {
             String cap = sendOnvifSoap(base + "/onvif/device_service", cam.username, cam.password,
                 "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>");
             capOk = cap != null && !cap.isEmpty();
-            Matcher mMedia = Pattern.compile("<[^>]*Media[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)</", Pattern.DOTALL).matcher(cap);
+            Matcher mMedia = P_ONVIF_MEDIA.matcher(cap);
             if (mMedia.find()) {
                 String cand = mMedia.group(1).trim();
                 if (isValidCameraEndpointUrl(cand, cam.host)) mediaUrl = cand;
             }
-            Matcher mPtz = Pattern.compile("<[^>]*PTZ[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)</", Pattern.DOTALL).matcher(cap);
+            Matcher mPtz = P_ONVIF_PTZ.matcher(cap);
             if (mPtz.find()) {
                 String cand = mPtz.group(1).trim();
                 if (isValidCameraEndpointUrl(cand, cam.host)) ptzUrl = cand;
@@ -954,7 +991,7 @@ public final class PtzControlManager {
         boolean profOk = false;
         try {
             String prof = sendOnvifSoap(mediaUrl, cam.username, cam.password, "<trt:GetProfiles/>");
-            Matcher mTok = Pattern.compile("token=\"([^\"]+)\"").matcher(prof);
+            Matcher mTok = P_ONVIF_TOKEN.matcher(prof);
             if (mTok.find()) {
                 token = mTok.group(1);
                 profOk = true;

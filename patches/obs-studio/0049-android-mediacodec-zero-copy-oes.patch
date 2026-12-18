@@ -1,0 +1,1292 @@
+diff --git a/libobs/obs-source.c b/libobs/obs-source.c
+index 31c287f..f4f0647 100644
+--- a/libobs/obs-source.c
++++ b/libobs/obs-source.c
+@@ -3101,6 +3101,32 @@ uint32_t obs_source_get_base_height(obs_source_t *source)
+ 	return get_base_height(source);
+ }
+ 
++#ifdef __ANDROID__
++uint32_t obs_source_get_async_width(const obs_source_t *source)
++{
++	if (!obs_source_valid(source, "obs_source_get_async_width"))
++		return 0;
++	return source->async_active ? get_async_width(source) : 0;
++}
++
++uint32_t obs_source_get_async_height(const obs_source_t *source)
++{
++	if (!obs_source_valid(source, "obs_source_get_async_height"))
++		return 0;
++	return source->async_active ? get_async_height(source) : 0;
++}
++
++void obs_source_render_async_video_default(obs_source_t *source)
++{
++	if (!obs_source_valid(source, "obs_source_render_async_video_default"))
++		return;
++	if (deinterlacing_enabled(source))
++		deinterlace_render(source);
++	else
++		obs_source_render_async_video(source);
++}
++#endif
++
+ obs_source_t *obs_filter_get_parent(const obs_source_t *filter)
+ {
+ 	return obs_ptr_valid(filter, "obs_filter_get_parent") ? filter->filter_parent : NULL;
+diff --git a/libobs/obs.h b/libobs/obs.h
+index 4b4292a..11d2bf0 100644
+--- a/libobs/obs.h
++++ b/libobs/obs.h
+@@ -1571,6 +1571,12 @@ EXPORT uint32_t obs_source_get_base_width(obs_source_t *source);
+ /** Gets the base height for a source (not taking in to account filtering) */
+ EXPORT uint32_t obs_source_get_base_height(obs_source_t *source);
+ 
++#ifdef __ANDROID__
++EXPORT uint32_t obs_source_get_async_width(const obs_source_t *source);
++EXPORT uint32_t obs_source_get_async_height(const obs_source_t *source);
++EXPORT void obs_source_render_async_video_default(obs_source_t *source);
++#endif
++
+ EXPORT bool obs_source_audio_pending(const obs_source_t *source);
+ EXPORT uint64_t obs_source_get_audio_timestamp(const obs_source_t *source);
+ EXPORT void obs_source_get_audio_mix(const obs_source_t *source, struct obs_source_audio_mix *audio);
+diff --git a/plugins/obs-ffmpeg/cmake/android.cmake b/plugins/obs-ffmpeg/cmake/android.cmake
+index d589bf5..065efdc 100644
+--- a/plugins/obs-ffmpeg/cmake/android.cmake
++++ b/plugins/obs-ffmpeg/cmake/android.cmake
+@@ -5,6 +5,6 @@ find_package(FFmpeg 8.0 REQUIRED avcodec avutil avformat swscale swresample)
+ add_subdirectory("${CMAKE_SOURCE_DIR}/shared/media-playback" "${CMAKE_BINARY_DIR}/shared/media-playback")
+ add_library(obs-ffmpeg MODULE obs-ffmpeg-android.c obs-ffmpeg-source.c obs-ffmpeg-audio-encoders.c)
+ add_library(OBS::ffmpeg ALIAS obs-ffmpeg)
+-target_link_libraries(obs-ffmpeg PRIVATE OBS::libobs OBS::media-playback FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale FFmpeg::swresample z)
++target_link_libraries(obs-ffmpeg PRIVATE OBS::libobs OBS::media-playback FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale FFmpeg::swresample EGL GLESv3 android z)
+ target_link_options(obs-ffmpeg PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+ set_target_properties_obs(obs-ffmpeg PROPERTIES FOLDER plugins PREFIX "")
+diff --git a/plugins/obs-ffmpeg/obs-ffmpeg-source.c b/plugins/obs-ffmpeg/obs-ffmpeg-source.c
+index 2624115..0f001a5 100644
+--- a/plugins/obs-ffmpeg/obs-ffmpeg-source.c
++++ b/plugins/obs-ffmpeg/obs-ffmpeg-source.c
+@@ -23,6 +23,16 @@
+ #include "obs-ffmpeg-formats.h"
+ 
+ #include <media-playback/media-playback.h>
++#ifdef __ANDROID__
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES3/gl3.h>
++#include <GLES2/gl2ext.h>
++#include <android/hardware_buffer.h>
++#ifndef GL_FRAMEBUFFER_SRGB
++#define GL_FRAMEBUFFER_SRGB 0x8DB9
++#endif
++#endif
+ 
+ #define FF_LOG_S(source, level, format, ...) \
+ 	blog(level, "[Media Source '%s']: " format, obs_source_get_name(source), ##__VA_ARGS__)
+@@ -64,8 +74,333 @@ struct ffmpeg_source {
+ 	enum obs_media_state state;
+ 	obs_hotkey_pair_id play_pause_hotkey;
+ 	obs_hotkey_id stop_hotkey;
++#ifdef __ANDROID__
++	pthread_mutex_t oes_mutex;
++	struct mp_android_oes_frame *oes_pending;
++	struct mp_android_oes_frame *oes_cur;
++	bool oes_clear_requested;
++	volatile bool oes_active;
++	volatile long oes_w;
++	volatile long oes_h;
++	gs_texture_t *oes_tex;
++	uint32_t oes_tex_w;
++	uint32_t oes_tex_h;
++	GLuint oes_gl_tex;
++	GLuint oes_fbo;
++	bool oes_fbo_ready;
++	bool oes_has_tex;
++	bool oes_logged_blit;
++	EGLContext oes_ctx;
++#endif
+ };
+ 
++#ifdef __ANDROID__
++typedef EGLClientBuffer(EGLAPIENTRYP PFN_ff_eglGetNativeClientBufferANDROID)(const struct AHardwareBuffer *buffer);
++typedef EGLImageKHR(EGLAPIENTRYP PFN_ff_eglCreateImageKHR)(EGLDisplay dpy, EGLContext ctx, EGLenum target,
++							   EGLClientBuffer buffer, const EGLint *attrib_list);
++typedef EGLBoolean(EGLAPIENTRYP PFN_ff_eglDestroyImageKHR)(EGLDisplay dpy, EGLImageKHR image);
++typedef void (*PFN_ff_glEGLImageTargetTexture2DOES)(GLenum target, void *image);
++
++struct ff_oes_runtime {
++	EGLContext ctx;
++	bool supported;
++	PFN_ff_eglGetNativeClientBufferANDROID get_native_client_buffer;
++	PFN_ff_eglCreateImageKHR create_image;
++	PFN_ff_eglDestroyImageKHR destroy_image;
++	PFN_ff_glEGLImageTargetTexture2DOES image_target_tex2d;
++	GLuint prog;
++	GLint loc_uv_rect;
++	GLuint vao;
++};
++
++static struct ff_oes_runtime g_ff_oes_rt = {0};
++
++static const char *kFfOesVS = "#version 300 es\n"
++			      "uniform vec4 u_uv_rect;\n"
++			      "out vec2 v_uv;\n"
++			      "void main() {\n"
++			      "  vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
++			      "                  (gl_VertexID == 2) ? 3.0 : -1.0);\n"
++			      "  gl_Position = vec4(pos, 0.0, 1.0);\n"
++			      "  v_uv = u_uv_rect.xy + (pos * 0.5 + 0.5) * u_uv_rect.zw;\n"
++			      "}\n";
++
++static const char *kFfOesFS = "#version 300 es\n"
++			      "#extension GL_OES_EGL_image_external_essl3 : require\n"
++			      "precision mediump float;\n"
++			      "in vec2 v_uv;\n"
++			      "uniform samplerExternalOES u_tex;\n"
++			      "out vec4 fragColor;\n"
++			      "void main() {\n"
++			      "  fragColor = vec4(texture(u_tex, v_uv).rgb, 1.0);\n"
++			      "}\n";
++
++static GLuint ff_oes_compile_shader(GLenum type, const char *src)
++{
++	GLuint sh = glCreateShader(type);
++	if (!sh)
++		return 0;
++	glShaderSource(sh, 1, &src, NULL);
++	glCompileShader(sh);
++	GLint ok = 0;
++	glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
++	if (!ok) {
++		char log[512] = {0};
++		glGetShaderInfoLog(sh, sizeof(log), NULL, log);
++		blog(LOG_ERROR, "[obs-ffmpeg-oes] GLES shader error: %s", log);
++		glDeleteShader(sh);
++		return 0;
++	}
++	return sh;
++}
++
++static bool ff_oes_ensure_runtime(void)
++{
++	EGLContext cur_ctx = eglGetCurrentContext();
++	if (cur_ctx == EGL_NO_CONTEXT)
++		return false;
++	if (g_ff_oes_rt.ctx == cur_ctx)
++		return g_ff_oes_rt.supported;
++
++	/* Context changed or first init: re-resolve and compile shaders for current EGLContext. */
++	g_ff_oes_rt.ctx = cur_ctx;
++	g_ff_oes_rt.supported = false;
++	g_ff_oes_rt.prog = 0;
++	g_ff_oes_rt.vao = 0;
++	g_ff_oes_rt.loc_uv_rect = -1;
++
++	g_ff_oes_rt.get_native_client_buffer =
++		(PFN_ff_eglGetNativeClientBufferANDROID)eglGetProcAddress("eglGetNativeClientBufferANDROID");
++	g_ff_oes_rt.create_image = (PFN_ff_eglCreateImageKHR)eglGetProcAddress("eglCreateImageKHR");
++	g_ff_oes_rt.destroy_image = (PFN_ff_eglDestroyImageKHR)eglGetProcAddress("eglDestroyImageKHR");
++	g_ff_oes_rt.image_target_tex2d =
++		(PFN_ff_glEGLImageTargetTexture2DOES)eglGetProcAddress("glEGLImageTargetTexture2DOES");
++	if (!g_ff_oes_rt.get_native_client_buffer || !g_ff_oes_rt.create_image || !g_ff_oes_rt.destroy_image ||
++	    !g_ff_oes_rt.image_target_tex2d) {
++		blog(LOG_WARNING, "[obs-ffmpeg-oes] EGLImage/OES extensions unavailable");
++		return false;
++	}
++
++	GLuint vs = ff_oes_compile_shader(GL_VERTEX_SHADER, kFfOesVS);
++	GLuint fs = vs ? ff_oes_compile_shader(GL_FRAGMENT_SHADER, kFfOesFS) : 0;
++	if (!vs || !fs) {
++		if (vs)
++			glDeleteShader(vs);
++		if (fs)
++			glDeleteShader(fs);
++		return false;
++	}
++	GLuint prog = glCreateProgram();
++	glAttachShader(prog, vs);
++	glAttachShader(prog, fs);
++	glLinkProgram(prog);
++	glDeleteShader(vs);
++	glDeleteShader(fs);
++	GLint ok = 0;
++	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
++	if (!ok) {
++		char log[512] = {0};
++		glGetProgramInfoLog(prog, sizeof(log), NULL, log);
++		blog(LOG_ERROR, "[obs-ffmpeg-oes] GLES link error: %s", log);
++		glDeleteProgram(prog);
++		return false;
++	}
++	GLint prev_prog = 0;
++	glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
++	glUseProgram(prog);
++	GLint loc_tex = glGetUniformLocation(prog, "u_tex");
++	if (loc_tex >= 0)
++		glUniform1i(loc_tex, 0);
++	g_ff_oes_rt.loc_uv_rect = glGetUniformLocation(prog, "u_uv_rect");
++	glUseProgram((GLuint)prev_prog);
++
++	glGenVertexArrays(1, &g_ff_oes_rt.vao);
++	g_ff_oes_rt.prog = prog;
++	g_ff_oes_rt.supported = true;
++	blog(LOG_INFO, "[obs-ffmpeg-oes] Zero-copy MediaCodec AHardwareBuffer -> OES GLES runtime ready");
++	return true;
++}
++
++static void android_oes_request_clear(struct ffmpeg_source *s)
++{
++	pthread_mutex_lock(&s->oes_mutex);
++	if (s->oes_pending) {
++		mp_android_oes_frame_release(s->oes_pending);
++		s->oes_pending = NULL;
++	}
++	s->oes_clear_requested = true;
++	pthread_mutex_unlock(&s->oes_mutex);
++	os_atomic_set_long(&s->oes_w, 0);
++	os_atomic_set_long(&s->oes_h, 0);
++}
++
++static void android_oes_destroy_gl(struct ffmpeg_source *s)
++{
++	if (s->oes_fbo) {
++		glDeleteFramebuffers(1, &s->oes_fbo);
++		s->oes_fbo = 0;
++	}
++	if (s->oes_gl_tex) {
++		glDeleteTextures(1, &s->oes_gl_tex);
++		s->oes_gl_tex = 0;
++	}
++	if (s->oes_tex) {
++		gs_texture_destroy(s->oes_tex);
++		s->oes_tex = NULL;
++	}
++	s->oes_tex_w = 0;
++	s->oes_tex_h = 0;
++	s->oes_fbo_ready = false;
++	s->oes_has_tex = false;
++	s->oes_ctx = EGL_NO_CONTEXT;
++}
++
++static bool android_oes_blit_frame(struct ffmpeg_source *s, struct mp_android_oes_frame *frame)
++{
++	if (!frame || !ff_oes_ensure_runtime())
++		return false;
++	AHardwareBuffer *ahb = (AHardwareBuffer *)mp_android_oes_frame_get_ahb(frame);
++	if (!ahb)
++		return false;
++	int out_w = 0, out_h = 0, cl = 0, ct = 0, cr = 0, cb = 0;
++	mp_android_oes_frame_get_info(frame, &out_w, &out_h, &cl, &ct, &cr, &cb);
++	if (out_w <= 0 || out_h <= 0)
++		return false;
++
++	AHardwareBuffer_Desc desc;
++	memset(&desc, 0, sizeof(desc));
++	AHardwareBuffer_describe(ahb, &desc);
++	if (desc.width == 0 || desc.height == 0)
++		return false;
++
++	EGLDisplay dpy = eglGetCurrentDisplay();
++	EGLContext cur_ctx = eglGetCurrentContext();
++	if (dpy == EGL_NO_DISPLAY || cur_ctx == EGL_NO_CONTEXT)
++		return false;
++
++	if (s->oes_ctx != cur_ctx) {
++		s->oes_fbo = 0;
++		s->oes_gl_tex = 0;
++		s->oes_fbo_ready = false;
++		s->oes_ctx = cur_ctx;
++	}
++
++	EGLClientBuffer cb_buf = g_ff_oes_rt.get_native_client_buffer(ahb);
++	if (!cb_buf)
++		return false;
++	const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
++	EGLImageKHR img = g_ff_oes_rt.create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cb_buf, attrs);
++	if (img == EGL_NO_IMAGE_KHR)
++		return false;
++
++	if (!s->oes_tex || s->oes_tex_w != (uint32_t)out_w || s->oes_tex_h != (uint32_t)out_h) {
++		if (s->oes_tex)
++			gs_texture_destroy(s->oes_tex);
++		s->oes_tex = gs_texture_create((uint32_t)out_w, (uint32_t)out_h, GS_RGBA, 1, NULL, GS_RENDER_TARGET);
++		s->oes_tex_w = s->oes_tex ? (uint32_t)out_w : 0;
++		s->oes_tex_h = s->oes_tex ? (uint32_t)out_h : 0;
++		s->oes_fbo_ready = false;
++	}
++	if (!s->oes_tex) {
++		g_ff_oes_rt.destroy_image(dpy, img);
++		return false;
++	}
++
++	const GLuint *dst_tex_ptr = (const GLuint *)gs_texture_get_obj(s->oes_tex);
++	if (!dst_tex_ptr || !*dst_tex_ptr) {
++		g_ff_oes_rt.destroy_image(dpy, img);
++		return false;
++	}
++
++	if (!s->oes_fbo)
++		glGenFramebuffers(1, &s->oes_fbo);
++	if (!s->oes_gl_tex) {
++		glGenTextures(1, &s->oes_gl_tex);
++		glBindTexture(GL_TEXTURE_EXTERNAL_OES, s->oes_gl_tex);
++		glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++		glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++		glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++		glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++	}
++
++	GLint prev_draw_fbo = 0, prev_prog = 0, prev_vao = 0, prev_active = GL_TEXTURE0;
++	GLint prev_vp[4] = {0};
++	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
++	glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
++	glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
++	glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
++	glGetIntegerv(GL_VIEWPORT, prev_vp);
++	const GLboolean prev_blend = glIsEnabled(GL_BLEND);
++	const GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
++	const GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
++	const GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
++	const GLboolean prev_srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
++
++	glActiveTexture(GL_TEXTURE0);
++	glBindTexture(GL_TEXTURE_EXTERNAL_OES, s->oes_gl_tex);
++	g_ff_oes_rt.image_target_tex2d(GL_TEXTURE_EXTERNAL_OES, img);
++
++	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->oes_fbo);
++	if (!s->oes_fbo_ready) {
++		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *dst_tex_ptr, 0);
++		s->oes_fbo_ready = (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
++	}
++
++	bool ok = false;
++	if (s->oes_fbo_ready) {
++		const GLenum att = GL_COLOR_ATTACHMENT0;
++		glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
++		if (prev_blend)
++			glDisable(GL_BLEND);
++		if (prev_scissor)
++			glDisable(GL_SCISSOR_TEST);
++		if (prev_depth)
++			glDisable(GL_DEPTH_TEST);
++		if (prev_cull)
++			glDisable(GL_CULL_FACE);
++		if (prev_srgb)
++			glDisable(GL_FRAMEBUFFER_SRGB);
++		glViewport(0, 0, (GLsizei)out_w, (GLsizei)out_h);
++		glUseProgram(g_ff_oes_rt.prog);
++		if (g_ff_oes_rt.loc_uv_rect >= 0) {
++			const float u0 = (float)cl / (float)desc.width;
++			const float v0 = (float)ct / (float)desc.height;
++			const float us = (float)(cr - cl) / (float)desc.width;
++			const float vs = (float)(cb - ct) / (float)desc.height;
++			glUniform4f(g_ff_oes_rt.loc_uv_rect, u0, v0, us, vs);
++		}
++		glBindVertexArray(g_ff_oes_rt.vao);
++		glDrawArrays(GL_TRIANGLES, 0, 3);
++		ok = true;
++	}
++
++	glBindVertexArray((GLuint)prev_vao);
++	glUseProgram((GLuint)prev_prog);
++	glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
++	glActiveTexture((GLenum)prev_active);
++	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_draw_fbo);
++	glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
++	if (prev_blend)
++		glEnable(GL_BLEND);
++	if (prev_scissor)
++		glEnable(GL_SCISSOR_TEST);
++	if (prev_depth)
++		glEnable(GL_DEPTH_TEST);
++	if (prev_cull)
++		glEnable(GL_CULL_FACE);
++	if (prev_srgb)
++		glEnable(GL_FRAMEBUFFER_SRGB);
++
++	g_ff_oes_rt.destroy_image(dpy, img);
++	if (ok && !s->oes_logged_blit) {
++		s->oes_logged_blit = true;
++		FF_BLOG(LOG_INFO, "Zero-copy OES GPU frame rendered (%dx%d from %ux%u AHB crop=%d,%d..%d,%d)", out_w,
++			out_h, desc.width, desc.height, cl, ct, cr, cb);
++	}
++	return ok;
++}
++#endif
++
+ // Used to safely cancel and join any active reconnect threads
+ // Use this to join any finished reconnect thread too!
+ static void stop_reconnect_thread(struct ffmpeg_source *s)
+@@ -240,6 +575,9 @@ static void dump_source_info(struct ffmpeg_source *s, const char *input, const c
+ static void get_frame(void *opaque, struct obs_source_frame *f)
+ {
+ 	struct ffmpeg_source *s = opaque;
++#ifdef __ANDROID__
++	os_atomic_set_bool(&s->oes_active, false);
++#endif
+ 	obs_source_output_video(s->source, f);
+ }
+ 
+@@ -249,6 +587,9 @@ static void preload_frame(void *opaque, struct obs_source_frame *f)
+ 	if (s->close_when_inactive)
+ 		return;
+ 
++#ifdef __ANDROID__
++	os_atomic_set_bool(&s->oes_active, false);
++#endif
+ 	if (s->is_clear_on_media_end || s->is_looping)
+ 		obs_source_preload_video(s->source, f);
+ 
+@@ -259,9 +600,41 @@ static void preload_frame(void *opaque, struct obs_source_frame *f)
+ static void seek_frame(void *opaque, struct obs_source_frame *f)
+ {
+ 	struct ffmpeg_source *s = opaque;
++#ifdef __ANDROID__
++	os_atomic_set_bool(&s->oes_active, false);
++#endif
+ 	obs_source_set_video_frame(s->source, f);
+ }
+ 
++#ifdef __ANDROID__
++static void get_oes_frame(void *opaque, struct mp_android_oes_frame *frame, bool preload)
++{
++	struct ffmpeg_source *s = opaque;
++	if (!frame)
++		return;
++	if (preload && (s->close_when_inactive || !(s->is_clear_on_media_end || s->is_looping))) {
++		mp_android_oes_frame_release(frame);
++		return;
++	}
++	int w = 0, h = 0;
++	mp_android_oes_frame_get_info(frame, &w, &h, NULL, NULL, NULL, NULL);
++	if (w > 0 && h > 0) {
++		os_atomic_set_long(&s->oes_w, w);
++		os_atomic_set_long(&s->oes_h, h);
++	}
++	os_atomic_set_bool(&s->oes_active, true);
++	pthread_mutex_lock(&s->oes_mutex);
++	if (s->oes_pending)
++		mp_android_oes_frame_release(s->oes_pending);
++	s->oes_pending = frame;
++	s->oes_clear_requested = false;
++	pthread_mutex_unlock(&s->oes_mutex);
++
++	if (!s->is_local_file && os_atomic_set_bool(&s->reconnecting, false))
++		FF_BLOG(LOG_INFO, "Reconnected.");
++}
++#endif
++
+ static void get_audio(void *opaque, struct obs_source_audio *a)
+ {
+ 	struct ffmpeg_source *s = opaque;
+@@ -275,6 +648,9 @@ static void media_stopped(void *opaque)
+ {
+ 	struct ffmpeg_source *s = opaque;
+ 	if (s->is_clear_on_media_end && !s->is_track_matte) {
++#ifdef __ANDROID__
++		android_oes_request_clear(s);
++#endif
+ 		obs_source_output_video(s->source, NULL);
+ 	}
+ 
+@@ -295,6 +671,11 @@ static void ffmpeg_source_open(struct ffmpeg_source *s)
+ 			.v_cb = get_frame,
+ 			.v_preload_cb = preload_frame,
+ 			.v_seek_cb = seek_frame,
++#ifdef __ANDROID__
++			.v_oes_cb = (!s->is_stinger && !s->is_track_matte && !s->full_decode && !s->is_linear_alpha)
++					    ? get_oes_frame
++					    : NULL,
++#endif
+ 			.a_cb = get_audio,
+ 			.stop_cb = media_stopped,
+ 			.path = s->input,
+@@ -355,6 +736,22 @@ static void ffmpeg_source_tick(void *data, float seconds)
+ 	UNUSED_PARAMETER(seconds);
+ 
+ 	struct ffmpeg_source *s = data;
++#ifdef __ANDROID__
++	if (s->oes_clear_requested) {
++		pthread_mutex_lock(&s->oes_mutex);
++		bool clear_now = s->oes_clear_requested && !s->oes_pending;
++		if (clear_now)
++			s->oes_clear_requested = false;
++		pthread_mutex_unlock(&s->oes_mutex);
++		if (clear_now) {
++			if (s->oes_cur) {
++				mp_android_oes_frame_release(s->oes_cur);
++				s->oes_cur = NULL;
++			}
++			s->oes_has_tex = false;
++		}
++	}
++#endif
+ 	if (s->destroy_media) {
+ 		if (s->media) {
+ 			media_playback_destroy(s->media);
+@@ -610,6 +1007,9 @@ static void *ffmpeg_source_create(obs_data_t *settings, obs_source_t *source)
+ 		bfree(s);
+ 		return NULL;
+ 	}
++#ifdef __ANDROID__
++	pthread_mutex_init(&s->oes_mutex, NULL);
++#endif
+ 
+ 	s->hotkey = obs_hotkey_register_source(source, "MediaSource.Restart", obs_module_text("RestartMedia"),
+ 					       restart_hotkey, s);
+@@ -643,6 +1043,23 @@ static void ffmpeg_source_destroy(void *data)
+ 	if (s->media)
+ 		media_playback_destroy(s->media);
+ 
++#ifdef __ANDROID__
++	obs_enter_graphics();
++	android_oes_destroy_gl(s);
++	obs_leave_graphics();
++	pthread_mutex_lock(&s->oes_mutex);
++	if (s->oes_pending) {
++		mp_android_oes_frame_release(s->oes_pending);
++		s->oes_pending = NULL;
++	}
++	pthread_mutex_unlock(&s->oes_mutex);
++	if (s->oes_cur) {
++		mp_android_oes_frame_release(s->oes_cur);
++		s->oes_cur = NULL;
++	}
++	pthread_mutex_destroy(&s->oes_mutex);
++#endif
++
+ 	pthread_mutex_destroy(&s->reconnect_mutex);
+ 	os_event_destroy(s->reconnect_stop_event);
+ 	bfree(s->input);
+@@ -667,8 +1084,12 @@ static void ffmpeg_source_deactivate(void *data)
+ 		if (s->media) {
+ 			media_playback_stop(s->media);
+ 
+-			if (s->is_clear_on_media_end)
++			if (s->is_clear_on_media_end) {
++#ifdef __ANDROID__
++				android_oes_request_clear(s);
++#endif
+ 				obs_source_output_video(s->source, NULL);
++			}
+ 		}
+ 	}
+ }
+@@ -701,6 +1122,9 @@ static void ffmpeg_source_stop(void *data)
+ 
+ 	if (s->media) {
+ 		media_playback_stop(s->media);
++#ifdef __ANDROID__
++		android_oes_request_clear(s);
++#endif
+ 		obs_source_output_video(s->source, NULL);
+ 		set_media_state(s, OBS_MEDIA_STATE_STOPPED);
+ 	}
+@@ -781,11 +1205,93 @@ static obs_missing_files_t *ffmpeg_source_missingfiles(void *data)
+ 	return files;
+ }
+ 
++#ifdef __ANDROID__
++static uint32_t ffmpeg_source_get_width(void *data)
++{
++	struct ffmpeg_source *s = data;
++	if (os_atomic_load_bool(&s->oes_active)) {
++		long w = os_atomic_load_long(&s->oes_w);
++		return w > 0 ? (uint32_t)w : 0;
++	}
++	return obs_source_get_async_width(s->source);
++}
++
++static uint32_t ffmpeg_source_get_height(void *data)
++{
++	struct ffmpeg_source *s = data;
++	if (os_atomic_load_bool(&s->oes_active)) {
++		long h = os_atomic_load_long(&s->oes_h);
++		return h > 0 ? (uint32_t)h : 0;
++	}
++	return obs_source_get_async_height(s->source);
++}
++
++static void ffmpeg_source_video_render(void *data, gs_effect_t *effect)
++{
++	struct ffmpeg_source *s = data;
++	struct mp_android_oes_frame *pending = NULL;
++	bool clear_req = false;
++
++	pthread_mutex_lock(&s->oes_mutex);
++	pending = s->oes_pending;
++	s->oes_pending = NULL;
++	clear_req = s->oes_clear_requested;
++	s->oes_clear_requested = false;
++	pthread_mutex_unlock(&s->oes_mutex);
++
++	if (clear_req && !pending) {
++		if (s->oes_cur) {
++			mp_android_oes_frame_release(s->oes_cur);
++			s->oes_cur = NULL;
++		}
++		s->oes_has_tex = false;
++	} else if (pending) {
++		if (android_oes_blit_frame(s, pending)) {
++			if (s->oes_cur)
++				mp_android_oes_frame_release(s->oes_cur);
++			s->oes_cur = pending;
++			s->oes_has_tex = true;
++		} else {
++			mp_android_oes_frame_release(pending);
++		}
++	}
++
++	if (os_atomic_load_bool(&s->oes_active)) {
++		if (!s->oes_has_tex || !s->oes_tex || !s->oes_tex_w || !s->oes_tex_h)
++			return;
++		gs_effect_t *eff = effect ? effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
++		const bool linear_srgb = gs_get_linear_srgb();
++		const bool prev_srgb = gs_framebuffer_srgb_enabled();
++		gs_enable_framebuffer_srgb(linear_srgb);
++		gs_eparam_t *param = gs_effect_get_param_by_name(eff, "image");
++		if (linear_srgb)
++			gs_effect_set_texture_srgb(param, s->oes_tex);
++		else
++			gs_effect_set_texture(param, s->oes_tex);
++		if (effect) {
++			gs_draw_sprite(s->oes_tex, 0, s->oes_tex_w, s->oes_tex_h);
++		} else {
++			while (gs_effect_loop(eff, "Draw")) {
++				gs_draw_sprite(s->oes_tex, 0, s->oes_tex_w, s->oes_tex_h);
++			}
++		}
++		gs_enable_framebuffer_srgb(prev_srgb);
++		return;
++	}
++
++	obs_source_render_async_video_default(s->source);
++}
++#endif
++
+ struct obs_source_info ffmpeg_source = {
+ 	.id = "ffmpeg_source",
+ 	.type = OBS_SOURCE_TYPE_INPUT,
+ 	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE |
+-			OBS_SOURCE_CONTROLLABLE_MEDIA,
++			OBS_SOURCE_CONTROLLABLE_MEDIA
++#ifdef __ANDROID__
++			| OBS_SOURCE_CUSTOM_DRAW
++#endif
++	,
+ 	.get_name = ffmpeg_source_getname,
+ 	.create = ffmpeg_source_create,
+ 	.destroy = ffmpeg_source_destroy,
+@@ -794,6 +1300,11 @@ struct obs_source_info ffmpeg_source = {
+ 	.activate = ffmpeg_source_activate,
+ 	.deactivate = ffmpeg_source_deactivate,
+ 	.video_tick = ffmpeg_source_tick,
++#ifdef __ANDROID__
++	.get_width = ffmpeg_source_get_width,
++	.get_height = ffmpeg_source_get_height,
++	.video_render = ffmpeg_source_video_render,
++#endif
+ 	.missing_files = ffmpeg_source_missingfiles,
+ 	.update = ffmpeg_source_update,
+ 	.icon_type = OBS_ICON_TYPE_MEDIA,
+diff --git a/shared/media-playback/CMakeLists.txt b/shared/media-playback/CMakeLists.txt
+index c5e6dc4..f117e68 100644
+--- a/shared/media-playback/CMakeLists.txt
++++ b/shared/media-playback/CMakeLists.txt
+@@ -27,7 +27,7 @@ target_include_directories(media-playback INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}
+ 
+ target_link_libraries(media-playback INTERFACE FFmpeg::avcodec FFmpeg::avutil FFmpeg::avformat)
+ if(ANDROID)
+-  target_link_libraries(media-playback INTERFACE mediandk)
++  target_link_libraries(media-playback INTERFACE mediandk android)
+ else()
+   target_link_libraries(media-playback INTERFACE FFmpeg::avdevice)
+ endif()
+diff --git a/shared/media-playback/media-playback/decode.c b/shared/media-playback/media-playback/decode.c
+index 332b966..f600470 100644
+--- a/shared/media-playback/media-playback/decode.c
++++ b/shared/media-playback/media-playback/decode.c
+@@ -22,7 +22,13 @@
+ #ifdef __ANDROID__
+ #include <media/NdkMediaCodec.h>
+ #include <media/NdkMediaFormat.h>
++#include <media/NdkImageReader.h>
++#include <media/NdkImage.h>
++#include <android/hardware_buffer.h>
++#include <android/native_window.h>
+ #include <libavcodec/bsf.h>
++#include <util/platform.h>
++#include <stdatomic.h>
+ #include <string.h>
+ #endif
+ 
+@@ -119,6 +125,85 @@ fail:
+ #define ANDROID_COLOR_YUV420_PACKED_SEMIPLANAR 39
+ #define ANDROID_COLOR_YUV420_FLEXIBLE 2135033992
+ 
++struct mp_android_reader_ref {
++	AImageReader *reader;
++	ANativeWindow *window;
++	atomic_int refs;
++};
++
++struct mp_android_oes_frame {
++	struct mp_android_reader_ref *owner;
++	AImage *image;
++	AHardwareBuffer *ahb;
++	int out_w;
++	int out_h;
++	int crop_l;
++	int crop_t;
++	int crop_r;
++	int crop_b;
++	atomic_int refs;
++};
++
++static void mp_android_reader_retain(struct mp_android_reader_ref *r)
++{
++	if (r)
++		atomic_fetch_add_explicit(&r->refs, 1, memory_order_relaxed);
++}
++
++static void mp_android_reader_release(struct mp_android_reader_ref *r)
++{
++	if (!r)
++		return;
++	if (atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) == 1) {
++		if (r->reader)
++			AImageReader_delete(r->reader);
++		bfree(r);
++	}
++}
++
++void mp_android_oes_frame_retain(struct mp_android_oes_frame *frame)
++{
++	if (frame)
++		atomic_fetch_add_explicit(&frame->refs, 1, memory_order_relaxed);
++}
++
++void mp_android_oes_frame_release(struct mp_android_oes_frame *frame)
++{
++	if (!frame)
++		return;
++	if (atomic_fetch_sub_explicit(&frame->refs, 1, memory_order_acq_rel) == 1) {
++		/* Always delete AImage before its owning AImageReader can be deleted. */
++		if (frame->image)
++			AImage_delete(frame->image);
++		mp_android_reader_release(frame->owner);
++		bfree(frame);
++	}
++}
++
++void *mp_android_oes_frame_get_ahb(const struct mp_android_oes_frame *frame)
++{
++	return frame ? frame->ahb : NULL;
++}
++
++void mp_android_oes_frame_get_info(const struct mp_android_oes_frame *frame, int *out_w, int *out_h, int *crop_l,
++				   int *crop_t, int *crop_r, int *crop_b)
++{
++	if (!frame)
++		return;
++	if (out_w)
++		*out_w = frame->out_w;
++	if (out_h)
++		*out_h = frame->out_h;
++	if (crop_l)
++		*crop_l = frame->crop_l;
++	if (crop_t)
++		*crop_t = frame->crop_t;
++	if (crop_r)
++		*crop_r = frame->crop_r;
++	if (crop_b)
++		*crop_b = frame->crop_b;
++}
++
+ static bool android_mc_is_annexb(const uint8_t *data, int size)
+ {
+ 	if (!data || size < 4)
+@@ -128,12 +213,20 @@ static bool android_mc_is_annexb(const uint8_t *data, int size)
+ 
+ static void android_mc_free(struct mp_decode *d)
+ {
++	if (d->android_pending_oes) {
++		mp_android_oes_frame_release(d->android_pending_oes);
++		d->android_pending_oes = NULL;
++	}
+ 	if (d->android_mc) {
+ 		AMediaCodec *mc = (AMediaCodec *)d->android_mc;
+ 		AMediaCodec_stop(mc);
+ 		AMediaCodec_delete(mc);
+ 		d->android_mc = NULL;
+ 	}
++	if (d->android_reader) {
++		mp_android_reader_release((struct mp_android_reader_ref *)d->android_reader);
++		d->android_reader = NULL;
++	}
+ 	if (d->android_bsf) {
+ 		AVBSFContext *bsf = (AVBSFContext *)d->android_bsf;
+ 		av_bsf_free(&bsf);
+@@ -141,6 +234,7 @@ static void android_mc_free(struct mp_decode *d)
+ 	}
+ 	if (d->android_bsf_pkt)
+ 		av_packet_free(&d->android_bsf_pkt);
++	d->android_oes_mode = false;
+ 	d->android_mc_active = false;
+ 	d->android_mc_eof_sent = false;
+ 	d->android_mc_eos_seen = false;
+@@ -162,24 +256,41 @@ static bool android_mc_update_format(struct mp_decode *d, AMediaFormat *fmt)
+ 	if (!AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_SLICE_HEIGHT, &slice_h) || slice_h <= 0)
+ 		slice_h = h;
+ 	AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &cfmt);
+-	bool has_crop = AMediaFormat_getInt32(fmt, "crop-left", &cl) &&
+-			AMediaFormat_getInt32(fmt, "crop-top", &ct) &&
+-			AMediaFormat_getInt32(fmt, "crop-right", &cr) &&
+-			AMediaFormat_getInt32(fmt, "crop-bottom", &cb);
+-	if (!has_crop || cr < cl || cb < ct) {
++	bool has_crop = AMediaFormat_getRect(fmt, AMEDIAFORMAT_KEY_DISPLAY_CROP, &cl, &ct, &cr, &cb);
++	if (!has_crop) {
++		has_crop = AMediaFormat_getInt32(fmt, "crop-left", &cl) &&
++			   AMediaFormat_getInt32(fmt, "crop-top", &ct) &&
++			   AMediaFormat_getInt32(fmt, "crop-right", &cr) &&
++			   AMediaFormat_getInt32(fmt, "crop-bottom", &cb);
++	}
++	if (has_crop && (cr >= w || cb >= h)) {
++		/* Defensive clamp if a driver reports exclusive right/bottom in crop rect. */
++		if (cr == w)
++			cr = w - 1;
++		if (cb == h)
++			cb = h - 1;
++	}
++	if (!has_crop || cl < 0 || ct < 0 || cr < cl || cb < ct || cr >= w || cb >= h) {
++		const int par_w = (d->stream && d->stream->codecpar) ? d->stream->codecpar->width : 0;
++		const int par_h = (d->stream && d->stream->codecpar) ? d->stream->codecpar->height : 0;
+ 		cl = 0;
+ 		ct = 0;
+-		cr = w - 1;
+-		cb = h - 1;
++		cr = (par_w > 0 && par_w <= w) ? (par_w - 1) : (w - 1);
++		cb = (par_h > 0 && par_h <= h) ? (par_h - 1) : (h - 1);
+ 	}
+ 	int out_w = cr - cl + 1;
+ 	int out_h = cb - ct + 1;
+-	if (out_w <= 0 || out_h <= 0 || stride < out_w || slice_h < out_h)
+-		return false;
+-	if (cfmt != ANDROID_COLOR_YUV420_PLANAR && cfmt != ANDROID_COLOR_YUV420_SEMIPLANAR &&
+-	    cfmt != ANDROID_COLOR_YUV420_PACKED_SEMIPLANAR) {
+-		blog(LOG_WARNING, "MP: Android MediaCodec unsupported color-format %d, falling back to SW", cfmt);
++	if (out_w <= 0 || out_h <= 0)
+ 		return false;
++	if (!d->android_oes_mode) {
++		if (stride < out_w || slice_h < out_h)
++			return false;
++		if (cfmt != ANDROID_COLOR_YUV420_PLANAR && cfmt != ANDROID_COLOR_YUV420_SEMIPLANAR &&
++		    cfmt != ANDROID_COLOR_YUV420_PACKED_SEMIPLANAR) {
++			blog(LOG_WARNING, "MP: Android MediaCodec unsupported color-format %d, falling back to SW",
++			     cfmt);
++			return false;
++		}
+ 	}
+ 	d->android_out_w = out_w;
+ 	d->android_out_h = out_h;
+@@ -192,8 +303,13 @@ static bool android_mc_update_format(struct mp_decode *d, AMediaFormat *fmt)
+ 	d->android_color_fmt = cfmt;
+ 	if (!d->android_mc_logged) {
+ 		d->android_mc_logged = true;
+-		blog(LOG_INFO, "MP: Android MediaCodec HW decode active (%dx%d stride=%d slice=%d fmt=%d)",
+-		     out_w, out_h, stride, slice_h, cfmt);
++		if (d->android_oes_mode) {
++			blog(LOG_INFO, "MP: Android MediaCodec ZERO-COPY OES active (%dx%d crop=%d,%d..%d,%d)", out_w,
++			     out_h, cl, ct, cr, cb);
++		} else {
++			blog(LOG_INFO, "MP: Android MediaCodec HW decode active (%dx%d stride=%d slice=%d fmt=%d)",
++			     out_w, out_h, stride, slice_h, cfmt);
++		}
+ 	}
+ 	return true;
+ }
+@@ -247,39 +363,92 @@ static bool android_mc_try_init(struct mp_decode *d)
+ 		csd_size = par->extradata_size;
+ 	}
+ 
+-	AMediaCodec *mc = AMediaCodec_createDecoderByType(mime);
+-	if (!mc) {
+-		if (bsf)
+-			av_bsf_free(&bsf);
+-		return false;
++	int fps = 0;
++	if (d->stream->avg_frame_rate.num > 0 && d->stream->avg_frame_rate.den > 0) {
++		int calc = (int)(av_q2d(d->stream->avg_frame_rate) + 0.5);
++		if (calc >= 1 && calc <= 240)
++			fps = calc;
+ 	}
+ 
+-	AMediaFormat *fmt = AMediaFormat_new();
+-	AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
+-	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, par->width);
+-	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, par->height);
+-	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, ANDROID_COLOR_YUV420_SEMIPLANAR);
+-	if (d->stream->avg_frame_rate.num > 0 && d->stream->avg_frame_rate.den > 0) {
+-		int fps = (int)(av_q2d(d->stream->avg_frame_rate) + 0.5);
+-		if (fps >= 1 && fps <= 240)
+-			AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
++	AMediaCodec *mc = NULL;
++	struct mp_android_reader_ref *reader_ref = NULL;
++	bool oes_mode = false;
++
++	/* Tier 1: Zero-Copy AImageReader (AHardwareBuffer -> EGLImage -> GL_TEXTURE_EXTERNAL_OES) */
++	if (d->m->v_oes_cb && !d->android_oes_failed) {
++		AImageReader *reader = NULL;
++		ANativeWindow *win = NULL;
++		if (AImageReader_newWithUsage(par->width, par->height, AIMAGE_FORMAT_PRIVATE,
++					      AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, 5, &reader) == AMEDIA_OK &&
++		    reader && AImageReader_getWindow(reader, &win) == AMEDIA_OK && win) {
++			mc = AMediaCodec_createDecoderByType(mime);
++			if (mc) {
++				AMediaFormat *fmt = AMediaFormat_new();
++				AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
++				AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, par->width);
++				AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, par->height);
++				if (fps > 0)
++					AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
++				if (csd && csd_size > 0)
++					AMediaFormat_setBuffer(fmt, "csd-0", (void *)csd, (size_t)csd_size);
++				media_status_t st = AMediaCodec_configure(mc, fmt, win, NULL, 0);
++				AMediaFormat_delete(fmt);
++				if (st == AMEDIA_OK && AMediaCodec_start(mc) == AMEDIA_OK) {
++					reader_ref = bzalloc(sizeof(*reader_ref));
++					reader_ref->reader = reader;
++					reader_ref->window = win;
++					atomic_init(&reader_ref->refs, 1);
++					oes_mode = true;
++				} else {
++					AMediaCodec_delete(mc);
++					mc = NULL;
++					AImageReader_delete(reader);
++					d->android_oes_failed = true;
++				}
++			} else {
++				AImageReader_delete(reader);
++			}
++		} else {
++			if (reader)
++				AImageReader_delete(reader);
++			d->android_oes_failed = true;
++		}
+ 	}
+-	if (csd && csd_size > 0)
+-		AMediaFormat_setBuffer(fmt, "csd-0", (void *)csd, (size_t)csd_size);
+ 
+-	media_status_t st = AMediaCodec_configure(mc, fmt, NULL, NULL, 0);
+-	AMediaFormat_delete(fmt);
+-	if (st != AMEDIA_OK || AMediaCodec_start(mc) != AMEDIA_OK) {
+-		AMediaCodec_delete(mc);
+-		if (bsf)
+-			av_bsf_free(&bsf);
+-		return false;
++	/* Tier 2: ByteBuffer NV12 AMediaCodec HW decode fallback */
++	if (!mc) {
++		mc = AMediaCodec_createDecoderByType(mime);
++		if (!mc) {
++			if (bsf)
++				av_bsf_free(&bsf);
++			return false;
++		}
++		AMediaFormat *fmt = AMediaFormat_new();
++		AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
++		AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, par->width);
++		AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, par->height);
++		AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, ANDROID_COLOR_YUV420_SEMIPLANAR);
++		if (fps > 0)
++			AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
++		if (csd && csd_size > 0)
++			AMediaFormat_setBuffer(fmt, "csd-0", (void *)csd, (size_t)csd_size);
++
++		media_status_t st = AMediaCodec_configure(mc, fmt, NULL, NULL, 0);
++		AMediaFormat_delete(fmt);
++		if (st != AMEDIA_OK || AMediaCodec_start(mc) != AMEDIA_OK) {
++			AMediaCodec_delete(mc);
++			if (bsf)
++				av_bsf_free(&bsf);
++			return false;
++		}
+ 	}
+ 
+ 	d->android_bsf_pkt = av_packet_alloc();
+ 	if (!d->android_bsf_pkt) {
+ 		AMediaCodec_stop(mc);
+ 		AMediaCodec_delete(mc);
++		if (reader_ref)
++			mp_android_reader_release(reader_ref);
+ 		if (bsf)
+ 			av_bsf_free(&bsf);
+ 		return false;
+@@ -287,6 +456,9 @@ static bool android_mc_try_init(struct mp_decode *d)
+ 
+ 	d->android_mc = mc;
+ 	d->android_bsf = bsf;
++	d->android_reader = reader_ref;
++	d->android_pending_oes = NULL;
++	d->android_oes_mode = oes_mode;
+ 	d->android_out_w = par->width;
+ 	d->android_out_h = par->height;
+ 	d->android_stride = par->width;
+@@ -409,6 +581,90 @@ static bool android_mc_copy_output(struct mp_decode *d, const uint8_t *buf, size
+ 	return true;
+ }
+ 
++static bool android_mc_acquire_oes_frame(struct mp_decode *d, const AMediaCodecBufferInfo *info)
++{
++	struct mp_android_reader_ref *rref = (struct mp_android_reader_ref *)d->android_reader;
++	if (!rref || !rref->reader)
++		return false;
++	AImage *img = NULL;
++	media_status_t ist = AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE;
++	for (int attempt = 0; attempt < 25; attempt++) {
++		ist = AImageReader_acquireLatestImage(rref->reader, &img);
++		if (ist == AMEDIA_OK && img)
++			break;
++		os_sleep_ms(1);
++	}
++	if (ist != AMEDIA_OK || !img)
++		return false;
++
++	AHardwareBuffer *ahb = NULL;
++	if (AImage_getHardwareBuffer(img, &ahb) != AMEDIA_OK || !ahb) {
++		AImage_delete(img);
++		return false;
++	}
++
++	AHardwareBuffer_Desc desc;
++	memset(&desc, 0, sizeof(desc));
++	AHardwareBuffer_describe(ahb, &desc);
++	const int buf_w = (int)desc.width;
++	const int buf_h = (int)desc.height;
++	if (buf_w <= 0 || buf_h <= 0) {
++		AImage_delete(img);
++		return false;
++	}
++
++	int cl = 0, ct = 0, cr = buf_w, cb = buf_h;
++	AImageCropRect img_crop = {0, 0, 0, 0};
++	if (AImage_getCropRect(img, &img_crop) == AMEDIA_OK && img_crop.right > img_crop.left &&
++	    img_crop.bottom > img_crop.top && img_crop.right <= buf_w && img_crop.bottom <= buf_h) {
++		cl = img_crop.left;
++		ct = img_crop.top;
++		cr = img_crop.right;
++		cb = img_crop.bottom;
++	}
++	/* Prefer MediaCodec's exact crop rectangle when tighter than padded ImageReader bounds. */
++	if (d->android_crop_r >= d->android_crop_l && d->android_crop_b >= d->android_crop_t) {
++		const int mcl = d->android_crop_l;
++		const int mct = d->android_crop_t;
++		const int mcr = d->android_crop_r + 1;
++		const int mcb = d->android_crop_b + 1;
++		if (mcl >= 0 && mct >= 0 && mcr <= buf_w && mcb <= buf_h && (mcr - mcl) > 0 && (mcb - mct) > 0) {
++			cl = mcl;
++			ct = mct;
++			cr = mcr;
++			cb = mcb;
++		}
++	}
++
++	struct mp_android_oes_frame *fref = bzalloc(sizeof(*fref));
++	mp_android_reader_retain(rref);
++	fref->owner = rref;
++	fref->image = img;
++	fref->ahb = ahb;
++	fref->out_w = cr - cl;
++	fref->out_h = cb - ct;
++	fref->crop_l = cl;
++	fref->crop_t = ct;
++	fref->crop_r = cr;
++	fref->crop_b = cb;
++	atomic_init(&fref->refs, 1);
++
++	if (d->android_pending_oes)
++		mp_android_oes_frame_release(d->android_pending_oes);
++	d->android_pending_oes = fref;
++
++	AVFrame *f = d->sw_frame;
++	int64_t pts_tb = av_rescale_q(info->presentationTimeUs, (AVRational){1, 1000000}, d->stream->time_base);
++	f->width = fref->out_w;
++	f->height = fref->out_h;
++	f->format = AV_PIX_FMT_NV12;
++	f->pts = pts_tb;
++	f->best_effort_timestamp = pts_tb;
++	f->duration = 0;
++	d->frame = f;
++	return true;
++}
++
+ static int android_mc_drain_one(struct mp_decode *d, int64_t timeout_us, int *got_frame, bool *saw_eos)
+ {
+ 	AMediaCodec *mc = (AMediaCodec *)d->android_mc;
+@@ -430,20 +686,31 @@ static int android_mc_drain_one(struct mp_decode *d, int64_t timeout_us, int *go
+ 			return 0;
+ 		if (out_idx < 0)
+ 			return -1;
+-		if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
++		const bool is_eos = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
++		if (is_eos) {
+ 			*saw_eos = true;
+ 			d->android_mc_eos_seen = true;
+ 		}
+-		bool copied = false;
+-		if (info.size > 0) {
+-			size_t cap = 0;
+-			uint8_t *buf = AMediaCodec_getOutputBuffer(mc, (size_t)out_idx, &cap);
+-			copied = android_mc_copy_output(d, buf, cap, &info);
++		bool got = false;
++		if (d->android_oes_mode) {
++			const bool has_frame = (info.size > 0) || !is_eos;
++			AMediaCodec_releaseOutputBuffer(mc, (size_t)out_idx, has_frame);
++			if (has_frame) {
++				got = android_mc_acquire_oes_frame(d, &info);
++				if (!got)
++					return -1;
++			}
++		} else {
++			if (info.size > 0) {
++				size_t cap = 0;
++				uint8_t *buf = AMediaCodec_getOutputBuffer(mc, (size_t)out_idx, &cap);
++				got = android_mc_copy_output(d, buf, cap, &info);
++			}
++			AMediaCodec_releaseOutputBuffer(mc, (size_t)out_idx, false);
++			if (info.size > 0 && !got)
++				return -1;
+ 		}
+-		AMediaCodec_releaseOutputBuffer(mc, (size_t)out_idx, false);
+-		if (info.size > 0 && !copied)
+-			return -1;
+-		if (copied) {
++		if (got) {
+ 			d->android_mc_queued_since_out = 0;
+ 			*got_frame = 1;
+ 			return 1;
+diff --git a/shared/media-playback/media-playback/decode.h b/shared/media-playback/media-playback/decode.h
+index 3f4b215..ae44fa0 100644
+--- a/shared/media-playback/media-playback/decode.h
++++ b/shared/media-playback/media-playback/decode.h
+@@ -68,6 +68,8 @@ struct mp_decode {
+ #ifdef __ANDROID__
+ 	void *android_mc;
+ 	void *android_bsf;
++	void *android_reader;
++	struct mp_android_oes_frame *android_pending_oes;
+ 	AVPacket *android_bsf_pkt;
+ 	int android_out_w;
+ 	int android_out_h;
+@@ -83,6 +85,8 @@ struct mp_decode {
+ 	bool android_mc_eos_seen;
+ 	bool android_mc_used;
+ 	bool android_bsf_ready;
++	bool android_oes_mode;
++	bool android_oes_failed;
+ 	bool android_mc_active;
+ 	bool android_mc_failed;
+ 	bool android_mc_logged;
+diff --git a/shared/media-playback/media-playback/media-playback.h b/shared/media-playback/media-playback/media-playback.h
+index 812287b..73db22a 100644
+--- a/shared/media-playback/media-playback/media-playback.h
++++ b/shared/media-playback/media-playback/media-playback.h
+@@ -24,6 +24,15 @@ typedef struct media_playback media_playback_t;
+ typedef void (*mp_video_cb)(void *opaque, struct obs_source_frame *frame);
+ typedef void (*mp_audio_cb)(void *opaque, struct obs_source_audio *audio);
+ typedef void (*mp_stop_cb)(void *opaque);
++#ifdef __ANDROID__
++struct mp_android_oes_frame;
++typedef void (*mp_android_oes_cb)(void *opaque, struct mp_android_oes_frame *frame, bool preload);
++extern void mp_android_oes_frame_retain(struct mp_android_oes_frame *frame);
++extern void mp_android_oes_frame_release(struct mp_android_oes_frame *frame);
++extern void *mp_android_oes_frame_get_ahb(const struct mp_android_oes_frame *frame);
++extern void mp_android_oes_frame_get_info(const struct mp_android_oes_frame *frame, int *out_w, int *out_h, int *crop_l,
++					  int *crop_t, int *crop_r, int *crop_b);
++#endif
+ 
+ struct mp_media_info {
+ 	void *opaque;
+@@ -31,6 +40,9 @@ struct mp_media_info {
+ 	mp_video_cb v_cb;
+ 	mp_video_cb v_preload_cb;
+ 	mp_video_cb v_seek_cb;
++#ifdef __ANDROID__
++	mp_android_oes_cb v_oes_cb;
++#endif
+ 	mp_audio_cb a_cb;
+ 	mp_stop_cb stop_cb;
+ 
+diff --git a/shared/media-playback/media-playback/media.c b/shared/media-playback/media-playback/media.c
+index 3a2ade2..9f24539 100644
+--- a/shared/media-playback/media-playback/media.c
++++ b/shared/media-playback/media-playback/media.c
+@@ -304,7 +304,11 @@ bool mp_media_prepare_frames(mp_media_t *m)
+ 			return false;
+ 	}
+ 
+-	if (m->has_video && m->v.frame_ready && !m->swscale) {
++	if (m->has_video && m->v.frame_ready && !m->swscale
++#ifdef __ANDROID__
++	    && !m->v.android_oes_mode
++#endif
++	) {
+ 		m->scale_format = closest_format(m->v.frame->format);
+ 		if (m->scale_format != m->v.frame->format) {
+ 			if (!mp_media_init_scaling(m)) {
+@@ -398,11 +402,30 @@ void mp_media_next_video(mp_media_t *m, bool preload)
+ 
+ 		d->frame_ready = false;
+ 
++#ifdef __ANDROID__
++		if (d->android_oes_mode && m->v_oes_cb) {
++			struct mp_android_oes_frame *fref = d->android_pending_oes;
++			d->android_pending_oes = NULL;
++			if (fref)
++				m->v_oes_cb(m->opaque, fref, false);
++			return;
++		}
++#endif
+ 		if (!m->v_cb)
+ 			return;
+ 	} else if (!d->frame_ready) {
+ 		return;
+ 	}
++#ifdef __ANDROID__
++	if (d->android_oes_mode && m->v_oes_cb) {
++		struct mp_android_oes_frame *fref = d->android_pending_oes;
++		if (fref && (!m->request_preload || m->seek_next_ts)) {
++			mp_android_oes_frame_retain(fref);
++			m->v_oes_cb(m->opaque, fref, true);
++		}
++		return;
++	}
++#endif
+ 
+ 	if (!f->width || !f->height) {
+ 		blog(LOG_ERROR, "MP: media frame width or height are zero ('%s': %" PRIu32 "x%" PRIu32 ")", m->path,
+@@ -929,6 +952,9 @@ bool mp_media_init(mp_media_t *media, const struct mp_media_info *info)
+ 	media->ffmpeg_options = info->ffmpeg_options;
+ 	media->v_seek_cb = info->v_seek_cb;
+ 	media->v_preload_cb = info->v_preload_cb;
++#ifdef __ANDROID__
++	media->v_oes_cb = info->v_oes_cb;
++#endif
+ 	media->force_range = info->force_range;
+ 	media->is_linear_alpha = info->is_linear_alpha;
+ 	media->buffering = info->buffering;
+diff --git a/shared/media-playback/media-playback/media.h b/shared/media-playback/media-playback/media.h
+index 281d4e0..11d49ba 100644
+--- a/shared/media-playback/media-playback/media.h
++++ b/shared/media-playback/media-playback/media.h
+@@ -43,6 +43,9 @@ struct mp_media {
+ 
+ 	mp_video_cb v_preload_cb;
+ 	mp_video_cb v_seek_cb;
++#ifdef __ANDROID__
++	mp_android_oes_cb v_oes_cb;
++#endif
+ 	mp_stop_cb stop_cb;
+ 	mp_video_cb v_cb;
+ 	mp_audio_cb a_cb;

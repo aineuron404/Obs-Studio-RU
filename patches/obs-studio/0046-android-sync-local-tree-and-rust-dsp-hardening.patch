@@ -1,0 +1,3831 @@
+diff --git a/frontend/cmake/os-android.cmake b/frontend/cmake/os-android.cmake
+index 6dd10ae..38c9895 100644
+--- a/frontend/cmake/os-android.cmake
++++ b/frontend/cmake/os-android.cmake
+@@ -30,6 +30,7 @@ target_sources(
+     utility/platform-android.cpp
+     utility/system-info-android.cpp
+     utility/android-tools.cpp
++    utility/android-pc-remote.cpp
+ )
+ target_compile_definitions(
+   obs-studio
+diff --git a/frontend/plugin-manager/PluginModuleLoader_Android.cpp b/frontend/plugin-manager/PluginModuleLoader_Android.cpp
+index 1cea4e8..e450e7c 100644
+--- a/frontend/plugin-manager/PluginModuleLoader_Android.cpp
++++ b/frontend/plugin-manager/PluginModuleLoader_Android.cpp
+@@ -4,7 +4,15 @@
+ #include "PluginManager.hpp"
+ 
+ #include <util/platform-android.h>
++#include <mbedtls/sha256.h>
++#include <dirent.h>
++#include <elf.h>
++#include <sys/stat.h>
++#include <cstdio>
++#include <cstring>
++#include <fstream>
+ #include <string>
++#include <vector>
+ 
+ namespace {
+ OBS::PluginManager::State pluginLoadHelper(const ModuleLoadInfo &info, ModuleList &failedModules)
+@@ -13,6 +21,64 @@ OBS::PluginManager::State pluginLoadHelper(const ModuleLoadInfo &info, ModuleLis
+ 	return (failedModuleCount > 0) ? OBS::PluginManager::State::PartialFailure
+ 				       : OBS::PluginManager::State::Success;
+ }
++
++bool validArm64SharedObject(const std::string &binary)
++{
++	std::ifstream input(binary, std::ios::binary | std::ios::ate);
++	auto length = input.tellg();
++	if (length < static_cast<std::streamoff>(sizeof(Elf64_Ehdr)) || length > 256 * 1024 * 1024)
++		return false;
++	std::vector<unsigned char> head(std::min<size_t>(size_t(length), 8192));
++	input.seekg(0);
++	if (!input.read(reinterpret_cast<char *>(head.data()), head.size()))
++		return false;
++	Elf64_Ehdr hdr{};
++	std::memcpy(&hdr, head.data(), sizeof(hdr));
++	if (std::memcmp(hdr.e_ident, ELFMAG, SELFMAG) != 0 || hdr.e_ident[EI_CLASS] != ELFCLASS64 ||
++	    hdr.e_machine != EM_AARCH64 || hdr.e_type != ET_DYN || hdr.e_phentsize != sizeof(Elf64_Phdr) ||
++	    hdr.e_phoff > head.size() || hdr.e_phnum > (head.size() - hdr.e_phoff) / sizeof(Elf64_Phdr))
++		return false;
++	for (uint16_t i = 0; i < hdr.e_phnum; ++i) {
++		Elf64_Phdr ph{};
++		std::memcpy(&ph, head.data() + hdr.e_phoff + size_t(i) * sizeof(Elf64_Phdr), sizeof(ph));
++		if (ph.p_type == PT_LOAD && (ph.p_flags & (PF_W | PF_X)) == (PF_W | PF_X))
++			return false;
++	}
++	return true;
++}
++
++bool verifyPluginIntegrity(const std::string &binary, const std::string &pluginDir)
++{
++	obs_data_t *manifest = obs_data_create_from_json_file((pluginDir + "/.integrity.json").c_str());
++	if (!manifest)
++		return false;
++	std::string expected = obs_data_get_string(manifest, "sha256");
++	obs_data_release(manifest);
++	if (expected.size() != 64)
++		return false;
++	std::ifstream input(binary, std::ios::binary);
++	if (!input)
++		return false;
++	mbedtls_sha256_context ctx;
++	mbedtls_sha256_init(&ctx);
++	bool ok = mbedtls_sha256_starts(&ctx, 0) == 0;
++	char buf[65536];
++	while (ok && input) {
++		input.read(buf, sizeof(buf));
++		if (input.gcount() > 0)
++			ok = mbedtls_sha256_update(&ctx, reinterpret_cast<const unsigned char *>(buf),
++						   size_t(input.gcount())) == 0;
++	}
++	unsigned char digest[32]{};
++	ok = ok && input.eof() && mbedtls_sha256_finish(&ctx, digest) == 0;
++	mbedtls_sha256_free(&ctx);
++	if (!ok)
++		return false;
++	char hex[65]{};
++	for (size_t i = 0; i < 32; ++i)
++		std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
++	return expected == hex;
++}
+ } // namespace
+ 
+ namespace OBS {
+@@ -35,24 +101,49 @@ PluginManager::State PluginManager::loadPlugins(bool)
+ 	if (!filesDir || !*filesDir)
+ 		filesDir = getenv("OBS_ANDROID_FILES_PATH");
+ 	if (filesDir && *filesDir) {
+-		std::string root = std::string(filesDir) + "/obs-studio/plugins";
+-
+-		/* Modern plugin layout: <files>/obs-studio/plugins/<name>/[lib]<name>.so */
+-		std::string binModern = root + "/%module%/";
+-		std::string dataModern = root + "/%module%/data/";
+-		ModuleLoadInfo modernInfo = {.path_info = {.binary = binModern.c_str(), .data = dataModern.c_str()},
+-					     .type = OBS_MODULE_TYPE_PLUGIN,
+-					     .name = nullptr};
+-		if (pluginLoadHelper(modernInfo, failedModules_) != State::Success)
+-			overall = State::PartialFailure;
+-
+-		/* Multi-ABI bundle layout: <files>/obs-studio/plugins/<name>/bin/arm64-v8a/[lib]<name>.so */
+-		std::string binAbi = root + "/%module%/bin/arm64-v8a/";
+-		ModuleLoadInfo abiInfo = {.path_info = {.binary = binAbi.c_str(), .data = dataModern.c_str()},
+-					  .type = OBS_MODULE_TYPE_PLUGIN,
+-					  .name = nullptr};
+-		if (pluginLoadHelper(abiInfo, failedModules_) != State::Success)
+-			overall = State::PartialFailure;
++		const std::string root = std::string(filesDir) + "/obs-studio/plugins";
++		DIR *dir = opendir(root.c_str());
++		if (dir) {
++			while (auto *ent = readdir(dir)) {
++				std::string name = ent->d_name;
++				if (name.empty() || name[0] == '.')
++					continue;
++				std::string pluginDir = root + "/" + name;
++				std::string dataDir = pluginDir + "/data";
++				std::string candidates[2] = {
++					pluginDir + "/lib" + name + ".so",
++					pluginDir + "/bin/arm64-v8a/lib" + name + ".so",
++				};
++				std::string binary;
++				struct stat st{};
++				for (const auto &c : candidates) {
++					if (stat(c.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
++						binary = c;
++						break;
++					}
++				}
++				if (binary.empty())
++					continue;
++				if (!validArm64SharedObject(binary) || !verifyPluginIntegrity(binary, pluginDir)) {
++					blog(LOG_WARNING,
++					     "[android-plugin-qt] Rejected unverified or invalid plugin '%s' (missing/mismatched SHA-256 or invalid ELF)",
++					     name.c_str());
++					failedModules_.emplace_back(name);
++					overall = State::PartialFailure;
++					continue;
++				}
++				obs_module_t *mod = nullptr;
++				if (obs_open_module(&mod, binary.c_str(), dataDir.c_str()) != MODULE_SUCCESS || !mod ||
++				    !obs_init_module(mod)) {
++					failedModules_.emplace_back(name);
++					overall = State::PartialFailure;
++				} else {
++					blog(LOG_INFO, "[android-plugin-qt] Verified SHA-256 and loaded %s",
++					     binary.c_str());
++				}
++			}
++			closedir(dir);
++		}
+ 	}
+ 
+ 	return overall;
+@@ -60,18 +151,7 @@ PluginManager::State PluginManager::loadPlugins(bool)
+ 
+ PluginManager::State PluginManager::loadLegacyPlugins(bool)
+ {
+-	const char *filesDir = obs_android_files_path();
+-	if (!filesDir || !*filesDir)
+-		filesDir = getenv("OBS_ANDROID_FILES_PATH");
+-	if (!filesDir || !*filesDir)
+-		return State::Success;
+-
+-	/* Flat drop-in .so plugins: <files>/obs-studio/plugins/*.so */
+-	std::string binFlat = std::string(filesDir) + "/obs-studio/plugins";
+-	std::string dataFlat = std::string(filesDir) + "/obs-studio/plugins/%module%/data/";
+-	ModuleLoadInfo info = {.path_info = {.binary = binFlat.c_str(), .data = dataFlat.c_str()},
+-			       .type = OBS_MODULE_TYPE_LEGACY_PLUGIN,
+-			       .name = nullptr};
+-	return pluginLoadHelper(info, failedModules_);
++	/* Flat unverified drop-in .so files are installed via PluginInstaller into verified revision dirs. */
++	return State::Success;
+ }
+ } // namespace OBS
+diff --git a/frontend/settings/OBSBasicSettings.cpp b/frontend/settings/OBSBasicSettings.cpp
+index 8333cc4..c14b0a5 100644
+--- a/frontend/settings/OBSBasicSettings.cpp
++++ b/frontend/settings/OBSBasicSettings.cpp
+@@ -4985,6 +4985,10 @@ void OBSBasicSettings::FillSimpleRecordingValues()
+ 		ui->simpleOutRecEncoder->addItem(QStringLiteral("Hardware (Android MediaCodec HEVC / H.265)"),
+ 						 QStringLiteral("android_mediacodec_hevc"));
+ 	}
++	if (EncoderAvailable("android_mediacodec_av1")) {
++		ui->simpleOutRecEncoder->addItem(QStringLiteral("Hardware (Android MediaCodec AV1)"),
++						 QStringLiteral("android_mediacodec_av1"));
++	}
+ 	if (EncoderAvailable("android_cpu_h264")) {
+ 		ui->simpleOutRecEncoder->addItem(QStringLiteral("Software (CPU Android H.264)"),
+ 						 QStringLiteral("android_cpu_h264"));
+diff --git a/frontend/utility/SimpleOutput.cpp b/frontend/utility/SimpleOutput.cpp
+index fd87f7f..a42fde5 100644
+--- a/frontend/utility/SimpleOutput.cpp
++++ b/frontend/utility/SimpleOutput.cpp
+@@ -95,6 +95,8 @@ const char *get_simple_output_encoder(const char *encoder)
+ 		return "android_mediacodec_h264";
+ 	if (encoder && strcmp(encoder, "android_mediacodec_hevc") == 0 && EncoderAvailable("android_mediacodec_hevc"))
+ 		return "android_mediacodec_hevc";
++	if (encoder && strcmp(encoder, "android_mediacodec_av1") == 0 && EncoderAvailable("android_mediacodec_av1"))
++		return "android_mediacodec_av1";
+ 	if (encoder && strcmp(encoder, "android_cpu_h264") == 0 && EncoderAvailable("android_cpu_h264"))
+ 		return "android_cpu_h264";
+ 	if (EncoderAvailable("android_mediacodec_h264") && !EncoderAvailable("obs_x264"))
+@@ -609,8 +611,8 @@ void SimpleOutput::UpdateRecordingSettings()
+ #endif
+ #ifdef __ANDROID__
+ 	} else if (videoEncoder == "android_mediacodec_h264" || videoEncoder == "android_mediacodec_hevc" ||
+-		   videoEncoder == "android_cpu_h264") {
+-		const bool isHevc = (videoEncoder == "android_mediacodec_hevc");
++		   videoEncoder == "android_mediacodec_av1" || videoEncoder == "android_cpu_h264") {
++		const bool isHevc = (videoEncoder == "android_mediacodec_hevc" || videoEncoder == "android_mediacodec_av1");
+ 		const bool isHw = (videoEncoder != "android_cpu_h264");
+ 		int cx = (int)config_get_uint(main->Config(), "Video", "OutputCX");
+ 		int cy = (int)config_get_uint(main->Config(), "Video", "OutputCY");
+diff --git a/frontend/utility/android-pc-remote.cpp b/frontend/utility/android-pc-remote.cpp
+new file mode 100644
+index 0000000..8822de1
+--- /dev/null
++++ b/frontend/utility/android-pc-remote.cpp
+@@ -0,0 +1,1948 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#include "android-pc-remote.hpp"
++
++#include <OBSApp.hpp>
++#include <widgets/OBSBasic.hpp>
++#include <qt-wrappers.hpp>
++
++#include <obs.h>
++#include <obs-frontend-api.h>
++#include <util/platform-android.h>
++
++#include <nlohmann/json.hpp>
++
++#include <QApplication>
++#include <QByteArray>
++#include <QCheckBox>
++#include <QComboBox>
++#include <QDialog>
++#include <QDoubleSpinBox>
++#include <QFormLayout>
++#include <QFrame>
++#include <QHBoxLayout>
++#include <QImage>
++#include <QInputDialog>
++#include <QLabel>
++#include <QLineEdit>
++#include <QListWidget>
++#include <QMainWindow>
++#include <QMessageBox>
++#include <QMetaObject>
++#include <QPointer>
++#include <QPushButton>
++#include <QScreen>
++#include <QScrollArea>
++#include <QSignalBlocker>
++#include <QSlider>
++#include <QSpinBox>
++#include <QStatusBar>
++#include <QTabWidget>
++#include <QTimer>
++#include <QToolBar>
++#include <QVBoxLayout>
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <condition_variable>
++#include <dlfcn.h>
++#include <map>
++#include <mutex>
++#include <queue>
++#include <set>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++using json = nlohmann::json;
++
++void *FindJniLib()
++{
++	static std::mutex mtx;
++	static void *handle = nullptr;
++	std::lock_guard<std::mutex> lk(mtx);
++	if (handle)
++		return handle;
++	void *h = dlopen("libobs-android-jni.so", RTLD_NOW | RTLD_NOLOAD);
++	if (!h) {
++		const char *libs = obs_android_libraries_path();
++		if (!libs || !*libs)
++			libs = getenv("OBS_ANDROID_LIBRARIES_PATH");
++		if (libs && *libs) {
++			std::string full = std::string(libs) + "/libobs-android-jni.so";
++			h = dlopen(full.c_str(), RTLD_NOW | RTLD_NOLOAD);
++		}
++	}
++	handle = h;
++	return handle;
++}
++
++bool JniPcRemoteIsConnected()
++{
++	void *h = FindJniLib();
++	if (!h)
++		return false;
++	using Fn = bool (*)();
++	auto fn = reinterpret_cast<Fn>(dlsym(h, "obs_android_pc_remote_is_connected"));
++	return fn ? fn() : false;
++}
++
++std::string JniPcRemoteCall(const char *op, const char *a1 = "", const char *a2 = "", const char *a3 = "")
++{
++	void *h = FindJniLib();
++	if (!h)
++		return "{\"ok\":false,\"error\":\"Puente JNI no disponible\"}";
++	using CallFn = char *(*)(const char *, const char *, const char *, const char *);
++	using FreeFn = void (*)(char *);
++	auto callFn = reinterpret_cast<CallFn>(dlsym(h, "obs_android_pc_remote_call"));
++	auto freeFn = reinterpret_cast<FreeFn>(dlsym(h, "obs_android_pc_remote_free"));
++	if (!callFn || !freeFn)
++		return "{\"ok\":false,\"error\":\"Símbolos OBS PC remoto no encontrados\"}";
++	char *raw = callFn(op ? op : "", a1 ? a1 : "", a2 ? a2 : "", a3 ? a3 : "");
++	if (!raw)
++		return "{}";
++	std::string out(raw);
++	freeFn(raw);
++	return out;
++}
++
++void JniPushSceneRgba(const std::string &sceneName, const QImage &rgba)
++{
++	if (rgba.isNull() || rgba.width() <= 0 || rgba.height() <= 0)
++		return;
++	void *h = FindJniLib();
++	if (!h)
++		return;
++	using PushFn = void (*)(const char *, const uint8_t *, uint32_t, uint32_t);
++	auto fn = reinterpret_cast<PushFn>(dlsym(h, "obs_android_pc_remote_push_scene_rgba"));
++	if (fn) {
++		fn(sceneName.c_str(), rgba.constBits(), static_cast<uint32_t>(rgba.width()),
++		   static_cast<uint32_t>(rgba.height()));
++	}
++}
++
++void JniFetchAndPushSceneRgba(const std::string &sceneName, int width, int quality)
++{
++	if (sceneName.empty())
++		return;
++	void *h = FindJniLib();
++	if (!h)
++		return;
++	using ShotFn = uint8_t *(*)(const char *, int, int, int, int *);
++	using FreeFn = void (*)(char *);
++	auto shotFn = reinterpret_cast<ShotFn>(dlsym(h, "obs_android_pc_remote_get_screenshot_bytes"));
++	auto freeFn = reinterpret_cast<FreeFn>(dlsym(h, "obs_android_pc_remote_free"));
++	if (!shotFn || !freeFn)
++		return;
++	int len = 0;
++	uint8_t *jpg = shotFn(sceneName.c_str(), width, 0, quality, &len);
++	if (!jpg || len <= 0) {
++		if (jpg)
++			freeFn(reinterpret_cast<char *>(jpg));
++		return;
++	}
++	QImage img = QImage::fromData(jpg, len, "JPG");
++	freeFn(reinterpret_cast<char *>(jpg));
++	if (!img.isNull()) {
++		QImage rgba = img.convertToFormat(QImage::Format_RGBA8888);
++		JniPushSceneRgba(sceneName, rgba);
++	}
++}
++
++int64_t NowMs()
++{
++	return std::chrono::duration_cast<std::chrono::milliseconds>(
++		       std::chrono::steady_clock::now().time_since_epoch())
++		.count();
++}
++
++struct ActionJob {
++	std::string op;
++	std::string a1;
++	std::string a2;
++	std::string a3;
++	bool forceRefresh = true;
++};
++
++struct PcRemoteQtState {
++	std::atomic<bool> active{false};
++	std::atomic<bool> applying{false};
++	std::atomic<bool> streaming{false};
++	std::atomic<bool> recording{false};
++	std::atomic<bool> studioMode{false};
++	std::atomic<bool> localSettingsBypass{false};
++	std::atomic<bool> stopThreads{false};
++	std::atomic<bool> forceImmediatePoll{false};
++	std::atomic<int64_t> lastUserSceneOrStateMs{0};
++	std::atomic<int64_t> lastUserVolumeMs{0};
++	std::atomic<int64_t> lastUserTransformMs{0};
++
++	std::mutex metaMutex;
++	std::string host;
++	int port = 4455;
++	std::string obsVersion;
++	std::string programScene;
++	std::string previewScene;
++	std::string inspectedScene;
++	int baseW = 1920;
++	int baseH = 1080;
++
++	// Maps protected by GUI-thread-only access while active
++	std::map<std::pair<std::string, int64_t>, int> localItemToPcId;
++	std::set<obs_scene_t *> hookedScenes;
++	std::set<obs_source_t *> hookedAudioSources;
++
++	bool frontendCbInstalled = false;
++
++	// Background state poll, dedicated HD screenshot loop & async action threads
++	std::thread pollThread;
++	std::thread shotThread;
++	std::thread actionThread;
++	std::mutex actionMutex;
++	std::condition_variable actionCv;
++	std::queue<ActionJob> actionQueue;
++};
++
++PcRemoteQtState g_pc;
++
++struct ApplyingGuard {
++	bool prev;
++	ApplyingGuard() : prev(g_pc.applying.exchange(true, std::memory_order_acq_rel)) {}
++	~ApplyingGuard() { g_pc.applying.store(prev, std::memory_order_release); }
++};
++
++void EnqueueAction(std::string op, std::string a1, std::string a2 = "", std::string a3 = "", bool forceRefresh = true)
++{
++	if (!g_pc.active.load(std::memory_order_acquire))
++		return;
++	{
++		std::lock_guard<std::mutex> lk(g_pc.actionMutex);
++		g_pc.actionQueue.push(ActionJob{std::move(op), std::move(a1), std::move(a2), std::move(a3), forceRefresh});
++	}
++	g_pc.actionCv.notify_one();
++}
++
++std::string ResolvePcSourceName(obs_source_t *source)
++{
++	if (!source)
++		return "";
++	OBSDataAutoRelease st = obs_source_get_settings(source);
++	if (st) {
++		const char *s = obs_data_get_string(st, "pc_source_name");
++		if (s && *s)
++			return s;
++		const char *a = obs_data_get_string(st, "pc_audio_name");
++		if (a && *a)
++			return a;
++		const char *sc = obs_data_get_string(st, "pc_scene");
++		if (sc && *sc)
++			return sc;
++	}
++	const char *nm = obs_source_get_name(source);
++	return nm ? nm : "";
++}
++
++bool IsPcVideoFeedSource(obs_source_t *source)
++{
++	if (!source)
++		return false;
++	const char *id = obs_source_get_id(source);
++	return id && std::strcmp(id, "android_pc_remote_video") == 0;
++}
++
++// ---- Signal callbacks attached to proxy scenes & proxy audio sources ----
++
++void OnProxyItemVisible(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *scene = static_cast<obs_scene_t *>(calldata_ptr(cd, "scene"));
++	auto *item = static_cast<obs_sceneitem_t *>(calldata_ptr(cd, "item"));
++	bool vis = calldata_bool(cd, "visible");
++	if (!scene || !item)
++		return;
++	obs_source_t *src = obs_sceneitem_get_source(item);
++	if (IsPcVideoFeedSource(src))
++		return;
++	const char *scName = obs_source_get_name(obs_scene_get_source(scene));
++	int64_t localId = obs_sceneitem_get_id(item);
++	int pcId = -1;
++	if (scName) {
++		auto it = g_pc.localItemToPcId.find({scName, localId});
++		if (it != g_pc.localItemToPcId.end())
++			pcId = it->second;
++	}
++	if (pcId < 0 && src) {
++		OBSDataAutoRelease st = obs_source_get_settings(src);
++		if (st)
++			pcId = static_cast<int>(obs_data_get_int(st, "pc_item_id"));
++	}
++	if (pcId >= 0 && scName) {
++		json payload = {{"action", "set_source_visible"}, {"scene", scName}, {"id", pcId}, {"visible", vis}};
++		EnqueueAction("action", payload.dump());
++	}
++}
++
++void OnProxyItemLocked(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *scene = static_cast<obs_scene_t *>(calldata_ptr(cd, "scene"));
++	auto *item = static_cast<obs_sceneitem_t *>(calldata_ptr(cd, "item"));
++	bool locked = calldata_bool(cd, "locked");
++	if (!scene || !item)
++		return;
++	obs_source_t *src = obs_sceneitem_get_source(item);
++	if (IsPcVideoFeedSource(src))
++		return;
++	const char *scName = obs_source_get_name(obs_scene_get_source(scene));
++	int64_t localId = obs_sceneitem_get_id(item);
++	int pcId = -1;
++	if (scName) {
++		auto it = g_pc.localItemToPcId.find({scName, localId});
++		if (it != g_pc.localItemToPcId.end())
++			pcId = it->second;
++	}
++	if (pcId >= 0 && scName) {
++		json payload = {{"action", "set_source_locked"}, {"scene", scName}, {"id", pcId}, {"locked", locked}};
++		EnqueueAction("scene_source_action", payload.dump());
++	}
++}
++
++void OnProxyItemRemove(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *scene = static_cast<obs_scene_t *>(calldata_ptr(cd, "scene"));
++	auto *item = static_cast<obs_sceneitem_t *>(calldata_ptr(cd, "item"));
++	if (!scene || !item)
++		return;
++	obs_source_t *src = obs_sceneitem_get_source(item);
++	if (IsPcVideoFeedSource(src))
++		return;
++	const char *scName = obs_source_get_name(obs_scene_get_source(scene));
++	int64_t localId = obs_sceneitem_get_id(item);
++	int pcId = -1;
++	if (scName) {
++		auto it = g_pc.localItemToPcId.find({scName, localId});
++		if (it != g_pc.localItemToPcId.end())
++			pcId = it->second;
++	}
++	if (pcId >= 0 && scName) {
++		json payload = {{"action", "remove_source"}, {"scene", scName}, {"id", pcId}};
++		EnqueueAction("scene_source_action", payload.dump());
++	}
++}
++
++void ComputePcToLocalFit(double &fitScale, double &offX, double &offY)
++{
++	double pcW = 1920.0, pcH = 1080.0;
++	{
++		std::lock_guard<std::mutex> lk(g_pc.metaMutex);
++		if (g_pc.baseW > 0)
++			pcW = static_cast<double>(g_pc.baseW);
++		if (g_pc.baseH > 0)
++			pcH = static_cast<double>(g_pc.baseH);
++	}
++	double locW = pcW, locH = pcH;
++	obs_video_info ovi{};
++	if (obs_get_video_info(&ovi) && ovi.base_width > 0 && ovi.base_height > 0) {
++		locW = static_cast<double>(ovi.base_width);
++		locH = static_cast<double>(ovi.base_height);
++	}
++	fitScale = std::min(locW / pcW, locH / pcH);
++	if (fitScale <= 0.0001)
++		fitScale = 1.0;
++	offX = (locW - pcW * fitScale) * 0.5;
++	offY = (locH - pcH * fitScale) * 0.5;
++}
++
++void SendLocalItemTransformToPc(const std::string &scName, int64_t localItemId)
++{
++	if (!g_pc.active.load() || scName.empty())
++		return;
++	OBSSourceAutoRelease scSrc = obs_get_source_by_name(scName.c_str());
++	obs_scene_t *scene = scSrc ? obs_scene_from_source(scSrc) : nullptr;
++	if (!scene)
++		return;
++	obs_sceneitem_t *item = obs_scene_find_sceneitem_by_id(scene, localItemId);
++	if (!item)
++		return;
++	obs_source_t *src = obs_sceneitem_get_source(item);
++	if (IsPcVideoFeedSource(src))
++		return;
++
++	int pcId = -1;
++	auto it = g_pc.localItemToPcId.find({scName, localItemId});
++	if (it != g_pc.localItemToPcId.end())
++		pcId = it->second;
++	if (pcId < 0 && src) {
++		OBSDataAutoRelease st = obs_source_get_settings(src);
++		if (st)
++			pcId = static_cast<int>(obs_data_get_int(st, "pc_item_id"));
++	}
++	if (pcId < 0)
++		return;
++
++	obs_transform_info tf{};
++	obs_sceneitem_get_info2(item, &tf);
++	obs_sceneitem_crop crop{};
++	obs_sceneitem_get_crop(item, &crop);
++
++	double fitScale = 1.0, offX = 0.0, offY = 0.0;
++	ComputePcToLocalFit(fitScale, offX, offY);
++
++	json payload = {
++		{"action", "transform_set"},
++		{"scene", scName},
++		{"id", pcId},
++		{"posX", (static_cast<double>(tf.pos.x) - offX) / fitScale},
++		{"posY", (static_cast<double>(tf.pos.y) - offY) / fitScale},
++		{"scaleX", static_cast<double>(tf.scale.x) / fitScale},
++		{"scaleY", static_cast<double>(tf.scale.y) / fitScale},
++		{"rot", static_cast<double>(tf.rot)},
++		{"alignment", static_cast<int>(tf.alignment)},
++		{"boundsType", static_cast<int>(tf.bounds_type)},
++		{"boundsAlignment", static_cast<int>(tf.bounds_alignment)},
++		{"cropLeft", std::max(0, crop.left)},
++		{"cropTop", std::max(0, crop.top)},
++		{"cropRight", std::max(0, crop.right)},
++		{"cropBottom", std::max(0, crop.bottom)},
++	};
++	if (tf.bounds_type != OBS_BOUNDS_NONE) {
++		payload["boundsW"] = std::max(1.0, static_cast<double>(tf.bounds.x) / fitScale);
++		payload["boundsH"] = std::max(1.0, static_cast<double>(tf.bounds.y) / fitScale);
++	}
++	EnqueueAction("scene_source_action", payload.dump(), "", "", false);
++}
++
++void OnProxyItemTransform(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *scene = static_cast<obs_scene_t *>(calldata_ptr(cd, "scene"));
++	auto *item = static_cast<obs_sceneitem_t *>(calldata_ptr(cd, "item"));
++	if (!scene || !item)
++		return;
++	obs_source_t *src = obs_sceneitem_get_source(item);
++	if (IsPcVideoFeedSource(src))
++		return;
++	const char *scNameRaw = obs_source_get_name(obs_scene_get_source(scene));
++	if (!scNameRaw || !*scNameRaw)
++		return;
++	std::string scName(scNameRaw);
++	int64_t localId = obs_sceneitem_get_id(item);
++
++	const int64_t now = NowMs();
++	g_pc.lastUserTransformMs.store(now, std::memory_order_release);
++
++	static std::mutex tfMtx;
++	static std::map<std::pair<std::string, int64_t>, int64_t> lastSent;
++	static std::set<std::pair<std::string, int64_t>> trailingScheduled;
++	const auto key = std::make_pair(scName, localId);
++	bool sendNow = false;
++	bool scheduleTail = false;
++	{
++		std::lock_guard<std::mutex> lk(tfMtx);
++		int64_t &prev = lastSent[key];
++		if (now - prev >= 33) {
++			prev = now;
++			sendNow = true;
++		} else if (!trailingScheduled.count(key)) {
++			trailingScheduled.insert(key);
++			scheduleTail = true;
++		}
++	}
++	if (sendNow) {
++		SendLocalItemTransformToPc(scName, localId);
++	}
++	if (scheduleTail) {
++		if (OBSBasic *main = OBSBasic::Get()) {
++			QTimer::singleShot(85, main, [key]() {
++				{
++					std::lock_guard<std::mutex> lk(tfMtx);
++					trailingScheduled.erase(key);
++					lastSent[key] = NowMs();
++				}
++				SendLocalItemTransformToPc(key.first, key.second);
++			});
++		}
++	}
++}
++
++void OnProxyReorder(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *scene = static_cast<obs_scene_t *>(calldata_ptr(cd, "scene"));
++	if (!scene)
++		return;
++	const char *scNameRaw = obs_source_get_name(obs_scene_get_source(scene));
++	if (!scNameRaw || !*scNameRaw)
++		return;
++	std::string scName(scNameRaw);
++
++	struct OrderCtx {
++		std::string scName;
++		std::vector<int> pcIdsBottomToTop;
++	} ctx{scName, {}};
++
++	obs_scene_enum_items(
++		scene,
++		[](obs_scene_t *, obs_sceneitem_t *item, void *p) {
++			auto *c = static_cast<OrderCtx *>(p);
++			obs_source_t *src = obs_sceneitem_get_source(item);
++			if (IsPcVideoFeedSource(src))
++				return true;
++			int64_t lid = obs_sceneitem_get_id(item);
++			int pcId = -1;
++			auto it = g_pc.localItemToPcId.find({c->scName, lid});
++			if (it != g_pc.localItemToPcId.end())
++				pcId = it->second;
++			if (pcId >= 0)
++				c->pcIdsBottomToTop.push_back(pcId);
++			return true;
++		},
++		&ctx);
++
++	g_pc.lastUserTransformMs.store(NowMs(), std::memory_order_release);
++	for (size_t i = 0; i < ctx.pcIdsBottomToTop.size(); ++i) {
++		json payload = {
++			{"action", "move_source"},
++			{"scene", scName},
++			{"id", ctx.pcIdsBottomToTop[i]},
++			{"index", static_cast<int>(i)},
++		};
++		EnqueueAction("action", payload.dump(), "", "", i + 1 == ctx.pcIdsBottomToTop.size());
++	}
++}
++
++void OnProxyAudioMute(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *src = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
++	bool muted = calldata_bool(cd, "muted");
++	std::string nm = ResolvePcSourceName(src);
++	if (nm.empty())
++		return;
++	g_pc.lastUserVolumeMs.store(NowMs(), std::memory_order_release);
++	json payload = {{"action", "set_mute"}, {"source", nm}, {"muted", muted}};
++	EnqueueAction("action", payload.dump(), "", "", false);
++}
++
++void OnProxyAudioVolume(void *, calldata_t *cd)
++{
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	auto *src = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
++	double vol = calldata_float(cd, "volume");
++	std::string nm = ResolvePcSourceName(src);
++	if (nm.empty())
++		return;
++	static std::mutex throttleMtx;
++	static std::map<std::string, int64_t> lastSent;
++	const int64_t now = NowMs();
++	g_pc.lastUserVolumeMs.store(now, std::memory_order_release);
++	{
++		std::lock_guard<std::mutex> lk(throttleMtx);
++		int64_t &prev = lastSent[nm];
++		if (now - prev < 70)
++			return;
++		prev = now;
++	}
++	json payload = {{"action", "set_volume"}, {"source", nm}, {"volume", std::clamp(vol, 0.0, 4.0)}};
++	EnqueueAction("action", payload.dump(), "", "", false);
++}
++
++void HookSceneSignals(obs_scene_t *scene)
++{
++	if (!scene || g_pc.hookedScenes.count(scene))
++		return;
++	signal_handler_t *sh = obs_source_get_signal_handler(obs_scene_get_source(scene));
++	if (!sh)
++		return;
++	signal_handler_connect(sh, "item_visible", OnProxyItemVisible, nullptr);
++	signal_handler_connect(sh, "item_locked", OnProxyItemLocked, nullptr);
++	signal_handler_connect(sh, "item_remove", OnProxyItemRemove, nullptr);
++	signal_handler_connect(sh, "item_transform", OnProxyItemTransform, nullptr);
++	signal_handler_connect(sh, "reorder", OnProxyReorder, nullptr);
++	g_pc.hookedScenes.insert(scene);
++}
++
++void HookAudioSignals(obs_source_t *src)
++{
++	if (!src || g_pc.hookedAudioSources.count(src))
++		return;
++	signal_handler_t *sh = obs_source_get_signal_handler(src);
++	if (!sh)
++		return;
++	signal_handler_connect(sh, "mute", OnProxyAudioMute, nullptr);
++	signal_handler_connect(sh, "volume", OnProxyAudioVolume, nullptr);
++	g_pc.hookedAudioSources.insert(src);
++}
++
++void UnhookAllSignals()
++{
++	for (obs_scene_t *sc : g_pc.hookedScenes) {
++		if (!sc)
++			continue;
++		signal_handler_t *sh = obs_source_get_signal_handler(obs_scene_get_source(sc));
++		if (sh) {
++			signal_handler_disconnect(sh, "item_visible", OnProxyItemVisible, nullptr);
++			signal_handler_disconnect(sh, "item_locked", OnProxyItemLocked, nullptr);
++			signal_handler_disconnect(sh, "item_remove", OnProxyItemRemove, nullptr);
++			signal_handler_disconnect(sh, "item_transform", OnProxyItemTransform, nullptr);
++			signal_handler_disconnect(sh, "reorder", OnProxyReorder, nullptr);
++		}
++	}
++	g_pc.hookedScenes.clear();
++	for (obs_source_t *src : g_pc.hookedAudioSources) {
++		if (!src)
++			continue;
++		signal_handler_t *sh = obs_source_get_signal_handler(src);
++		if (sh) {
++			signal_handler_disconnect(sh, "mute", OnProxyAudioMute, nullptr);
++			signal_handler_disconnect(sh, "volume", OnProxyAudioVolume, nullptr);
++		}
++	}
++	g_pc.hookedAudioSources.clear();
++	g_pc.localItemToPcId.clear();
++}
++
++void OnFrontendEvent(enum obs_frontend_event event, void *)
++{
++	if (event == OBS_FRONTEND_EVENT_EXIT) {
++		AndroidPcRemoteQtShutdown();
++		return;
++	}
++	if (!g_pc.active.load() || g_pc.applying.load())
++		return;
++	if (event == OBS_FRONTEND_EVENT_SCENE_CHANGED) {
++		OBSSourceAutoRelease sc = obs_frontend_get_current_scene();
++		if (sc) {
++			const char *nm = obs_source_get_name(sc);
++			if (nm && *nm)
++				AndroidPcRemoteQtOnSceneActivated(nm, false);
++		}
++	} else if (event == OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED) {
++		OBSSourceAutoRelease sc = obs_frontend_get_current_preview_scene();
++		if (sc) {
++			const char *nm = obs_source_get_name(sc);
++			if (nm && *nm)
++				AndroidPcRemoteQtOnSceneActivated(nm, true);
++		}
++	}
++}
++
++void EnsureSceneVideoBackdrop(obs_scene_t *scene, const std::string &sceneName)
++{
++	if (!scene)
++		return;
++	struct FindCtx {
++		obs_sceneitem_t *found = nullptr;
++	} ctx;
++	obs_scene_enum_items(
++		scene,
++		[](obs_scene_t *, obs_sceneitem_t *item, void *p) {
++			auto *c = static_cast<FindCtx *>(p);
++			if (IsPcVideoFeedSource(obs_sceneitem_get_source(item))) {
++				c->found = item;
++				return false;
++			}
++			return true;
++		},
++		&ctx);
++
++	obs_sceneitem_t *bgItem = ctx.found;
++	if (!bgItem) {
++		std::string feedName = "Vista Previa OBS PC [" + sceneName + "]";
++		OBSSourceAutoRelease src = obs_get_source_by_name(feedName.c_str());
++		if (!src) {
++			OBSDataAutoRelease settings = obs_data_create();
++			obs_data_set_string(settings, "pc_scene", sceneName.c_str());
++			src = obs_source_create("android_pc_remote_video", feedName.c_str(), settings, nullptr);
++		}
++		if (src) {
++			bgItem = obs_scene_add(scene, src);
++		}
++	}
++	if (bgItem) {
++		obs_video_info ovi{};
++		float bw = 1920.0f, bh = 1080.0f;
++		if (obs_get_video_info(&ovi) && ovi.base_width > 0 && ovi.base_height > 0) {
++			bw = static_cast<float>(ovi.base_width);
++			bh = static_cast<float>(ovi.base_height);
++		}
++		obs_transform_info tf{};
++		vec2_set(&tf.pos, 0.0f, 0.0f);
++		vec2_set(&tf.scale, 1.0f, 1.0f);
++		vec2_set(&tf.bounds, bw, bh);
++		tf.alignment = OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
++		tf.bounds_alignment = OBS_ALIGN_CENTER;
++		tf.bounds_type = OBS_BOUNDS_SCALE_INNER;
++		obs_sceneitem_set_info2(bgItem, &tf);
++		obs_sceneitem_set_visible(bgItem, true);
++		obs_sceneitem_set_locked(bgItem, true);
++		obs_sceneitem_set_order(bgItem, OBS_ORDER_MOVE_BOTTOM);
++	}
++}
++
++void ApplyStateSnapshotOnGuiThread(const json &j)
++{
++	if (!g_pc.active.load())
++		return;
++	OBSBasic *main = OBSBasic::Get();
++	if (!main)
++		return;
++
++	ApplyingGuard guard;
++
++	const bool streaming = j.value("streaming", false);
++	const bool recording = j.value("recording", false);
++	const bool studioMode = j.value("studioMode", false);
++	const std::string programScene = j.value("activeScene", "");
++	const std::string previewScene = j.value("previewScene", "");
++	const std::string inspectedScene = j.value("inspectedScene", programScene);
++	const int baseW = j.value("baseW", 1920);
++	const int baseH = j.value("baseH", 1080);
++
++	g_pc.streaming.store(streaming, std::memory_order_release);
++	g_pc.recording.store(recording, std::memory_order_release);
++	g_pc.studioMode.store(studioMode, std::memory_order_release);
++	{
++		std::lock_guard<std::mutex> lk(g_pc.metaMutex);
++		g_pc.programScene = programScene;
++		g_pc.previewScene = previewScene;
++		g_pc.inspectedScene = inspectedScene;
++		g_pc.baseW = baseW;
++		g_pc.baseH = baseH;
++	}
++
++	// 1. Reconcile PC Scenes inside Qt's real Escenas dock
++	std::set<std::string> remoteScenes;
++	if (j.contains("scenes") && j["scenes"].is_array()) {
++		for (const auto &s : j["scenes"]) {
++			if (!s.is_string())
++				continue;
++			std::string nm = s.get<std::string>();
++			if (nm.empty())
++				continue;
++			remoteScenes.insert(nm);
++			OBSSourceAutoRelease existing = obs_get_source_by_name(nm.c_str());
++			obs_scene_t *sc = existing ? obs_scene_from_source(existing) : nullptr;
++			if (!sc) {
++				OBSSceneAutoRelease created = obs_scene_create(nm.c_str());
++				sc = created;
++				if (sc) {
++					HookSceneSignals(sc);
++					EnsureSceneVideoBackdrop(sc, nm);
++				}
++			} else {
++				HookSceneSignals(sc);
++				EnsureSceneVideoBackdrop(sc, nm);
++			}
++		}
++	}
++	if (!remoteScenes.empty()) {
++		std::vector<OBSSource> toRemove;
++		obs_enum_scenes(
++			[](void *p, obs_source_t *src) {
++				auto *vec = static_cast<std::vector<OBSSource> *>(p);
++				const char *nm = obs_source_get_name(src);
++				if (nm && *nm)
++					vec->emplace_back(src);
++				return true;
++			},
++			&toRemove);
++		for (auto &src : toRemove) {
++			const char *nm = obs_source_get_name(src);
++			if (nm && !remoteScenes.count(nm)) {
++				obs_scene_t *sc = obs_scene_from_source(src);
++				g_pc.hookedScenes.erase(sc);
++				obs_source_remove(src);
++			}
++		}
++	}
++
++	// 2. Reconcile PC Sources inside Qt's real Fuentes dock for inspectedScene
++	if (!inspectedScene.empty() && j.contains("sources") && j["sources"].is_array()) {
++		OBSSourceAutoRelease scSrc = obs_get_source_by_name(inspectedScene.c_str());
++		obs_scene_t *scene = scSrc ? obs_scene_from_source(scSrc) : nullptr;
++		if (scene) {
++			HookSceneSignals(scene);
++			std::map<int, obs_sceneitem_t *> existingByPcId;
++			struct EnumCtx {
++				std::map<int, obs_sceneitem_t *> *byId;
++				std::vector<obs_sceneitem_t *> allItems;
++			} ectx{&existingByPcId, {}};
++
++			obs_scene_enum_items(
++				scene,
++				[](obs_scene_t *, obs_sceneitem_t *item, void *p) {
++					auto *c = static_cast<EnumCtx *>(p);
++					obs_source_t *src = obs_sceneitem_get_source(item);
++					if (IsPcVideoFeedSource(src))
++						return true;
++					c->allItems.push_back(item);
++					OBSDataAutoRelease st = src ? obs_source_get_settings(src) : nullptr;
++					if (st && obs_data_has_user_value(st, "pc_item_id")) {
++						int pid = static_cast<int>(obs_data_get_int(st, "pc_item_id"));
++						(*c->byId)[pid] = item;
++					}
++					return true;
++				},
++				&ectx);
++
++			std::set<int> alivePcIds;
++			const auto &arr = j["sources"];
++			const bool allowTransformSync =
++				(NowMs() - g_pc.lastUserTransformMs.load(std::memory_order_acquire)) > 950;
++			double fitScale = 1.0, offX = 0.0, offY = 0.0;
++			ComputePcToLocalFit(fitScale, offX, offY);
++
++			// arr is native bottom-to-top draw order matching libobs
++			for (size_t idx = 0; idx < arr.size(); ++idx) {
++				const auto &itemJ = arr[idx];
++				if (!itemJ.is_object())
++					continue;
++				int pcId = itemJ.value("id", -1);
++				std::string srcName = itemJ.value("name", "");
++				bool vis = itemJ.value("visible", true);
++				bool locked = itemJ.value("locked", false);
++				int srcW = itemJ.value("srcW", 0);
++				int srcH = itemJ.value("srcH", 0);
++				if (pcId < 0 || srcName.empty())
++					continue;
++				alivePcIds.insert(pcId);
++
++				obs_sceneitem_t *item = nullptr;
++				auto fit = existingByPcId.find(pcId);
++				if (fit != existingByPcId.end()) {
++					item = fit->second;
++					obs_source_t *src = obs_sceneitem_get_source(item);
++					if (src && (static_cast<int>(obs_source_get_width(src)) != srcW ||
++						    static_cast<int>(obs_source_get_height(src)) != srcH)) {
++						OBSDataAutoRelease st = obs_source_get_settings(src);
++						if (st) {
++							obs_data_set_int(st, "pc_src_w", srcW);
++							obs_data_set_int(st, "pc_src_h", srcH);
++							obs_source_update(src, st);
++						}
++					}
++				} else {
++					std::string localName = srcName;
++					OBSSourceAutoRelease existSrc = obs_get_source_by_name(localName.c_str());
++					if (existSrc) {
++						const char *eid = obs_source_get_id(existSrc);
++						if (!eid || std::strcmp(eid, "android_pc_remote_item") != 0) {
++							localName = srcName + " (PC #" + std::to_string(pcId) + ")";
++							existSrc = obs_get_source_by_name(localName.c_str());
++						}
++					}
++					if (!existSrc) {
++						OBSDataAutoRelease settings = obs_data_create();
++						obs_data_set_string(settings, "pc_source_name", srcName.c_str());
++						obs_data_set_int(settings, "pc_item_id", pcId);
++						obs_data_set_int(settings, "pc_src_w", srcW);
++						obs_data_set_int(settings, "pc_src_h", srcH);
++						existSrc = obs_source_create("android_pc_remote_item", localName.c_str(),
++									     settings, nullptr);
++					}
++					if (existSrc) {
++						item = obs_scene_add(scene, existSrc);
++					}
++				}
++				if (item) {
++					if (obs_sceneitem_visible(item) != vis)
++						obs_sceneitem_set_visible(item, vis);
++					if (obs_sceneitem_locked(item) != locked)
++						obs_sceneitem_set_locked(item, locked);
++					if (allowTransformSync && srcW > 0 && srcH > 0) {
++						obs_transform_info tf{};
++						vec2_set(&tf.pos,
++							 static_cast<float>(offX + itemJ.value("posX", 0.0) * fitScale),
++							 static_cast<float>(offY + itemJ.value("posY", 0.0) * fitScale));
++						vec2_set(&tf.scale,
++							 static_cast<float>(itemJ.value("scaleX", 1.0) * fitScale),
++							 static_cast<float>(itemJ.value("scaleY", 1.0) * fitScale));
++						tf.rot = static_cast<float>(itemJ.value("rot", 0.0));
++						tf.alignment = static_cast<uint32_t>(itemJ.value("alignment", 5));
++						tf.bounds_type = static_cast<obs_bounds_type>(
++							std::clamp(itemJ.value("boundsType", 0), 0, 6));
++						tf.bounds_alignment =
++							static_cast<uint32_t>(itemJ.value("boundsAlignment", 0));
++						vec2_set(&tf.bounds,
++							 static_cast<float>(itemJ.value("boundsW", 0.0) * fitScale),
++							 static_cast<float>(itemJ.value("boundsH", 0.0) * fitScale));
++						obs_sceneitem_set_info2(item, &tf);
++
++						obs_sceneitem_crop crop{};
++						crop.left = itemJ.value("cropLeft", 0);
++						crop.top = itemJ.value("cropTop", 0);
++						crop.right = itemJ.value("cropRight", 0);
++						crop.bottom = itemJ.value("cropBottom", 0);
++						obs_sceneitem_set_crop(item, &crop);
++					}
++					g_pc.localItemToPcId[{inspectedScene, obs_sceneitem_get_id(item)}] = pcId;
++				}
++			}
++
++			for (obs_sceneitem_t *item : ectx.allItems) {
++				obs_source_t *src = obs_sceneitem_get_source(item);
++				OBSDataAutoRelease st = src ? obs_source_get_settings(src) : nullptr;
++				int pid = st ? static_cast<int>(obs_data_get_int(st, "pc_item_id")) : -1;
++				if (pid < 0 || !alivePcIds.count(pid)) {
++					g_pc.localItemToPcId.erase({inspectedScene, obs_sceneitem_get_id(item)});
++					obs_sceneitem_remove(item);
++				}
++			}
++			EnsureSceneVideoBackdrop(scene, inspectedScene);
++		}
++	}
++
++	// 3. Reconcile PC Audio Mixer channels inside Qt's real Mezclador de Audio dock (channels 1..6)
++	const bool allowVolUpdate = (NowMs() - g_pc.lastUserVolumeMs.load(std::memory_order_acquire)) > 900;
++	if (j.contains("audio") && j["audio"].is_array()) {
++		const auto &audArr = j["audio"];
++		const int count = std::min<int>(static_cast<int>(audArr.size()), 6);
++		for (int i = 0; i < count; ++i) {
++			const auto &ch = audArr[static_cast<size_t>(i)];
++			if (!ch.is_object())
++				continue;
++			std::string name = ch.value("name", "");
++			if (name.empty())
++				continue;
++			bool muted = ch.value("muted", false);
++			float vol = static_cast<float>(std::clamp(ch.value("volume", 1.0), 0.0, 2.0));
++
++			uint32_t channel = static_cast<uint32_t>(1 + i);
++			OBSSourceAutoRelease cur = obs_get_output_source(channel);
++			if (cur && ResolvePcSourceName(cur) == name) {
++				HookAudioSignals(cur);
++				if (allowVolUpdate) {
++					if (obs_source_muted(cur) != muted)
++						obs_source_set_muted(cur, muted);
++					if (std::fabs(obs_source_get_volume(cur) - vol) > 0.015f)
++						obs_source_set_volume(cur, vol);
++				}
++			} else {
++				std::string safeName = name;
++				OBSSourceAutoRelease existing = obs_get_source_by_name(safeName.c_str());
++				if (existing) {
++					const char *eid = obs_source_get_id(existing);
++					if (!eid || std::strcmp(eid, "android_pc_remote_audio") != 0) {
++						safeName = name + " [Audio PC]";
++						existing = obs_get_source_by_name(safeName.c_str());
++					}
++				}
++				if (!existing) {
++					OBSDataAutoRelease st = obs_data_create();
++					obs_data_set_string(st, "pc_audio_name", name.c_str());
++					existing = obs_source_create("android_pc_remote_audio", safeName.c_str(), st,
++								     nullptr);
++				}
++				if (existing) {
++					obs_source_set_muted(existing, muted);
++					obs_source_set_volume(existing, vol);
++					HookAudioSignals(existing);
++					obs_set_output_source(channel, existing);
++				}
++			}
++		}
++		for (int i = count; i < 6; ++i) {
++			obs_set_output_source(static_cast<uint32_t>(1 + i), nullptr);
++		}
++	}
++
++	// 4. Sync Stream/Rec buttons, Studio Mode, and active scene selection (respecting recent user click)
++	const bool recentUserSwitch = (NowMs() - g_pc.lastUserSceneOrStateMs.load(std::memory_order_acquire)) < 900;
++	main->AndroidSyncPcRemoteStateUI(streaming, recording, recentUserSwitch ? main->IsPreviewProgramMode() : studioMode,
++					 recentUserSwitch ? "" : programScene, recentUserSwitch ? "" : previewScene);
++
++	double fps = j.value("fps", 0.0);
++	double cpu = j.value("cpu", 0.0);
++	if (QStatusBar *sb = main->statusBar()) {
++		sb->showMessage(QStringLiteral("OBS PC · %1 FPS · CPU %2% · Escena: %3")
++					.arg(fps, 0, 'f', 1)
++					.arg(cpu, 0, 'f', 1)
++					.arg(QString::fromStdString(programScene)),
++				2500);
++	}
++}
++
++void StartWorkerThreads()
++{
++	g_pc.stopThreads.store(false, std::memory_order_release);
++
++	g_pc.actionThread = std::thread([]() {
++		while (!g_pc.stopThreads.load(std::memory_order_acquire)) {
++			ActionJob job;
++			{
++				std::unique_lock<std::mutex> lk(g_pc.actionMutex);
++				g_pc.actionCv.wait(lk, []() {
++					return g_pc.stopThreads.load(std::memory_order_acquire) ||
++					       !g_pc.actionQueue.empty();
++				});
++				if (g_pc.stopThreads.load(std::memory_order_acquire))
++					break;
++				job = std::move(g_pc.actionQueue.front());
++				g_pc.actionQueue.pop();
++			}
++			if (JniPcRemoteIsConnected()) {
++				JniPcRemoteCall(job.op.c_str(), job.a1.c_str(), job.a2.c_str(), job.a3.c_str());
++				if (job.forceRefresh)
++					g_pc.forceImmediatePoll.store(true, std::memory_order_release);
++			}
++		}
++	});
++
++	g_pc.pollThread = std::thread([]() {
++		int64_t lastStateMs = 0;
++		while (!g_pc.stopThreads.load(std::memory_order_acquire)) {
++			if (!JniPcRemoteIsConnected()) {
++				if (g_pc.active.load(std::memory_order_acquire) &&
++				    !g_pc.stopThreads.load(std::memory_order_acquire)) {
++					if (OBSBasic *main = OBSBasic::Get()) {
++						QMetaObject::invokeMethod(
++							main, []() { AndroidPcRemoteQtDisconnect(true); },
++							Qt::QueuedConnection);
++					}
++				}
++				break;
++			}
++			const int64_t now = NowMs();
++			const bool urgent = g_pc.forceImmediatePoll.exchange(false, std::memory_order_acq_rel);
++			if (urgent || (now - lastStateMs >= 800)) {
++				lastStateMs = now;
++				std::string raw = JniPcRemoteCall("state");
++				json parsed = json::parse(raw, nullptr, false);
++				if (!parsed.is_discarded() && parsed.value("connected", false)) {
++					if (OBSBasic *main = OBSBasic::Get()) {
++						QMetaObject::invokeMethod(
++							main, [parsed]() { ApplyStateSnapshotOnGuiThread(parsed); },
++							Qt::QueuedConnection);
++					}
++				}
++			}
++			for (int i = 0; i < 12 && !g_pc.stopThreads.load(std::memory_order_acquire); ++i) {
++				if (g_pc.forceImmediatePoll.load(std::memory_order_acquire))
++					break;
++				std::this_thread::sleep_for(std::chrono::milliseconds(40));
++			}
++		}
++	});
++
++	g_pc.shotThread = std::thread([]() {
++		while (!g_pc.stopThreads.load(std::memory_order_acquire)) {
++			if (!JniPcRemoteIsConnected())
++				break;
++			const int64_t t0 = NowMs();
++			std::string prog, prev;
++			bool studio = g_pc.studioMode.load(std::memory_order_acquire);
++			{
++				std::lock_guard<std::mutex> lk(g_pc.metaMutex);
++				prog = g_pc.programScene;
++				prev = g_pc.previewScene;
++			}
++			if (prog.empty()) {
++				std::this_thread::sleep_for(std::chrono::milliseconds(80));
++				continue;
++			}
++			if (studio && !prev.empty() && prev != prog) {
++				JniFetchAndPushSceneRgba(prog, 960, 84);
++				if (!g_pc.stopThreads.load(std::memory_order_acquire))
++					JniFetchAndPushSceneRgba(prev, 960, 84);
++			} else {
++				JniFetchAndPushSceneRgba(prog, 1280, 88);
++			}
++			const int64_t elapsed = NowMs() - t0;
++			if (elapsed < 28 && !g_pc.stopThreads.load(std::memory_order_acquire)) {
++				std::this_thread::sleep_for(std::chrono::milliseconds(28 - elapsed));
++			}
++		}
++	});
++}
++
++void StopWorkerThreads()
++{
++	g_pc.stopThreads.store(true, std::memory_order_release);
++	g_pc.actionCv.notify_all();
++	if (g_pc.shotThread.joinable())
++		g_pc.shotThread.join();
++	if (g_pc.pollThread.joinable())
++		g_pc.pollThread.join();
++	if (g_pc.actionThread.joinable())
++		g_pc.actionThread.join();
++	{
++		std::lock_guard<std::mutex> lk(g_pc.actionMutex);
++		while (!g_pc.actionQueue.empty())
++			g_pc.actionQueue.pop();
++	}
++}
++
++void EnterPcMirrorMode(const std::string &host, int port, const std::string &obsVersion)
++{
++	OBSBasic *main = OBSBasic::Get();
++	if (!main)
++		return;
++	if (!g_pc.frontendCbInstalled) {
++		obs_frontend_add_event_callback(OnFrontendEvent, nullptr);
++		g_pc.frontendCbInstalled = true;
++	}
++	{
++		std::lock_guard<std::mutex> lk(g_pc.metaMutex);
++		g_pc.host = host;
++		g_pc.port = port;
++		g_pc.obsVersion = obsVersion;
++	}
++	if (!g_pc.active.load()) {
++		// Save local scenes first while active == false, then flip active = true to lock disk writes
++		main->AndroidBeginPcRemoteWorkspace();
++		g_pc.active.store(true, std::memory_order_release);
++	}
++	StopWorkerThreads();
++	g_pc.forceImmediatePoll.store(true, std::memory_order_release);
++	StartWorkerThreads();
++}
++
++// ---- Reusable Dynamic Qt Property Form Builder (used by PC Filters & PC Properties) ----
++
++void PopulateDynamicPropertiesForm(QWidget *container, QFormLayout *form, const std::string &pcSourceName,
++				   const std::string &pcFilterName)
++{
++	while (form->rowCount() > 0)
++		form->removeRow(0);
++	std::string raw = JniPcRemoteCall("properties", pcSourceName.c_str(), pcFilterName.c_str());
++	json root = json::parse(raw, nullptr, false);
++	if (root.is_discarded() || !root.contains("properties") || !root["properties"].is_array()) {
++		form->addRow(new QLabel(QStringLiteral("No se pudieron cargar las propiedades desde OBS PC."), container));
++		return;
++	}
++
++	auto sendVal = [pcSourceName, pcFilterName](const std::string &key, const json &val) {
++		json vals = json::object();
++		vals[key] = val;
++		EnqueueAction("update_properties", pcSourceName, pcFilterName, vals.dump(), false);
++	};
++
++	for (const auto &p : root["properties"]) {
++		if (!p.is_object())
++			continue;
++		std::string name = p.value("name", "");
++		std::string label = p.value("label", name);
++		std::string type = p.value("type", "");
++		if (type == "info") {
++			auto *info = new QLabel(QString::fromStdString(label), container);
++			info->setWordWrap(true);
++			info->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 12px;"));
++			form->addRow(info);
++		} else if (type == "bool") {
++			auto *cb = new QCheckBox(QString::fromStdString(label), container);
++			cb->setChecked(p.value("value", false));
++			QObject::connect(cb, &QCheckBox::toggled, container,
++					 [sendVal, name](bool v) { sendVal(name, v); });
++			form->addRow(cb);
++		} else if (type == "int") {
++			int64_t val = p.value("value", int64_t(0));
++			int64_t lo = p.value("min", int64_t(-100000));
++			int64_t hi = p.value("max", int64_t(100000));
++			int loI = static_cast<int>(std::clamp<int64_t>(lo, -1000000000, 1000000000));
++			int hiI = static_cast<int>(std::clamp<int64_t>(hi, loI + 1, 1000000000));
++			int vI = static_cast<int>(std::clamp<int64_t>(val, loI, hiI));
++			auto *row = new QWidget(container);
++			auto *h = new QHBoxLayout(row);
++			h->setContentsMargins(0, 0, 0, 0);
++			auto *spin = new QSpinBox(row);
++			spin->setRange(loI, hiI);
++			spin->setValue(vI);
++			if (p.value("slider", false) && (hiI - loI) <= 5000) {
++				auto *sl = new QSlider(Qt::Horizontal, row);
++				sl->setRange(loI, hiI);
++				sl->setValue(vI);
++				QObject::connect(sl, &QSlider::valueChanged, spin, &QSpinBox::setValue);
++				QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), sl, &QSlider::setValue);
++				h->addWidget(sl, 1);
++			}
++			h->addWidget(spin);
++			QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), container,
++					 [sendVal, name](int v) { sendVal(name, v); });
++			form->addRow(QString::fromStdString(label), row);
++		} else if (type == "float") {
++			double val = p.value("value", 0.0);
++			double lo = p.value("min", -100.0);
++			double hi = p.value("max", 100.0);
++			double step = std::max(0.001, p.value("step", 0.05));
++			auto *row = new QWidget(container);
++			auto *h = new QHBoxLayout(row);
++			h->setContentsMargins(0, 0, 0, 0);
++			auto *spin = new QDoubleSpinBox(row);
++			spin->setDecimals(step < 0.05 ? 3 : 2);
++			spin->setSingleStep(step);
++			spin->setRange(lo, hi);
++			spin->setValue(std::clamp(val, lo, hi));
++			auto *sl = new QSlider(Qt::Horizontal, row);
++			sl->setRange(0, 1000);
++			double frac = (hi > lo) ? ((spin->value() - lo) / (hi - lo)) : 0.0;
++			sl->setValue(static_cast<int>(std::round(std::clamp(frac, 0.0, 1.0) * 1000.0)));
++			QObject::connect(sl, &QSlider::valueChanged, row, [spin, lo, hi](int pos) {
++				QSignalBlocker b(spin);
++				double v = lo + (hi - lo) * (pos / 1000.0);
++				spin->setValue(v);
++			});
++			QObject::connect(sl, &QSlider::sliderReleased, row, [spin, sendVal, name]() {
++				sendVal(name, spin->value());
++			});
++			QObject::connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), row,
++					 [sl, lo, hi, sendVal, name](double v) {
++						 QSignalBlocker b(sl);
++						 double f = (hi > lo) ? ((v - lo) / (hi - lo)) : 0.0;
++						 sl->setValue(static_cast<int>(std::round(std::clamp(f, 0.0, 1.0) * 1000.0)));
++						 sendVal(name, v);
++					 });
++			h->addWidget(sl, 1);
++			h->addWidget(spin);
++			form->addRow(QString::fromStdString(label), row);
++		} else {
++			auto *le = new QLineEdit(QString::fromStdString(p.value("value", "")), container);
++			if (p.value("password", false))
++				le->setEchoMode(QLineEdit::Password);
++			QObject::connect(le, &QLineEdit::editingFinished, container,
++					 [le, sendVal, name]() { sendVal(name, le->text().toStdString()); });
++			form->addRow(QString::fromStdString(label), le);
++		}
++	}
++}
++
++void SizeDialogForAndroid(QDialog *dlg, int prefW, int prefH)
++{
++	if (QScreen *scr = QApplication::primaryScreen()) {
++		QRect av = scr->availableGeometry();
++		dlg->resize(std::min(prefW, av.width() - 24), std::min(prefH, av.height() - 24));
++	} else {
++		dlg->resize(prefW, prefH);
++	}
++}
++
++} // namespace
++
++// ---- Public API ----
++
++bool AndroidPcRemoteQtActive()
++{
++	return g_pc.active.load(std::memory_order_acquire);
++}
++
++bool AndroidPcRemoteQtApplying()
++{
++	return g_pc.applying.load(std::memory_order_acquire);
++}
++
++bool AndroidPcRemoteQtStreaming()
++{
++	return g_pc.active.load(std::memory_order_acquire) && g_pc.streaming.load(std::memory_order_acquire);
++}
++
++bool AndroidPcRemoteQtRecording()
++{
++	return g_pc.active.load(std::memory_order_acquire) && g_pc.recording.load(std::memory_order_acquire);
++}
++
++bool AndroidPcRemoteQtConsumeLocalSettingsBypass()
++{
++	return g_pc.localSettingsBypass.exchange(false, std::memory_order_acq_rel);
++}
++
++void AndroidPcRemoteQtDisconnect(bool restoreLocalWorkspace)
++{
++	StopWorkerThreads();
++	JniPcRemoteCall("disconnect");
++	UnhookAllSignals();
++	g_pc.streaming.store(false, std::memory_order_release);
++	g_pc.recording.store(false, std::memory_order_release);
++	if (restoreLocalWorkspace && g_pc.active.load()) {
++		if (OBSBasic *main = OBSBasic::Get()) {
++			ApplyingGuard guard;
++			// Clear PC proxy sources while active == true so SaveProjectDeferred cannot overwrite local file
++			main->AndroidEndPcRemoteWorkspace();
++		}
++		g_pc.active.store(false, std::memory_order_release);
++		if (OBSBasic *main = OBSBasic::Get()) {
++			main->AndroidReloadLocalCollectionAfterPcRemote();
++		}
++	}
++}
++
++void AndroidPcRemoteQtShutdown()
++{
++	// Keep g_pc.active = true if we were active so closeEvent never saves proxy scenes over local collection
++	StopWorkerThreads();
++	if (JniPcRemoteIsConnected())
++		JniPcRemoteCall("disconnect");
++	UnhookAllSignals();
++}
++
++void AndroidPcRemoteQtToggleStream()
++{
++	g_pc.lastUserSceneOrStateMs.store(NowMs(), std::memory_order_release);
++	EnqueueAction("action", "{\"action\":\"toggle_stream\"}");
++}
++
++void AndroidPcRemoteQtToggleRecord()
++{
++	g_pc.lastUserSceneOrStateMs.store(NowMs(), std::memory_order_release);
++	EnqueueAction("action", "{\"action\":\"toggle_record\"}");
++}
++
++void AndroidPcRemoteQtSetStudioMode(bool enabled)
++{
++	g_pc.lastUserSceneOrStateMs.store(NowMs(), std::memory_order_release);
++	g_pc.studioMode.store(enabled, std::memory_order_release);
++	json p = {{"action", "set_studio_mode"}, {"enabled", enabled}};
++	EnqueueAction("action", p.dump());
++}
++
++void AndroidPcRemoteQtTriggerTransition()
++{
++	g_pc.lastUserSceneOrStateMs.store(NowMs(), std::memory_order_release);
++	EnqueueAction("action", "{\"action\":\"transition\"}");
++}
++
++void AndroidPcRemoteQtOnSceneActivated(const std::string &sceneName, bool isPreview)
++{
++	if (sceneName.empty())
++		return;
++	g_pc.lastUserSceneOrStateMs.store(NowMs(), std::memory_order_release);
++	json p = {{"action", isPreview ? "set_preview_scene" : "set_program_scene"}, {"scene", sceneName}};
++	EnqueueAction("action", p.dump());
++}
++
++void AndroidPcRemoteQtAddScene(QWidget *parent)
++{
++	bool ok = false;
++	QString name = QInputDialog::getText(parent, QStringLiteral("Nueva escena en OBS PC"),
++					     QStringLiteral("Nombre de la escena:"), QLineEdit::Normal,
++					     QStringLiteral("Nueva Escena"), &ok);
++	if (!ok || name.trimmed().isEmpty())
++		return;
++	json p = {{"action", "create_scene"}, {"name", name.trimmed().toStdString()}};
++	EnqueueAction("scene_source_action", p.dump());
++}
++
++void AndroidPcRemoteQtRemoveScene(QWidget *parent, const std::string &sceneName)
++{
++	if (sceneName.empty())
++		return;
++	auto btn = QMessageBox::question(
++		parent, QStringLiteral("Eliminar escena en OBS PC"),
++		QStringLiteral("¿Seguro que querés eliminar la escena \"%1\" en el OBS de tu PC?")
++			.arg(QString::fromStdString(sceneName)),
++		QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
++	if (btn != QMessageBox::Yes)
++		return;
++	json p = {{"action", "delete_scene"}, {"name", sceneName}};
++	EnqueueAction("scene_source_action", p.dump());
++}
++
++void AndroidPcRemoteQtAddSource(QWidget *parent)
++{
++	std::string raw = JniPcRemoteCall("catalog");
++	json cat = json::parse(raw, nullptr, false);
++	if (cat.is_discarded() || !cat.contains("sources") || !cat["sources"].is_array()) {
++		QMessageBox::warning(parent, QStringLiteral("OBS PC"),
++				     QStringLiteral("No se pudo obtener el catálogo de fuentes del PC."));
++		return;
++	}
++
++	QDialog dlg(parent);
++	dlg.setWindowTitle(QStringLiteral("Añadir fuente a OBS Studio de PC"));
++	SizeDialogForAndroid(&dlg, 520, 440);
++	auto *lay = new QVBoxLayout(&dlg);
++
++	auto *search = new QLineEdit(&dlg);
++	search->setPlaceholderText(QStringLiteral("Buscar tipo de fuente de PC..."));
++	lay->addWidget(search);
++
++	auto *list = new QListWidget(&dlg);
++	struct Entry {
++		QString id;
++		QString label;
++	};
++	std::vector<Entry> entries;
++	for (const auto &s : cat["sources"]) {
++		if (!s.is_object())
++			continue;
++		entries.push_back({QString::fromStdString(s.value("id", "")),
++				   QString::fromStdString(s.value("name", s.value("id", "")))});
++	}
++	auto refill = [list, &entries](const QString &q) {
++		list->clear();
++		for (const auto &e : entries) {
++			if (!q.isEmpty() && !e.label.contains(q, Qt::CaseInsensitive) &&
++			    !e.id.contains(q, Qt::CaseInsensitive))
++				continue;
++			auto *it = new QListWidgetItem(e.label, list);
++			it->setData(Qt::UserRole, e.id);
++		}
++		if (list->count() > 0)
++			list->setCurrentRow(0);
++	};
++	refill(QString());
++	QObject::connect(search, &QLineEdit::textChanged, &dlg, refill);
++	lay->addWidget(list, 1);
++
++	auto *nameEdit = new QLineEdit(&dlg);
++	nameEdit->setPlaceholderText(QStringLiteral("Nombre de la nueva fuente (opcional)"));
++	lay->addWidget(nameEdit);
++
++	auto *btns = new QHBoxLayout();
++	btns->addStretch(1);
++	auto *btnCancel = new QPushButton(QStringLiteral("Cancelar"), &dlg);
++	auto *btnAdd = new QPushButton(QStringLiteral("Añadir a OBS PC"), &dlg);
++	btnAdd->setDefault(true);
++	QObject::connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
++	QObject::connect(btnAdd, &QPushButton::clicked, &dlg, &QDialog::accept);
++	QObject::connect(list, &QListWidget::itemDoubleClicked, &dlg, [&dlg](QListWidgetItem *) { dlg.accept(); });
++	btns->addWidget(btnCancel);
++	btns->addWidget(btnAdd);
++	lay->addLayout(btns);
++
++	if (dlg.exec() != QDialog::Accepted)
++		return;
++	QListWidgetItem *sel = list->currentItem();
++	if (!sel)
++		return;
++	std::string typeId = sel->data(Qt::UserRole).toString().toStdString();
++	std::string nm = nameEdit->text().trimmed().toStdString();
++	json req = {{"action", "add_source"}, {"typeId", typeId}, {"name", nm}};
++	EnqueueAction("scene_source_action", req.dump());
++}
++
++void AndroidPcRemoteQtOpenConnectDialog(QWidget *parent)
++{
++	std::string savedRaw = JniPcRemoteCall("saved_config");
++	json saved = json::parse(savedRaw, nullptr, false);
++
++	QDialog dlg(parent);
++	dlg.setWindowTitle(QStringLiteral("Conectar a OBS Studio de PC (Wi-Fi / LAN)"));
++	SizeDialogForAndroid(&dlg, 500, 380);
++	auto *lay = new QVBoxLayout(&dlg);
++
++	auto *desc = new QLabel(
++		g_pc.active.load()
++			? QStringLiteral(
++				  "Conectado al OBS Studio de tu PC. Todas las escenas, fuentes, mezclador de audio, modo estudio, filtros y ajustes de esta ventana corresponden al PC.")
++			: QStringLiteral(
++				  "Al conectarte, las escenas, fuentes, mezclador de audio, modo estudio, filtros (comunes y plugins de PC) y ajustes del OBS de tu PC aparecerán directamente aquí.\n\nEn el PC: OBS Studio → Herramientas → Ajustes del servidor WebSocket (puerto 4455)."),
++		&dlg);
++	desc->setWordWrap(true);
++	lay->addWidget(desc);
++
++	auto *form = new QFormLayout();
++	auto *hostEdit = new QLineEdit(QString::fromStdString(saved.value("host", "")), &dlg);
++	hostEdit->setPlaceholderText(QStringLiteral("Ej. 192.168.1.50"));
++	auto *portSpin = new QSpinBox(&dlg);
++	portSpin->setRange(1, 65535);
++	portSpin->setValue(saved.value("port", 4455));
++	auto *passEdit = new QLineEdit(QString::fromStdString(saved.value("password", "")), &dlg);
++	passEdit->setEchoMode(QLineEdit::Password);
++	passEdit->setPlaceholderText(QStringLiteral("Opcional si desactivaste autenticación"));
++
++	form->addRow(QStringLiteral("IP / Host del PC:"), hostEdit);
++	form->addRow(QStringLiteral("Puerto WebSocket:"), portSpin);
++	form->addRow(QStringLiteral("Contraseña:"), passEdit);
++	lay->addLayout(form);
++
++	if (saved.contains("recent") && saved["recent"].is_array() && !saved["recent"].empty()) {
++		auto *recRow = new QHBoxLayout();
++		recRow->addWidget(new QLabel(QStringLiteral("Recientes:"), &dlg));
++		for (const auto &r : saved["recent"]) {
++			if (!r.is_string())
++				continue;
++			QString entry = QString::fromStdString(r.get<std::string>());
++			auto *chip = new QPushButton(entry, &dlg);
++			chip->setFlat(true);
++			QObject::connect(chip, &QPushButton::clicked, &dlg, [entry, hostEdit, portSpin]() {
++				int idx = entry.lastIndexOf(':');
++				if (idx > 0) {
++					hostEdit->setText(entry.left(idx));
++					portSpin->setValue(entry.mid(idx + 1).toInt());
++				} else {
++					hostEdit->setText(entry);
++				}
++			});
++			recRow->addWidget(chip);
++		}
++		recRow->addStretch(1);
++		lay->addLayout(recRow);
++	}
++
++	auto *statusLbl = new QLabel(&dlg);
++	statusLbl->setWordWrap(true);
++	statusLbl->setStyleSheet(QStringLiteral("color: #F87171; font-size: 12px;"));
++	lay->addWidget(statusLbl);
++
++	auto *btns = new QHBoxLayout();
++	if (g_pc.active.load()) {
++		auto *btnDisc = new QPushButton(QStringLiteral("Desconectar y volver al celular"), &dlg);
++		btnDisc->setStyleSheet(QStringLiteral("background: #991B1B; color: #FFFFFF; font-weight: bold;"));
++		QObject::connect(btnDisc, &QPushButton::clicked, &dlg, [&dlg]() {
++			AndroidPcRemoteQtDisconnect(true);
++			dlg.accept();
++		});
++		btns->addWidget(btnDisc);
++	}
++	btns->addStretch(1);
++	auto *btnClose = new QPushButton(QStringLiteral("Cerrar"), &dlg);
++	auto *btnConn = new QPushButton(g_pc.active.load() ? QStringLiteral("Reconectar") : QStringLiteral("Conectar"),
++					&dlg);
++	btnConn->setDefault(true);
++	QObject::connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::reject);
++	QObject::connect(btnConn, &QPushButton::clicked, &dlg, [&dlg, hostEdit, portSpin, passEdit, statusLbl, btnConn]() {
++		QString h = hostEdit->text().trimmed();
++		int p = portSpin->value();
++		QString pw = passEdit->text();
++		if (h.isEmpty()) {
++			statusLbl->setText(QStringLiteral("Ingresá la dirección IP de tu PC."));
++			return;
++		}
++		btnConn->setEnabled(false);
++		btnConn->setText(QStringLiteral("Conectando..."));
++		statusLbl->clear();
++		QApplication::processEvents();
++
++		std::string resRaw = JniPcRemoteCall("connect", h.toStdString().c_str(),
++						     std::to_string(p).c_str(), pw.toStdString().c_str());
++		json res = json::parse(resRaw, nullptr, false);
++		if (!res.is_discarded() && res.value("ok", false)) {
++			EnterPcMirrorMode(res.value("host", h.toStdString()), res.value("port", p),
++					  res.value("obsVersion", ""));
++			dlg.accept();
++		} else {
++			btnConn->setEnabled(true);
++			btnConn->setText(QStringLiteral("Conectar"));
++			statusLbl->setText(QString::fromStdString(
++				res.value("error", std::string("No se pudo conectar con OBS Studio de PC."))));
++		}
++	});
++	btns->addWidget(btnClose);
++	btns->addWidget(btnConn);
++	lay->addLayout(btns);
++
++	dlg.exec();
++}
++
++void AndroidPcRemoteQtOpenFiltersDialog(QWidget *parent, obs_source_t *source)
++{
++	std::string pcName = ResolvePcSourceName(source);
++	if (pcName.empty())
++		return;
++
++	QDialog dlg(parent);
++	dlg.setWindowTitle(QStringLiteral("Filtros OBS PC — %1").arg(QString::fromStdString(pcName)));
++	SizeDialogForAndroid(&dlg, 760, 480);
++
++	auto *root = new QVBoxLayout(&dlg);
++	auto *split = new QHBoxLayout();
++	root->addLayout(split, 1);
++
++	// Left: Active PC filters list + actions
++	auto *left = new QVBoxLayout();
++	left->addWidget(new QLabel(QStringLiteral("Filtros aplicados (PC)"), &dlg));
++	auto *fltList = new QListWidget(&dlg);
++	fltList->setMinimumWidth(210);
++	left->addWidget(fltList, 1);
++
++	auto *bar1 = new QHBoxLayout();
++	auto *btnAdd = new QPushButton(QStringLiteral("+ Añadir"), &dlg);
++	auto *btnRem = new QPushButton(QStringLiteral("Eliminar"), &dlg);
++	auto *btnUp = new QPushButton(QStringLiteral("↑"), &dlg);
++	auto *btnDn = new QPushButton(QStringLiteral("↓"), &dlg);
++	btnUp->setFixedWidth(34);
++	btnDn->setFixedWidth(34);
++	bar1->addWidget(btnAdd);
++	bar1->addWidget(btnRem);
++	bar1->addWidget(btnUp);
++	bar1->addWidget(btnDn);
++	left->addLayout(bar1);
++
++	auto *bar2 = new QHBoxLayout();
++	auto *btnCopy = new QPushButton(QStringLiteral("Copiar"), &dlg);
++	auto *btnPaste = new QPushButton(QStringLiteral("Pegar"), &dlg);
++	auto *btnReset = new QPushButton(QStringLiteral("Restablecer"), &dlg);
++	bar2->addWidget(btnCopy);
++	bar2->addWidget(btnPaste);
++	bar2->addWidget(btnReset);
++	left->addLayout(bar2);
++	split->addLayout(left, 2);
++
++	// Right: Dynamic property inspector for selected PC filter
++	auto *rightBox = new QVBoxLayout();
++	auto *propTitle = new QLabel(QStringLiteral("Propiedades del filtro"), &dlg);
++	propTitle->setStyleSheet(QStringLiteral("font-weight: bold;"));
++	rightBox->addWidget(propTitle);
++
++	auto *scroll = new QScrollArea(&dlg);
++	scroll->setWidgetResizable(true);
++	auto *propHost = new QWidget(scroll);
++	auto *propForm = new QFormLayout(propHost);
++	scroll->setWidget(propHost);
++	rightBox->addWidget(scroll, 1);
++	split->addLayout(rightBox, 3);
++
++	auto loadFilterProps = [pcName, propHost, propForm, propTitle](const QString &filterName) {
++		if (filterName.isEmpty()) {
++			while (propForm->rowCount() > 0)
++				propForm->removeRow(0);
++			propTitle->setText(QStringLiteral("Seleccioná un filtro"));
++			return;
++		}
++		propTitle->setText(QStringLiteral("Ajustes de \"%1\"").arg(filterName));
++		PopulateDynamicPropertiesForm(propHost, propForm, pcName, filterName.toStdString());
++	};
++
++	bool reloadingList = false;
++	auto reloadFilters = [pcName, fltList, &reloadingList, loadFilterProps](const QString &selectName = QString()) {
++		reloadingList = true;
++		QString prevSel = selectName.isEmpty() && fltList->currentItem()
++					  ? fltList->currentItem()->data(Qt::UserRole).toString()
++					  : selectName;
++		fltList->clear();
++		std::string raw = JniPcRemoteCall("filters", pcName.c_str());
++		json arr = json::parse(raw, nullptr, false);
++		int selRow = 0;
++		if (!arr.is_discarded() && arr.is_array()) {
++			for (size_t i = 0; i < arr.size(); ++i) {
++				const auto &f = arr[i];
++				QString nm = QString::fromStdString(f.value("name", ""));
++				auto *it = new QListWidgetItem(nm, fltList);
++				it->setData(Qt::UserRole, nm);
++				it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
++				it->setCheckState(f.value("enabled", true) ? Qt::Checked : Qt::Unchecked);
++				if (nm == prevSel)
++					selRow = static_cast<int>(i);
++			}
++		}
++		reloadingList = false;
++		if (fltList->count() > 0) {
++			fltList->setCurrentRow(std::clamp(selRow, 0, fltList->count() - 1));
++			loadFilterProps(fltList->currentItem()->data(Qt::UserRole).toString());
++		} else {
++			loadFilterProps(QString());
++		}
++	};
++
++	QObject::connect(fltList, &QListWidget::currentItemChanged, &dlg,
++			 [&reloadingList, loadFilterProps](QListWidgetItem *cur, QListWidgetItem *) {
++				 if (reloadingList)
++					 return;
++				 loadFilterProps(cur ? cur->data(Qt::UserRole).toString() : QString());
++			 });
++
++	QObject::connect(fltList, &QListWidget::itemChanged, &dlg, [pcName, &reloadingList](QListWidgetItem *it) {
++		if (reloadingList || !it)
++			return;
++		json req = {{"action", "toggle_filter"},
++			    {"source", pcName},
++			    {"filter", it->data(Qt::UserRole).toString().toStdString()},
++			    {"enabled", it->checkState() == Qt::Checked}};
++		JniPcRemoteCall("filter_action", req.dump().c_str());
++	});
++
++	QObject::connect(btnAdd, &QPushButton::clicked, &dlg, [&dlg, pcName, reloadFilters]() {
++		std::string catRaw = JniPcRemoteCall("catalog");
++		json cat = json::parse(catRaw, nullptr, false);
++		if (cat.is_discarded() || !cat.contains("filters") || !cat["filters"].is_array())
++			return;
++
++		QDialog pick(&dlg);
++		pick.setWindowTitle(QStringLiteral("Añadir filtro de OBS PC (Comunes + Plugins)"));
++		SizeDialogForAndroid(&pick, 500, 440);
++		auto *pl = new QVBoxLayout(&pick);
++		auto *qEdit = new QLineEdit(&pick);
++		qEdit->setPlaceholderText(QStringLiteral("Buscar filtro común o plugin de PC..."));
++		pl->addWidget(qEdit);
++
++		auto *kList = new QListWidget(&pick);
++		struct FKind {
++			QString id;
++			QString name;
++		};
++		std::vector<FKind> kinds;
++		for (const auto &fk : cat["filters"]) {
++			if (!fk.is_object())
++				continue;
++			kinds.push_back({QString::fromStdString(fk.value("id", "")),
++					 QString::fromStdString(fk.value("name", fk.value("id", "")))});
++		}
++		auto refill = [kList, &kinds](const QString &q) {
++			kList->clear();
++			for (const auto &k : kinds) {
++				if (!q.isEmpty() && !k.name.contains(q, Qt::CaseInsensitive) &&
++				    !k.id.contains(q, Qt::CaseInsensitive))
++					continue;
++				auto *it = new QListWidgetItem(k.name, kList);
++				it->setData(Qt::UserRole, k.id);
++			}
++			if (kList->count() > 0)
++				kList->setCurrentRow(0);
++		};
++		refill(QString());
++		QObject::connect(qEdit, &QLineEdit::textChanged, &pick, refill);
++		pl->addWidget(kList, 1);
++
++		auto *customName = new QLineEdit(&pick);
++		customName->setPlaceholderText(QStringLiteral("Nombre personalizado (opcional)"));
++		pl->addWidget(customName);
++
++		auto *pb = new QHBoxLayout();
++		pb->addStretch(1);
++		auto *cBtn = new QPushButton(QStringLiteral("Cancelar"), &pick);
++		auto *okBtn = new QPushButton(QStringLiteral("Añadir filtro"), &pick);
++		okBtn->setDefault(true);
++		QObject::connect(cBtn, &QPushButton::clicked, &pick, &QDialog::reject);
++		QObject::connect(okBtn, &QPushButton::clicked, &pick, &QDialog::accept);
++		QObject::connect(kList, &QListWidget::itemDoubleClicked, &pick,
++				 [&pick](QListWidgetItem *) { pick.accept(); });
++		pb->addWidget(cBtn);
++		pb->addWidget(okBtn);
++		pl->addLayout(pb);
++
++		if (pick.exec() != QDialog::Accepted || !kList->currentItem())
++			return;
++		std::string kindId = kList->currentItem()->data(Qt::UserRole).toString().toStdString();
++		json req = {{"action", "add_filter"},
++			    {"source", pcName},
++			    {"typeId", kindId},
++			    {"name", customName->text().trimmed().toStdString()}};
++		std::string respRaw = JniPcRemoteCall("filter_action", req.dump().c_str());
++		json resp = json::parse(respRaw, nullptr, false);
++		reloadFilters(QString::fromStdString(resp.value("name", "")));
++	});
++
++	auto runSimpleFilterOp = [pcName, fltList, reloadFilters](const char *act) {
++		QListWidgetItem *cur = fltList->currentItem();
++		if (!cur)
++			return;
++		std::string fn = cur->data(Qt::UserRole).toString().toStdString();
++		json req = {{"action", act}, {"source", pcName}, {"filter", fn}};
++		JniPcRemoteCall("filter_action", req.dump().c_str());
++		reloadFilters(QString::fromStdString(fn));
++	};
++
++	QObject::connect(btnRem, &QPushButton::clicked, &dlg, [runSimpleFilterOp]() { runSimpleFilterOp("remove_filter"); });
++	QObject::connect(btnUp, &QPushButton::clicked, &dlg, [runSimpleFilterOp]() { runSimpleFilterOp("move_filter_up"); });
++	QObject::connect(btnDn, &QPushButton::clicked, &dlg, [runSimpleFilterOp]() { runSimpleFilterOp("move_filter_down"); });
++	QObject::connect(btnCopy, &QPushButton::clicked, &dlg, [runSimpleFilterOp]() { runSimpleFilterOp("copy_filter"); });
++	QObject::connect(btnReset, &QPushButton::clicked, &dlg, [runSimpleFilterOp]() { runSimpleFilterOp("reset_filter"); });
++	QObject::connect(btnPaste, &QPushButton::clicked, &dlg, [pcName, reloadFilters]() {
++		json req = {{"action", "paste_filter"}, {"source", pcName}};
++		std::string respRaw = JniPcRemoteCall("filter_action", req.dump().c_str());
++		json resp = json::parse(respRaw, nullptr, false);
++		reloadFilters(QString::fromStdString(resp.value("name", "")));
++	});
++
++	auto *foot = new QHBoxLayout();
++	foot->addStretch(1);
++	auto *closeBtn = new QPushButton(QStringLiteral("Cerrar"), &dlg);
++	QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
++	foot->addWidget(closeBtn);
++	root->addLayout(foot);
++
++	reloadFilters();
++	dlg.exec();
++}
++
++void AndroidPcRemoteQtOpenPropertiesDialog(QWidget *parent, obs_source_t *source)
++{
++	std::string pcName = ResolvePcSourceName(source);
++	if (pcName.empty())
++		return;
++
++	QDialog dlg(parent);
++	dlg.setWindowTitle(QStringLiteral("Propiedades OBS PC — %1").arg(QString::fromStdString(pcName)));
++	SizeDialogForAndroid(&dlg, 560, 460);
++	auto *lay = new QVBoxLayout(&dlg);
++
++	auto *scroll = new QScrollArea(&dlg);
++	scroll->setWidgetResizable(true);
++	auto *host = new QWidget(scroll);
++	auto *form = new QFormLayout(host);
++	scroll->setWidget(host);
++	lay->addWidget(scroll, 1);
++
++	PopulateDynamicPropertiesForm(host, form, pcName, "");
++
++	auto *foot = new QHBoxLayout();
++	auto *btnFilters = new QPushButton(QStringLiteral("Abrir Filtros (PC)..."), &dlg);
++	QObject::connect(btnFilters, &QPushButton::clicked, &dlg,
++			 [&dlg, source]() { AndroidPcRemoteQtOpenFiltersDialog(&dlg, source); });
++	auto *btnClose = new QPushButton(QStringLiteral("Cerrar"), &dlg);
++	QObject::connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::accept);
++	foot->addWidget(btnFilters);
++	foot->addStretch(1);
++	foot->addWidget(btnClose);
++	lay->addLayout(foot);
++
++	dlg.exec();
++}
++
++void AndroidPcRemoteQtOpenSettingsDialog(QWidget *parent)
++{
++	std::string raw = JniPcRemoteCall("settings");
++	json cur = json::parse(raw, nullptr, false);
++	if (cur.is_discarded() || !cur.value("ok", false)) {
++		QMessageBox::warning(parent, QStringLiteral("Ajustes OBS PC"),
++				     QStringLiteral("No se pudieron leer los ajustes del OBS Studio de PC."));
++		return;
++	}
++
++	QDialog dlg(parent);
++	dlg.setWindowTitle(QStringLiteral("Ajustes de OBS Studio de PC"));
++	SizeDialogForAndroid(&dlg, 620, 480);
++	auto *lay = new QVBoxLayout(&dlg);
++
++	auto *tabs = new QTabWidget(&dlg);
++	lay->addWidget(tabs, 1);
++
++	// Tab 1: Emisión
++	auto *streamTab = new QWidget(tabs);
++	auto *sf = new QFormLayout(streamTab);
++	auto *presetRow = new QHBoxLayout();
++	auto *serverEdit = new QLineEdit(QString::fromStdString(cur.value("server", "")), streamTab);
++	auto *keyEdit = new QLineEdit(QString::fromStdString(cur.value("key", "")), streamTab);
++	keyEdit->setEchoMode(QLineEdit::Password);
++
++	const std::pair<const char *, const char *> presets[] = {
++		{"YouTube", "rtmps://a.rtmps.youtube.com:443/live2"},
++		{"Twitch", "rtmps://live.twitch.tv:443/app"},
++		{"Facebook", "rtmps://live-api-s.facebook.com:443/rtmp/"},
++		{"Kick", "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app"},
++	};
++	for (const auto &pr : presets) {
++		auto *b = new QPushButton(QString::fromUtf8(pr.first), streamTab);
++		QString url = QString::fromUtf8(pr.second);
++		QObject::connect(b, &QPushButton::clicked, streamTab, [serverEdit, url]() { serverEdit->setText(url); });
++		presetRow->addWidget(b);
++	}
++	sf->addRow(QStringLiteral("Presets:"), presetRow);
++	sf->addRow(QStringLiteral("Servidor RTMP/RTMPS:"), serverEdit);
++	auto *keyRow = new QHBoxLayout();
++	keyRow->addWidget(keyEdit, 1);
++	auto *btnEye = new QPushButton(QStringLiteral("Mostrar"), streamTab);
++	btnEye->setCheckable(true);
++	QObject::connect(btnEye, &QPushButton::toggled, streamTab, [keyEdit](bool show) {
++		keyEdit->setEchoMode(show ? QLineEdit::Normal : QLineEdit::Password);
++	});
++	keyRow->addWidget(btnEye);
++	sf->addRow(QStringLiteral("Clave de transmisión:"), keyRow);
++	tabs->addTab(streamTab, QStringLiteral("Emisión (PC)"));
++
++	// Tab 2: Video
++	auto *videoTab = new QWidget(tabs);
++	auto *vf = new QFormLayout(videoTab);
++	auto *baseWSpin = new QSpinBox(videoTab);
++	auto *baseHSpin = new QSpinBox(videoTab);
++	auto *outWSpin = new QSpinBox(videoTab);
++	auto *outHSpin = new QSpinBox(videoTab);
++	for (auto *sp : {baseWSpin, baseHSpin, outWSpin, outHSpin})
++		sp->setRange(128, 7680);
++	baseWSpin->setValue(cur.value("baseW", 1920));
++	baseHSpin->setValue(cur.value("baseH", 1080));
++	outWSpin->setValue(cur.value("outW", 1920));
++	outHSpin->setValue(cur.value("outH", 1080));
++	auto *fpsSpin = new QSpinBox(videoTab);
++	fpsSpin->setRange(1, 240);
++	fpsSpin->setValue(cur.value("fps", 30));
++
++	auto *baseRow = new QHBoxLayout();
++	baseRow->addWidget(baseWSpin);
++	baseRow->addWidget(new QLabel(QStringLiteral("×"), videoTab));
++	baseRow->addWidget(baseHSpin);
++	auto *outRow = new QHBoxLayout();
++	outRow->addWidget(outWSpin);
++	outRow->addWidget(new QLabel(QStringLiteral("×"), videoTab));
++	outRow->addWidget(outHSpin);
++	vf->addRow(QStringLiteral("Lienzo Base (PC):"), baseRow);
++	vf->addRow(QStringLiteral("Resolución Salida (PC):"), outRow);
++	vf->addRow(QStringLiteral("FPS (PC):"), fpsSpin);
++	tabs->addTab(videoTab, QStringLiteral("Video (PC)"));
++
++	// Tab 3: Grabación, Perfil y Colección de escenas
++	auto *genTab = new QWidget(tabs);
++	auto *gf = new QFormLayout(genTab);
++	auto *recEdit = new QLineEdit(QString::fromStdString(cur.value("recPath", "")), genTab);
++	gf->addRow(QStringLiteral("Carpeta grabaciones (PC):"), recEdit);
++
++	auto *profCb = new QComboBox(genTab);
++	std::string curProf = cur.value("profile", "");
++	if (cur.contains("profiles") && cur["profiles"].is_array()) {
++		for (const auto &pr : cur["profiles"]) {
++			if (pr.is_string())
++				profCb->addItem(QString::fromStdString(pr.get<std::string>()));
++		}
++	}
++	if (!curProf.empty())
++		profCb->setCurrentText(QString::fromStdString(curProf));
++	gf->addRow(QStringLiteral("Perfil activo (PC):"), profCb);
++
++	auto *collCb = new QComboBox(genTab);
++	std::string curColl = cur.value("sceneCollection", "");
++	if (cur.contains("sceneCollections") && cur["sceneCollections"].is_array()) {
++		for (const auto &cl : cur["sceneCollections"]) {
++			if (cl.is_string())
++				collCb->addItem(QString::fromStdString(cl.get<std::string>()));
++		}
++	}
++	if (!curColl.empty())
++		collCb->setCurrentText(QString::fromStdString(curColl));
++	gf->addRow(QStringLiteral("Colección de escenas (PC):"), collCb);
++	tabs->addTab(genTab, QStringLiteral("Grabación / Perfil (PC)"));
++
++	auto *btns = new QHBoxLayout();
++	auto *btnLocal = new QPushButton(QStringLiteral("Ajustes locales Android..."), &dlg);
++	QObject::connect(btnLocal, &QPushButton::clicked, &dlg, [&dlg]() {
++		g_pc.localSettingsBypass.store(true, std::memory_order_release);
++		dlg.reject();
++		if (OBSBasic *main = OBSBasic::Get()) {
++			QMetaObject::invokeMethod(main, "on_action_Settings_triggered", Qt::QueuedConnection);
++		}
++	});
++	btns->addWidget(btnLocal);
++	btns->addStretch(1);
++	auto *btnCancel = new QPushButton(QStringLiteral("Cancelar"), &dlg);
++	auto *btnSave = new QPushButton(QStringLiteral("Aplicar en OBS PC"), &dlg);
++	btnSave->setDefault(true);
++	QObject::connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
++	QObject::connect(btnSave, &QPushButton::clicked, &dlg, [&]() {
++		json payload = {
++			{"server", serverEdit->text().trimmed().toStdString()},
++			{"key", keyEdit->text().trimmed().toStdString()},
++			{"baseW", baseWSpin->value()},
++			{"baseH", baseHSpin->value()},
++			{"outW", outWSpin->value()},
++			{"outH", outHSpin->value()},
++			{"fps", fpsSpin->value()},
++			{"recPath", recEdit->text().trimmed().toStdString()},
++			{"profile", profCb->currentText().toStdString()},
++			{"sceneCollection", collCb->currentText().toStdString()},
++		};
++		std::string respRaw = JniPcRemoteCall("save_settings", payload.dump().c_str());
++		json resp = json::parse(respRaw, nullptr, false);
++		if (!resp.is_discarded() && resp.value("ok", false)) {
++			g_pc.forceImmediatePoll.store(true, std::memory_order_release);
++			dlg.accept();
++		} else {
++			QMessageBox::warning(&dlg, QStringLiteral("Ajustes OBS PC"),
++					     QString::fromStdString(resp.value("error", std::string("No se pudo guardar en OBS PC."))));
++		}
++	});
++	btns->addWidget(btnCancel);
++	btns->addWidget(btnSave);
++	lay->addLayout(btns);
++
++	dlg.exec();
++}
+diff --git a/frontend/utility/android-pc-remote.hpp b/frontend/utility/android-pc-remote.hpp
+new file mode 100644
+index 0000000..a956c27
+--- /dev/null
++++ b/frontend/utility/android-pc-remote.hpp
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++
++#include <string>
++
++struct obs_source;
++typedef struct obs_source obs_source_t;
++class QWidget;
++
++bool AndroidPcRemoteQtActive();
++bool AndroidPcRemoteQtApplying();
++bool AndroidPcRemoteQtStreaming();
++bool AndroidPcRemoteQtRecording();
++bool AndroidPcRemoteQtConsumeLocalSettingsBypass();
++
++void AndroidPcRemoteQtOpenConnectDialog(QWidget *parent);
++void AndroidPcRemoteQtDisconnect(bool restoreLocalWorkspace = true);
++void AndroidPcRemoteQtShutdown();
++
++void AndroidPcRemoteQtToggleStream();
++void AndroidPcRemoteQtToggleRecord();
++void AndroidPcRemoteQtSetStudioMode(bool enabled);
++void AndroidPcRemoteQtTriggerTransition();
++void AndroidPcRemoteQtOnSceneActivated(const std::string &sceneName, bool isPreview);
++
++void AndroidPcRemoteQtAddScene(QWidget *parent);
++void AndroidPcRemoteQtRemoveScene(QWidget *parent, const std::string &sceneName);
++void AndroidPcRemoteQtAddSource(QWidget *parent);
++
++void AndroidPcRemoteQtOpenFiltersDialog(QWidget *parent, obs_source_t *source);
++void AndroidPcRemoteQtOpenPropertiesDialog(QWidget *parent, obs_source_t *source);
++void AndroidPcRemoteQtOpenSettingsDialog(QWidget *parent);
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+index ecc3704..86c9e63 100644
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -5777,20 +5777,127 @@ void InstallUndoButtonAndTouchDocks(QWidget *mainWindow)
+ 		ClampMainWindowToScreen(mw);
+ 	}
+ 
+-	// 2) Add "Deshacer" button right below "Ajustes" in the Controls dock
++	// 2) Add icon-only themed actions to sourcesToolbar + "Deshacer" below "Ajustes"
+ 	QTimer::singleShot(450, mainWindow, [mainWindow]() {
+ 		if (auto *sources = mainWindow->findChild<QToolBar *>(QStringLiteral("sourcesToolbar"))) {
+-			auto *crop = new QPushButton(QStringLiteral("Recortar"), sources);
+-            auto *capture = new QPushButton(QStringLiteral("Pantalla"), sources);
+-            capture->setToolTip(QStringLiteral("Solicitar permiso de captura de pantalla"));
+-            sources->addWidget(capture);
+-            QObject::connect(capture, &QPushButton::clicked, mainWindow, [] {
+-                QJniObject::callStaticMethod<void>("org/obsandroid/port/QtObsActivity", "requestScreenCapture", "()V");
+-            });
+-            crop->setObjectName(QStringLiteral("androidTouchCropButton"));
+-            crop->setMinimumHeight(44);
+-			sources->addWidget(crop);
+-			QObject::connect(crop, &QPushButton::clicked, mainWindow, [mainWindow]() { OpenAndroidTouchCrop(mainWindow); });
++			if (!sources->findChild<QAction *>(QStringLiteral("actionAndroidTouchCrop"))) {
++				auto sampleToolbarIconColor = [](QToolBar *) -> QColor {
++					const bool dark = App() ? App()->IsThemeDark() : true;
++					return dark ? QColor(0xfe, 0xfe, 0xfe) : QColor(0x22, 0x22, 0x22);
++				};
++				auto makeToolbarIcon = [](const QColor &color, bool isCrop) -> QIcon {
++					constexpr int kPx = 64;
++					QPixmap pm(kPx, kPx);
++					pm.fill(Qt::transparent);
++					pm.setDevicePixelRatio(4.0);
++					QPainter p(&pm);
++					p.setRenderHint(QPainter::Antialiasing, true);
++					QPen pen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
++					p.setPen(pen);
++					p.setBrush(Qt::NoBrush);
++					if (isCrop) {
++						// Standard crop symbol: interlocking top-right & bottom-left brackets
++						p.drawLine(QPointF(4.2, 1.5), QPointF(4.2, 11.8));
++						p.drawLine(QPointF(4.2, 11.8), QPointF(14.5, 11.8));
++						p.drawLine(QPointF(1.5, 4.2), QPointF(11.8, 4.2));
++						p.drawLine(QPointF(11.8, 4.2), QPointF(11.8, 14.5));
++					} else {
++						// Clean display/screen capture monitor symbol
++						p.drawRoundedRect(QRectF(1.5, 2.2, 13.0, 8.6), 1.4, 1.4);
++						p.drawLine(QPointF(8.0, 10.9), QPointF(8.0, 13.6));
++						p.drawLine(QPointF(4.8, 13.8), QPointF(11.2, 13.8));
++						p.setPen(Qt::NoPen);
++						p.setBrush(color);
++						p.drawEllipse(QPointF(8.0, 6.5), 1.55, 1.55);
++					}
++					p.end();
++					return QIcon(pm);
++				};
++
++				auto applyButtonBoxStyle = [](QToolButton *btn) {
++					if (!btn) return;
++					const bool dark = App() ? App()->IsThemeDark() : true;
++					btn->setStyleSheet(dark
++						? QStringLiteral(
++							"QToolButton { background-color: #1D1F26; border: 1px solid #3C404D; border-radius: 4px; }"
++							"QToolButton:hover { background-color: #323540; border-color: #5B6273; }"
++							"QToolButton:pressed { background-color: #284CB8; border-color: #476BD7; }")
++						: QStringLiteral(
++							"QToolButton { background-color: rgba(0, 0, 0, 0.08); border: 1px solid rgba(0, 0, 0, 0.18); border-radius: 4px; }"
++							"QToolButton:hover { background-color: rgba(0, 0, 0, 0.14); border-color: rgba(0, 0, 0, 0.30); }"
++							"QToolButton:pressed { background-color: rgba(40, 76, 184, 0.24); border-color: #284CB8; }"));
++				};
++
++				sources->addSeparator();
++				const QColor tint = sampleToolbarIconColor(sources);
++
++				auto *captureAct = new QAction(makeToolbarIcon(tint, false), QStringLiteral("Pantalla"), sources);
++				captureAct->setObjectName(QStringLiteral("actionAndroidScreenCapture"));
++				captureAct->setToolTip(QStringLiteral("Solicitar permiso de captura de pantalla"));
++				sources->addAction(captureAct);
++				QPointer<QToolButton> captureBtn = qobject_cast<QToolButton *>(sources->widgetForAction(captureAct));
++				if (captureBtn) {
++					captureBtn->setObjectName(QStringLiteral("androidScreenCaptureButton"));
++					captureBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
++					applyButtonBoxStyle(captureBtn);
++				}
++				QObject::connect(captureAct, &QAction::triggered, mainWindow, [] {
++					QJniObject::callStaticMethod<void>("org/obsandroid/port/QtObsActivity", "requestScreenCapture", "()V");
++				});
++
++				auto *cropAct = new QAction(makeToolbarIcon(tint, true), QStringLiteral("Recortar"), sources);
++				cropAct->setObjectName(QStringLiteral("actionAndroidTouchCrop"));
++				cropAct->setToolTip(QStringLiteral("Recortar fuente seleccionada"));
++				sources->addAction(cropAct);
++				QPointer<QToolButton> cropBtn = qobject_cast<QToolButton *>(sources->widgetForAction(cropAct));
++				if (cropBtn) {
++					cropBtn->setObjectName(QStringLiteral("androidTouchCropButton"));
++					cropBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
++					applyButtonBoxStyle(cropBtn);
++				}
++				QObject::connect(cropAct, &QAction::triggered, mainWindow, [mainWindow]() {
++					OpenAndroidTouchCrop(mainWindow);
++				});
++
++				// Keep icon tint and button highlight synced if the user switches Dark/Light OBS themes
++				class SourcesToolbarThemeSync : public QObject {
++				public:
++					QPointer<QToolBar> tb;
++					QPointer<QAction> capAct;
++					QPointer<QAction> crpAct;
++					QPointer<QToolButton> capBtn;
++					QPointer<QToolButton> crpBtn;
++					std::function<QColor(QToolBar *)> sample;
++					std::function<QIcon(const QColor &, bool)> make;
++					std::function<void(QToolButton *)> styleBtn;
++					SourcesToolbarThemeSync(QToolBar *t, QAction *c, QAction *r,
++								QToolButton *cb, QToolButton *rb,
++								std::function<QColor(QToolBar *)> s,
++								std::function<QIcon(const QColor &, bool)> m,
++								std::function<void(QToolButton *)> st)
++						: QObject(t), tb(t), capAct(c), crpAct(r), capBtn(cb), crpBtn(rb),
++						  sample(std::move(s)), make(std::move(m)), styleBtn(std::move(st))
++					{}
++					bool eventFilter(QObject *, QEvent *ev) override
++					{
++						if (ev->type() == QEvent::StyleChange || ev->type() == QEvent::PaletteChange ||
++						    ev->type() == QEvent::ApplicationPaletteChange) {
++							QTimer::singleShot(0, this, [this]() {
++								if (!tb || !capAct || !crpAct) return;
++								const QColor c = sample(tb);
++								capAct->setIcon(make(c, false));
++								crpAct->setIcon(make(c, true));
++								styleBtn(capBtn);
++								styleBtn(crpBtn);
++							});
++						}
++						return false;
++					}
++				};
++				sources->installEventFilter(new SourcesToolbarThemeSync(
++					sources, captureAct, cropAct, captureBtn, cropBtn,
++					sampleToolbarIconColor, makeToolbarIcon, applyButtonBoxStyle));
++			}
+ 		}
+ 		QDockWidget *ctrlDock = mainWindow->findChild<QDockWidget *>(QStringLiteral("controlsDock"));
+ 		QAction *undoAct = mainWindow->findChild<QAction *>(QStringLiteral("actionMainUndo"));
+@@ -10886,6 +10993,12 @@ void InstallAndroidToolsAndRemote(QWidget *mainWindow, QMenu *toolsMenu)
+ 			window->updateGeometry();
+ 		});
+ 
++		QAction *actPcRemote = menuOut->addAction(
++			QStringLiteral("Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)..."));
++		QObject::connect(actPcRemote, &QAction::triggered, mainWindow, [mainWindow]() {
++			AndroidPcRemoteQtOpenConnectDialog(mainWindow);
++		});
++
+ 		QAction *actRemote = menuOut->addAction(QStringLiteral("Control Remoto Web (QR)..."));
+ 		QObject::connect(actRemote, &QAction::triggered, mainWindow, []() {
+ 			if (void *h = FindAndroidJni()) {
+@@ -10946,6 +11059,16 @@ void InstallAndroidToolsAndRemote(QWidget *mainWindow, QMenu *toolsMenu)
+ 					fn();
+ 			}
+ 		});
++
++		QAction *actPip = menuSys->addAction(QStringLiteral("Vista Flotante PiP (Programa / Cámara)"));
++		QObject::connect(actPip, &QAction::triggered, mainWindow, []() {
++			if (void *h = FindAndroidJni()) {
++				using OpenPipFn = void (*)(int);
++				auto fn = reinterpret_cast<OpenPipFn>(dlsym(h, "obs_android_open_pip"));
++				if (fn)
++					fn(0);
++			}
++		});
+ 	}
+ }
+ 
+@@ -11874,8 +11997,8 @@ void RefreshMobileChromeState()
+ 	if (!g_mobileUi.active || !g_mobileUi.mw)
+ 		return;
+ 
+-	const bool streaming = obs_frontend_streaming_active();
+-	const bool recording = obs_frontend_recording_active();
++	const bool streaming = obs_frontend_streaming_active() || AndroidPcRemoteQtStreaming();
++	const bool recording = obs_frontend_recording_active() || AndroidPcRemoteQtRecording();
+ 	const bool studio = obs_frontend_preview_program_mode_active();
+ 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+ 
+@@ -12172,6 +12295,12 @@ void EnsureMobileChromeCreated(QMainWindow *mw)
+ 		});
+ 		g_mobileUi.btnStream = btnStream;
+ 
++		auto *btnPc = makeTopBtn(QStringLiteral("OBS PC"), 64);
++		btnPc->setToolTip(QStringLiteral("Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)"));
++		QObject::connect(btnPc, &QPushButton::clicked, mw, [mw]() {
++			AndroidPcRemoteQtOpenConnectDialog(mw);
++		});
++
+ 		auto *btnSettings = makeTopBtn(QStringLiteral("Ajustes"), 66);
+ 		QObject::connect(btnSettings, &QPushButton::clicked, mw, [mw]() {
+ 			if (auto *act = mw->findChild<QAction *>(QStringLiteral("action_Settings"))) {
+@@ -12186,6 +12315,7 @@ void EnsureMobileChromeCreated(QMainWindow *mw)
+ 		h->addStretch(1);
+ 		h->addWidget(badge);
+ 		h->addStretch(1);
++		h->addWidget(btnPc);
+ 		h->addWidget(btnStudio);
+ 		h->addWidget(btnRec);
+ 		h->addWidget(btnStream);
+diff --git a/frontend/widgets/OBSBasic.cpp b/frontend/widgets/OBSBasic.cpp
+index 2a33bcb..7f37755 100644
+--- a/frontend/widgets/OBSBasic.cpp
++++ b/frontend/widgets/OBSBasic.cpp
+@@ -1654,6 +1654,9 @@ void OBSBasic::close()
+ 
+ void OBSBasic::closeEvent(QCloseEvent *event)
+ {
++#ifdef __ANDROID__
++	AndroidPcRemoteQtShutdown();
++#endif
+ 	if (isClosePromptOpen() || isClosing()) {
+ 		return;
+ 	}
+diff --git a/frontend/widgets/OBSBasic.hpp b/frontend/widgets/OBSBasic.hpp
+index c1818c1..4e896e9 100644
+--- a/frontend/widgets/OBSBasic.hpp
++++ b/frontend/widgets/OBSBasic.hpp
+@@ -29,6 +29,9 @@
+ #include <utility/VCamConfig.hpp>
+ #include <utility/platform.hpp>
+ #include <utility/undo_stack.hpp>
++#ifdef __ANDROID__
++#include <utility/android-pc-remote.hpp>
++#endif
+ 
+ #include <obs-frontend-internal.hpp>
+ #include <obs.hpp>
+@@ -1688,6 +1691,13 @@ private:
+ 	void SetBroadcastFlowEnabled(bool enabled);
+ 
+ public:
++#ifdef __ANDROID__
++	void AndroidBeginPcRemoteWorkspace();
++	void AndroidEndPcRemoteWorkspace();
++	void AndroidReloadLocalCollectionAfterPcRemote();
++	void AndroidSyncPcRemoteStateUI(bool streaming, bool recording, bool studioMode,
++					const std::string &programScene, const std::string &previewScene);
++#endif
+ #ifdef YOUTUBE_ENABLED
+ 	void NewYouTubeAppDock();
+ 	void DeleteYouTubeAppDock();
+diff --git a/frontend/widgets/OBSBasicPreview.cpp b/frontend/widgets/OBSBasicPreview.cpp
+index 021c287..1c75bd0 100644
+--- a/frontend/widgets/OBSBasicPreview.cpp
++++ b/frontend/widgets/OBSBasicPreview.cpp
+@@ -6,9 +6,12 @@
+ #include "moc_OBSBasicPreview.cpp"
+ 
+ #ifdef __ANDROID__
++#include <QLabel>
++#include <QTimer>
+ #include <QTouchEvent>
+ #include <algorithm>
+ #include <cmath>
++#include <cstring>
+ #define HANDLE_RADIUS 4.0f
+ #define HANDLE_SEL_RADIUS 18.0f
+ #else
+@@ -633,56 +636,185 @@ void OBSBasicPreview::CancelSingleTouchDrag()
+ 	unsetCursor();
+ }
+ 
++OBSSource OBSBasicPreview::FindLockedAndroidCameraAtPos(obs_scene_t *scene, const vec2 &pos)
++{
++	if (!scene)
++		return OBSSource();
++
++	struct CamHitCtx {
++		vec2 pos;
++		obs_source_t *hitSource = nullptr;
++		obs_source_t *selectedLockedSource = nullptr;
++	} ctx{pos, nullptr, nullptr};
++
++	auto testItem = [](obs_scene_t *, obs_sceneitem_t *item, void *param) -> bool {
++		auto *c = static_cast<CamHitCtx *>(param);
++		if (!item || !obs_sceneitem_visible(item))
++			return true;
++
++		if (obs_sceneitem_is_group(item)) {
++			const bool groupLocked = obs_sceneitem_locked(item);
++			struct GroupCtx {
++				CamHitCtx *outer;
++				bool parentLocked;
++			} gctx{c, groupLocked};
++			obs_sceneitem_group_enum_items(
++				item,
++				[](obs_scene_t *, obs_sceneitem_t *sub, void *p) -> bool {
++					auto *gc = static_cast<GroupCtx *>(p);
++					if (!sub || !obs_sceneitem_visible(sub))
++						return true;
++					obs_source_t *src = obs_sceneitem_get_source(sub);
++					const char *id = src ? obs_source_get_id(src) : nullptr;
++					if (!id || std::strcmp(id, "android_camera") != 0)
++						return true;
++					if (!gc->parentLocked && !obs_sceneitem_locked(sub))
++						return true;
++					if (obs_sceneitem_selected(sub))
++						gc->outer->selectedLockedSource = src;
++					matrix4 transform, invTransform;
++					vec3 pos3, transformedPos, pos3_;
++					vec3_set(&pos3, gc->outer->pos.x, gc->outer->pos.y, 0.0f);
++					obs_sceneitem_get_box_transform(sub, &transform);
++					matrix4_inv(&invTransform, &transform);
++					vec3_transform(&transformedPos, &pos3, &invTransform);
++					vec3_transform(&pos3_, &transformedPos, &transform);
++					if (CloseFloat(pos3.x, pos3_.x) && CloseFloat(pos3.y, pos3_.y) &&
++					    transformedPos.x >= 0.0f && transformedPos.x <= 1.0f &&
++					    transformedPos.y >= 0.0f && transformedPos.y <= 1.0f) {
++						gc->outer->hitSource = src;
++					}
++					return true;
++				},
++				&gctx);
++			return true;
++		}
++
++		obs_source_t *src = obs_sceneitem_get_source(item);
++		const char *id = src ? obs_source_get_id(src) : nullptr;
++		if (!id || std::strcmp(id, "android_camera") != 0 || !obs_sceneitem_locked(item))
++			return true;
++
++		if (obs_sceneitem_selected(item))
++			c->selectedLockedSource = src;
++
++		matrix4 transform, invTransform;
++		vec3 pos3, transformedPos, pos3_;
++		vec3_set(&pos3, c->pos.x, c->pos.y, 0.0f);
++		obs_sceneitem_get_box_transform(item, &transform);
++		matrix4_inv(&invTransform, &transform);
++		vec3_transform(&transformedPos, &pos3, &invTransform);
++		vec3_transform(&pos3_, &transformedPos, &transform);
++		if (CloseFloat(pos3.x, pos3_.x) && CloseFloat(pos3.y, pos3_.y) &&
++		    transformedPos.x >= 0.0f && transformedPos.x <= 1.0f &&
++		    transformedPos.y >= 0.0f && transformedPos.y <= 1.0f) {
++			c->hitSource = src;
++		}
++		return true;
++	};
++
++	obs_scene_enum_items(scene, testItem, &ctx);
++	obs_source_t *chosen = ctx.hitSource ? ctx.hitSource : ctx.selectedLockedSource;
++	return chosen ? OBSSource(chosen) : OBSSource();
++}
++
++void OBSBasicPreview::ShowPinchZoomBadge(float zoom)
++{
++	if (!pinchZoomBadge) {
++		pinchZoomBadge = new QLabel(this);
++		pinchZoomBadge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
++		pinchZoomBadge->setAlignment(Qt::AlignCenter);
++		pinchZoomBadge->setStyleSheet(
++			"QLabel { background: rgba(15, 23, 42, 210); color: #F8FAFC; "
++			"border: 1px solid rgba(245, 158, 11, 200); border-radius: 12px; "
++			"padding: 4px 12px; font-weight: 700; font-size: 13px; }");
++	}
++	pinchZoomBadge->setText(QString("Zoom %1x").arg(zoom, 0, 'f', 1));
++	pinchZoomBadge->adjustSize();
++	int x = std::max(8, (width() - pinchZoomBadge->width()) / 2);
++	int y = 14;
++	pinchZoomBadge->move(x, y);
++	pinchZoomBadge->raise();
++	pinchZoomBadge->show();
++}
++
++void OBSBasicPreview::HidePinchZoomBadge()
++{
++	if (pinchZoomBadge)
++		pinchZoomBadge->hide();
++}
++
+ void OBSBasicPreview::BeginPinch(const QPointF &p0, const QPointF &p1)
+ {
+ 	pinchItems.clear();
++	pinchCameraSource = nullptr;
+ 	pinchActive = false;
+ 
+ 	OBSBasic *main = OBSBasic::Get();
+ 	OBSScene scene = main ? main->GetCurrentScene() : OBSScene();
+-	if (!scene || locked)
++	if (!scene)
+ 		return;
+ 
+ 	QPointF midQt = (p0 + p1) * 0.5;
+ 	vec2 midCanvas = WidgetPosToCanvas(midQt);
+ 
+-	auto collectSelected = [&](std::vector<OBSSceneItem> &out) {
+-		struct CollectCtx {
+-			std::vector<OBSSceneItem> *list;
+-		} ctx{&out};
+-		obs_scene_enum_items(
+-			scene,
+-			[](obs_scene_t *, obs_sceneitem_t *item, void *param) {
+-				auto *c = static_cast<CollectCtx *>(param);
+-				if (obs_sceneitem_selected(item) && !obs_sceneitem_locked(item) &&
+-				    obs_sceneitem_visible(item)) {
+-					c->list->emplace_back(item);
+-				}
+-				return true;
+-			},
+-			&ctx);
+-	};
+-
+ 	std::vector<OBSSceneItem> items;
+-	collectSelected(items);
+-
+-	// If nothing is selected yet, automatically select the source under the two fingers
+-	if (items.empty()) {
+-		OBSSceneItem hit = GetItemAtPos(midCanvas, false);
+-		if (hit && !obs_sceneitem_locked(hit)) {
++	if (!locked) {
++		auto collectSelected = [&](std::vector<OBSSceneItem> &out) {
++			struct CollectCtx {
++				std::vector<OBSSceneItem> *list;
++			} ctx{&out};
+ 			obs_scene_enum_items(
+ 				scene,
+-				[](obs_scene_t *, obs_sceneitem_t *it, void *p) {
+-					obs_sceneitem_select(it, it == static_cast<obs_sceneitem_t *>(p));
++				[](obs_scene_t *, obs_sceneitem_t *item, void *param) {
++					auto *c = static_cast<CollectCtx *>(param);
++					if (obs_sceneitem_selected(item) && !obs_sceneitem_locked(item) &&
++					    obs_sceneitem_visible(item)) {
++						c->list->emplace_back(item);
++					}
+ 					return true;
+ 				},
+-				(obs_sceneitem_t *)hit);
+-			items.push_back(hit);
++				&ctx);
++		};
++
++		collectSelected(items);
++
++		// If nothing is selected yet, automatically select the unlocked source under the two fingers
++		if (items.empty()) {
++			OBSSceneItem hit = GetItemAtPos(midCanvas, false);
++			if (hit && !obs_sceneitem_locked(hit)) {
++				obs_scene_enum_items(
++					scene,
++					[](obs_scene_t *, obs_sceneitem_t *it, void *p) {
++						obs_sceneitem_select(it, it == static_cast<obs_sceneitem_t *>(p));
++						return true;
++					},
++					(obs_sceneitem_t *)hit);
++				items.push_back(hit);
++			}
+ 		}
+ 	}
+ 
+-	if (items.empty())
++	if (items.empty()) {
++		// When the Android camera source is locked, pinch-to-zoom controls the camera lens zoom directly.
++		OBSSource lockedCam = FindLockedAndroidCameraAtPos(scene, midCanvas);
++		if (lockedCam) {
++			OBSDataAutoRelease s = obs_source_get_settings(lockedCam);
++			double curZ = s ? obs_data_get_double(s, "zoom") : 1.0;
++			if (!(curZ > 0.1))
++				curZ = 1.0;
++			pinchCameraSource = lockedCam;
++			pinchCameraStartZoom = float(std::clamp(curZ, 0.6, 10.0));
++			pinchCameraLastZoom = pinchCameraStartZoom;
++			float dx = float(p1.x() - p0.x());
++			float dy = float(p1.y() - p0.y());
++			pinchStartDist = std::max(12.0f, std::hypot(dx, dy));
++			pinchStartMidCanvas = midCanvas;
++			pinchActive = true;
++			ShowPinchZoomBadge(pinchCameraStartZoom);
++		}
+ 		return;
++	}
+ 
+ 	wrapper = obs_scene_save_transform_states(scene, true);
+ 	changed = false;
+@@ -709,7 +841,7 @@ void OBSBasicPreview::BeginPinch(const QPointF &p0, const QPointF &p1)
+ 
+ void OBSBasicPreview::UpdatePinch(const QPointF &p0, const QPointF &p1)
+ {
+-	if (!pinchActive || pinchItems.empty())
++	if (!pinchActive)
+ 		return;
+ 
+ 	float dx = float(p1.x() - p0.x());
+@@ -717,6 +849,24 @@ void OBSBasicPreview::UpdatePinch(const QPointF &p0, const QPointF &p1)
+ 	float curDist = std::max(4.0f, std::hypot(dx, dy));
+ 	float factor = std::clamp(curDist / std::max(12.0f, pinchStartDist), 0.08f, 12.0f);
+ 
++	if (pinchCameraSource) {
++		float nextZoom = std::clamp(pinchCameraStartZoom * factor, 0.6f, 10.0f);
++		nextZoom = std::round(nextZoom * 50.0f) / 50.0f; // 0.02x smooth precision
++		if (std::fabs(nextZoom - pinchCameraLastZoom) >= 0.02f) {
++			pinchCameraLastZoom = nextZoom;
++			OBSDataAutoRelease s = obs_source_get_settings(pinchCameraSource);
++			if (s) {
++				obs_data_set_double(s, "zoom", double(nextZoom));
++				obs_source_update(pinchCameraSource, s);
++			}
++			ShowPinchZoomBadge(nextZoom);
++		}
++		return;
++	}
++
++	if (pinchItems.empty())
++		return;
++
+ 	vec2 curMidCanvas = WidgetPosToCanvas((p0 + p1) * 0.5);
+ 	vec2 midDelta;
+ 	midDelta.x = curMidCanvas.x - pinchStartMidCanvas.x;
+@@ -762,6 +912,16 @@ void OBSBasicPreview::EndPinch()
+ 	if (!pinchActive)
+ 		return;
+ 
++	if (pinchCameraSource) {
++		pinchCameraSource = nullptr;
++		pinchActive = false;
++		QTimer::singleShot(650, this, [this]() {
++			if (!pinchCameraSource)
++				HidePinchZoomBadge();
++		});
++		return;
++	}
++
+ 	OBSBasic *main = OBSBasic::Get();
+ 	if (main && wrapper && changed) {
+ 		OBSDataAutoRelease rwrapper = obs_scene_save_transform_states(main->GetCurrentScene(), true);
+@@ -810,6 +970,8 @@ bool OBSBasicPreview::event(QEvent *ev)
+ 						obs_scene_load_transform_states(json);
+ 				}
+ 				pinchItems.clear();
++				pinchCameraSource = nullptr;
++				HidePinchZoomBadge();
+ 				wrapper = nullptr;
+ 				changed = false;
+ 				pinchActive = false;
+diff --git a/frontend/widgets/OBSBasicPreview.hpp b/frontend/widgets/OBSBasicPreview.hpp
+index 627a40e..bfedb4b 100644
+--- a/frontend/widgets/OBSBasicPreview.hpp
++++ b/frontend/widgets/OBSBasicPreview.hpp
+@@ -6,6 +6,8 @@
+ 
+ #include <mutex>
+ 
++class QLabel;
++
+ #define ITEM_LEFT (1 << 0)
+ #define ITEM_RIGHT (1 << 1)
+ #define ITEM_TOP (1 << 2)
+@@ -141,6 +143,10 @@ private:
+ 		vec2 startCenter;
+ 	};
+ 	std::vector<PinchItemState> pinchItems;
++	OBSSource pinchCameraSource;
++	float pinchCameraStartZoom = 1.0f;
++	float pinchCameraLastZoom = 1.0f;
++	QLabel *pinchZoomBadge = nullptr;
+ 	bool pinchActive = false;
+ 	bool touchSingleActive = false;
+ 	bool pinchCooldownUntilRelease = false;
+@@ -148,6 +154,9 @@ private:
+ 	vec2 pinchStartMidCanvas{};
+ 
+ 	static vec2 WidgetPosToCanvas(const QPointF &qtPos);
++	static OBSSource FindLockedAndroidCameraAtPos(obs_scene_t *scene, const vec2 &pos);
++	void ShowPinchZoomBadge(float zoom);
++	void HidePinchZoomBadge();
+ 	void CancelSingleTouchDrag();
+ 	void BeginPinch(const QPointF &p0, const QPointF &p1);
+ 	void UpdatePinch(const QPointF &p0, const QPointF &p1);
+diff --git a/frontend/widgets/OBSBasic_MainControls.cpp b/frontend/widgets/OBSBasic_MainControls.cpp
+index 97db563..4ccacf5 100644
+--- a/frontend/widgets/OBSBasic_MainControls.cpp
++++ b/frontend/widgets/OBSBasic_MainControls.cpp
+@@ -85,6 +85,12 @@ void OBSBasic::CreateInteractionWindow(obs_source_t *source)
+ 
+ void OBSBasic::CreatePropertiesWindow(obs_source_t *source)
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtOpenPropertiesDialog(this, source);
++		return;
++	}
++#endif
+ 	bool closed = true;
+ 	if (properties) {
+ 		closed = properties->close();
+@@ -101,6 +107,12 @@ void OBSBasic::CreatePropertiesWindow(obs_source_t *source)
+ 
+ void OBSBasic::CreateFiltersWindow(obs_source_t *source)
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtOpenFiltersDialog(this, source);
++		return;
++	}
++#endif
+ 	bool closed = true;
+ 	if (filters) {
+ 		closed = filters->close();
+@@ -197,6 +209,12 @@ void OBSBasic::on_actionRemux_triggered()
+ 
+ void OBSBasic::on_action_Settings_triggered()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive() && !AndroidPcRemoteQtConsumeLocalSettingsBypass()) {
++		AndroidPcRemoteQtOpenSettingsDialog(this);
++		return;
++	}
++#endif
+ 	static bool settings_already_executing = false;
+ 
+ 	/* Do not load settings window if inside of a temporary event loop
+diff --git a/frontend/widgets/OBSBasic_Recording.cpp b/frontend/widgets/OBSBasic_Recording.cpp
+index de75ccd..cda6095 100644
+--- a/frontend/widgets/OBSBasic_Recording.cpp
++++ b/frontend/widgets/OBSBasic_Recording.cpp
+@@ -28,6 +28,7 @@
+ #include <QFileInfo>
+ #ifdef __ANDROID__
+ #include <dlfcn.h>
++#include <util/platform-android.h>
+ #endif
+ 
+ void OBSBasic::on_actionShow_Recordings_triggered()
+@@ -115,6 +116,12 @@ void OBSBasic::AutoRemux(QString input, bool no_show)
+ 
+ void OBSBasic::StartRecording()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtToggleRecord();
++		return;
++	}
++#endif
+ 	if (outputHandler->RecordingActive()) {
+ 		return;
+ 	}
+@@ -136,6 +143,15 @@ void OBSBasic::StartRecording()
+ 
+ 	SaveProject();
+ 
++#ifdef __ANDROID__
++    // Auto-remux needs the original pathname. Keep staging for containers that
++    // will be remuxed, rather than losing access to a write-only SAF document.
++    const bool advanced = astrcmpi(config_get_string(Config(), "Output", "Mode"), "Advanced") == 0;
++    const bool custom = advanced && astrcmpi(config_get_string(Config(), "AdvOut", "RecType"), "FFmpeg") == 0;
++    const char *format = config_get_string(Config(), advanced ? "AdvOut" : "SimpleOutput", "RecFormat2");
++    const bool mp4 = format && strstr(format, "mp4");
++    obs_android_set_recording_direct_enabled(custom || mp4 || !config_get_bool(Config(), "Video", "AutoRemux"));
++#endif
+ 	outputHandler->StartRecording();
+ }
+ 
+@@ -153,6 +169,12 @@ void OBSBasic::RecordStopping()
+ 
+ void OBSBasic::StopRecording()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtToggleRecord();
++		return;
++	}
++#endif
+ 	SaveProject();
+ 
+ 	if (outputHandler->RecordingActive()) {
+@@ -280,6 +302,12 @@ void OBSBasic::RecordingFileChanged(QString lastRecordingPath)
+ 
+ void OBSBasic::RecordActionTriggered()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtToggleRecord();
++		return;
++	}
++#endif
+ 	if (outputHandler->RecordingActive()) {
+ 		bool confirm = config_get_bool(App()->GetUserConfig(), "BasicWindow", "WarnBeforeStoppingRecord");
+ 
+diff --git a/frontend/widgets/OBSBasic_SceneCollections.cpp b/frontend/widgets/OBSBasic_SceneCollections.cpp
+index 3b585dd..156c99e 100644
+--- a/frontend/widgets/OBSBasic_SceneCollections.cpp
++++ b/frontend/widgets/OBSBasic_SceneCollections.cpp
+@@ -1640,6 +1640,11 @@ void OBSBasic::SaveProject()
+ 
+ void OBSBasic::SaveProjectDeferred()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		return;
++	}
++#endif
+ 	if (disableSaving) {
+ 		return;
+ 	}
+@@ -1806,3 +1811,79 @@ void OBSBasic::on_actionShowMissingFiles_triggered()
+ 	obs_enum_all_sources(cb_sources, files);
+ 	ShowMissingFilesDialog(files);
+ }
++
++#ifdef __ANDROID__
++void OBSBasic::AndroidBeginPcRemoteWorkspace()
++{
++	SaveProjectNow();
++	ClearSceneData();
++	InitDefaultTransitions();
++}
++
++void OBSBasic::AndroidEndPcRemoteWorkspace()
++{
++	ClearSceneData();
++}
++
++void OBSBasic::AndroidReloadLocalCollectionAfterPcRemote()
++{
++	try {
++		OBS::SceneCollection &currentCollection = GetCurrentSceneCollection();
++		Load(currentCollection);
++	} catch (const std::exception &err) {
++		blog(LOG_WARNING, "AndroidReloadLocalCollectionAfterPcRemote: %s", err.what());
++	}
++	if (QPushButton *sb = findChild<QPushButton *>(QStringLiteral("streamButton"))) {
++		setClasses(sb, "");
++		sb->setText(QTStr("Basic.Main.StartStreaming"));
++		sb->setChecked(false);
++	}
++	if (QPushButton *rb = findChild<QPushButton *>(QStringLiteral("recordButton"))) {
++		setClasses(rb, "");
++		rb->setText(QTStr("Basic.Main.StartRecording"));
++		rb->setChecked(false);
++	}
++}
++
++void OBSBasic::AndroidSyncPcRemoteStateUI(bool streaming, bool recording, bool studioMode,
++					  const std::string &progSceneName, const std::string &prevSceneName)
++{
++	if (QPushButton *sb = findChild<QPushButton *>(QStringLiteral("streamButton"))) {
++		setClasses(sb, streaming ? "state-active" : "");
++		sb->setText(streaming ? QStringLiteral("Detener transmisión (PC)")
++				      : QStringLiteral("Iniciar transmisión (PC)"));
++		sb->setChecked(streaming);
++	}
++	if (QPushButton *rb = findChild<QPushButton *>(QStringLiteral("recordButton"))) {
++		setClasses(rb, recording ? "state-active" : "");
++		rb->setText(recording ? QStringLiteral("Detener grabación (PC)")
++				      : QStringLiteral("Iniciar grabación (PC)"));
++		rb->setChecked(recording);
++	}
++	if (IsPreviewProgramMode() != studioMode) {
++		SetPreviewProgramMode(studioMode);
++	}
++	if (studioMode) {
++		if (!progSceneName.empty()) {
++			OBSSourceAutoRelease prog = obs_get_source_by_name(progSceneName.c_str());
++			if (prog && obs_scene_from_source(prog)) {
++				OBSSource curProg = OBSGetStrongRef(programScene);
++				if (curProg != prog) {
++					TransitionToScene(OBSSource(prog.Get()), true);
++				}
++			}
++		}
++		if (!prevSceneName.empty()) {
++			OBSSourceAutoRelease prev = obs_get_source_by_name(prevSceneName.c_str());
++			if (prev && obs_scene_from_source(prev) && GetCurrentSceneSource() != prev) {
++				SetCurrentScene(OBSSource(prev.Get()), true);
++			}
++		}
++	} else if (!progSceneName.empty()) {
++		OBSSourceAutoRelease prog = obs_get_source_by_name(progSceneName.c_str());
++		if (prog && obs_scene_from_source(prog) && GetCurrentSceneSource() != prog) {
++			SetCurrentScene(OBSSource(prog.Get()), true);
++		}
++	}
++}
++#endif
+diff --git a/frontend/widgets/OBSBasic_SceneItems.cpp b/frontend/widgets/OBSBasic_SceneItems.cpp
+index 14229d5..a0e661e 100644
+--- a/frontend/widgets/OBSBasic_SceneItems.cpp
++++ b/frontend/widgets/OBSBasic_SceneItems.cpp
+@@ -836,6 +836,12 @@ void OBSBasic::AddSourceDialog()
+ 
+ void OBSBasic::on_actionAddSource_triggered()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtAddSource(this);
++		return;
++	}
++#endif
+ 	AddSourceDialog();
+ }
+ 
+diff --git a/frontend/widgets/OBSBasic_Scenes.cpp b/frontend/widgets/OBSBasic_Scenes.cpp
+index fdc1c34..e191602 100644
+--- a/frontend/widgets/OBSBasic_Scenes.cpp
++++ b/frontend/widgets/OBSBasic_Scenes.cpp
+@@ -663,6 +663,12 @@ void OBSBasic::GridActionClicked()
+ 
+ void OBSBasic::on_actionAddScene_triggered()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtAddScene(this);
++		return;
++	}
++#endif
+ 	string name;
+ 	QString format{QTStr("Basic.Main.DefaultSceneName.Text")};
+ 
+@@ -714,6 +720,16 @@ void OBSBasic::on_actionAddScene_triggered()
+ 
+ void OBSBasic::on_actionRemoveScene_triggered()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		OBSSource cur = GetCurrentSceneSource();
++		const char *nm = cur ? obs_source_get_name(cur) : nullptr;
++		if (nm && *nm) {
++			AndroidPcRemoteQtRemoveScene(this, nm);
++		}
++		return;
++	}
++#endif
+ 	RemoveSelectedScene();
+ }
+ 
+diff --git a/frontend/widgets/OBSBasic_Streaming.cpp b/frontend/widgets/OBSBasic_Streaming.cpp
+index a771603..3a2a8cc 100644
+--- a/frontend/widgets/OBSBasic_Streaming.cpp
++++ b/frontend/widgets/OBSBasic_Streaming.cpp
+@@ -54,6 +54,12 @@ void OBSBasic::DisplayStreamStartError()
+ 
+ void OBSBasic::StartStreaming()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtToggleStream();
++		return;
++	}
++#endif
+ 	if (outputHandler->StreamingActive()) {
+ 		return;
+ 	}
+@@ -148,6 +154,12 @@ void OBSBasic::StartStreamingFromAndroidOverlay()
+ 
+ void OBSBasic::StopStreaming()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtToggleStream();
++		return;
++	}
++#endif
+ 	SaveProject();
+ 
+ 	if (outputHandler->StreamingActive()) {
+@@ -409,6 +421,12 @@ void OBSBasic::StreamingStop(int code, QString last_error)
+ 
+ void OBSBasic::StreamActionTriggered()
+ {
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive()) {
++		AndroidPcRemoteQtToggleStream();
++		return;
++	}
++#endif
+ 	if (outputHandler->StreamingActive()) {
+ 		bool confirm = config_get_bool(App()->GetUserConfig(), "BasicWindow", "WarnBeforeStoppingStream");
+ 
+diff --git a/frontend/widgets/OBSBasic_StudioMode.cpp b/frontend/widgets/OBSBasic_StudioMode.cpp
+index f1d8cbb..7d31c75 100644
+--- a/frontend/widgets/OBSBasic_StudioMode.cpp
++++ b/frontend/widgets/OBSBasic_StudioMode.cpp
+@@ -207,6 +207,11 @@ void OBSBasic::SetPreviewProgramMode(bool enabled)
+ 	}
+ 
+ 	os_atomic_set_bool(&previewProgramMode, enabled);
++#ifdef __ANDROID__
++	if (AndroidPcRemoteQtActive() && !AndroidPcRemoteQtApplying()) {
++		AndroidPcRemoteQtSetStudioMode(enabled);
++	}
++#endif
+ 	emit PreviewProgramModeChanged(enabled);
+ 
+ 	if (IsPreviewProgramMode()) {
+diff --git a/frontend/widgets/OBSBasic_Transitions.cpp b/frontend/widgets/OBSBasic_Transitions.cpp
+index c8be16e..96607af 100644
+--- a/frontend/widgets/OBSBasic_Transitions.cpp
++++ b/frontend/widgets/OBSBasic_Transitions.cpp
+@@ -307,6 +307,11 @@ void OBSBasic::TransitionToScene(OBSSource source, bool force, bool quickTransit
+ 	}
+ 
+ 	if (usingPreviewProgram) {
++#ifdef __ANDROID__
++		if (AndroidPcRemoteQtActive() && !AndroidPcRemoteQtApplying() && !force) {
++			AndroidPcRemoteQtTriggerTransition();
++		}
++#endif
+ 		if (!tBarActive) {
+ 			lastProgramScene = programScene;
+ 		}
+diff --git a/libobs-opengl/gl-subsystem.c b/libobs-opengl/gl-subsystem.c
+index d8e97c5..d2c5df5 100644
+--- a/libobs-opengl/gl-subsystem.c
++++ b/libobs-opengl/gl-subsystem.c
+@@ -1601,8 +1601,9 @@ bool device_p010_available(gs_device_t *device)
+ {
+ 	UNUSED_PARAMETER(device);
+ #ifdef __ANDROID__
+-    extern bool gl_android_has_extension(const char *extension);
+-    return gl_android_has_extension("GL_EXT_texture_norm16");
++	extern bool gl_android_has_extension(const char *extension);
++	return gl_android_has_extension("GL_EXT_texture_norm16") &&
++	       gl_android_has_extension("GL_EXT_color_buffer_float");
+ #elif defined(_WIN32)
+ 	return false;
+ #else
+diff --git a/libobs/audio-monitoring/android/aaudio-monitoring.c b/libobs/audio-monitoring/android/aaudio-monitoring.c
+new file mode 100644
+index 0000000..da66663
+--- /dev/null
++++ b/libobs/audio-monitoring/android/aaudio-monitoring.c
+@@ -0,0 +1,383 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include <obs-internal.h>
++#include <media-io/audio-resampler.h>
++#include <util/platform.h>
++#include <aaudio/AAudio.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define AAM_RING_FRAMES 8192u
++#define AAM_RING_MASK (AAM_RING_FRAMES - 1u)
++
++struct audio_monitor {
++	obs_source_t *source;
++	AAudioStream *stream;
++	audio_resampler_t *resampler;
++	int32_t obs_rate;
++	int32_t stream_rate;
++	int32_t device_id;
++	bool ignore;
++	bool callback_registered;
++	bool thread_started;
++
++	atomic_bool stop_worker;
++	atomic_bool disconnected;
++	atomic_bool stream_ready;
++	atomic_uint write_pos;
++	atomic_uint read_pos;
++
++	pthread_mutex_t ctrl_mutex;
++	pthread_cond_t ctrl_cond;
++	pthread_mutex_t resampler_mutex;
++	pthread_t worker;
++
++	float ring[AAM_RING_FRAMES * 2];
++};
++
++bool obs_audio_monitoring_available(void)
++{
++	return true;
++}
++
++void obs_enum_audio_monitoring_devices(obs_enum_audio_device_cb cb, void *data)
++{
++	if (!cb)
++		return;
++	cb(data, "Predeterminado (AAudio)", "default");
++}
++
++bool devices_match(const char *id1, const char *id2)
++{
++	if (!id1 || !id2)
++		return false;
++	return strcmp(id1, id2) == 0;
++}
++
++static aaudio_data_callback_result_t aam_data_cb(AAudioStream *stream, void *user_data, void *audio_data,
++						 int32_t num_frames)
++{
++	UNUSED_PARAMETER(stream);
++	struct audio_monitor *m = user_data;
++	float *out = audio_data;
++	if (!m || !out || num_frames <= 0)
++		return AAUDIO_CALLBACK_RESULT_CONTINUE;
++
++	const uint32_t w = atomic_load_explicit(&m->write_pos, memory_order_acquire);
++	const uint32_t r = atomic_load_explicit(&m->read_pos, memory_order_relaxed);
++	const uint32_t avail = w - r;
++	const uint32_t want = (uint32_t)num_frames;
++	const uint32_t to_read = avail < want ? avail : want;
++
++	for (uint32_t i = 0; i < to_read; ++i) {
++		const uint32_t idx = ((r + i) & AAM_RING_MASK) * 2u;
++		float l = m->ring[idx];
++		float rch = m->ring[idx + 1u];
++		if (l > 1.0f)
++			l = 1.0f;
++		else if (l < -1.0f)
++			l = -1.0f;
++		if (rch > 1.0f)
++			rch = 1.0f;
++		else if (rch < -1.0f)
++			rch = -1.0f;
++		out[i * 2u] = l;
++		out[i * 2u + 1u] = rch;
++	}
++	if (to_read < want) {
++		memset(out + to_read * 2u, 0, (size_t)(want - to_read) * 2u * sizeof(float));
++	}
++	atomic_store_explicit(&m->read_pos, r + to_read, memory_order_release);
++	return AAUDIO_CALLBACK_RESULT_CONTINUE;
++}
++
++static void aam_error_cb(AAudioStream *stream, void *user_data, aaudio_result_t error)
++{
++	UNUSED_PARAMETER(stream);
++	UNUSED_PARAMETER(error);
++	struct audio_monitor *m = user_data;
++	if (!m)
++		return;
++	atomic_store_explicit(&m->disconnected, true, memory_order_release);
++	pthread_mutex_lock(&m->ctrl_mutex);
++	pthread_cond_signal(&m->ctrl_cond);
++	pthread_mutex_unlock(&m->ctrl_mutex);
++}
++
++static void aam_close_stream(struct audio_monitor *m)
++{
++	atomic_store_explicit(&m->stream_ready, false, memory_order_release);
++	if (m->stream) {
++		AAudioStream_requestStop(m->stream);
++		AAudioStream_close(m->stream);
++		m->stream = NULL;
++	}
++	uint32_t w = atomic_load_explicit(&m->write_pos, memory_order_acquire);
++	atomic_store_explicit(&m->read_pos, w, memory_order_release);
++}
++
++static bool aam_open_stream(struct audio_monitor *m)
++{
++	aam_close_stream(m);
++
++	AAudioStreamBuilder *builder = NULL;
++	if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder)
++		return false;
++
++	AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
++	AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
++	AAudioStreamBuilder_setChannelCount(builder, 2);
++	AAudioStreamBuilder_setSampleRate(builder, m->obs_rate);
++	AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
++	AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
++	AAudioStreamBuilder_setAllowedCapturePolicy(builder, AAUDIO_ALLOW_CAPTURE_BY_NONE);
++	if (m->device_id > 0)
++		AAudioStreamBuilder_setDeviceId(builder, m->device_id);
++	AAudioStreamBuilder_setDataCallback(builder, aam_data_cb, m);
++	AAudioStreamBuilder_setErrorCallback(builder, aam_error_cb, m);
++
++	AAudioStream *s = NULL;
++	aaudio_result_t res = AAudioStreamBuilder_openStream(builder, &s);
++	AAudioStreamBuilder_delete(builder);
++	if (res != AAUDIO_OK || !s) {
++		blog(LOG_WARNING, "[aaudio-monitoring] openStream failed: %d", (int)res);
++		return false;
++	}
++
++	int32_t actual_rate = AAudioStream_getSampleRate(s);
++	if (actual_rate <= 0)
++		actual_rate = m->obs_rate;
++	if (actual_rate != m->stream_rate || !m->resampler) {
++		const struct audio_output_info *info = audio_output_get_info(obs->audio.audio);
++		struct resample_info from = {
++			.samples_per_sec = info ? info->samples_per_sec : (uint32_t)m->obs_rate,
++			.format = AUDIO_FORMAT_FLOAT_PLANAR,
++			.speakers = info ? info->speakers : SPEAKERS_STEREO,
++		};
++		struct resample_info to = {
++			.samples_per_sec = (uint32_t)actual_rate,
++			.format = AUDIO_FORMAT_FLOAT,
++			.speakers = SPEAKERS_STEREO,
++		};
++		audio_resampler_t *next = audio_resampler_create(&to, &from);
++		pthread_mutex_lock(&m->resampler_mutex);
++		audio_resampler_t *old = m->resampler;
++		m->resampler = next;
++		m->stream_rate = actual_rate;
++		pthread_mutex_unlock(&m->resampler_mutex);
++		if (old)
++			audio_resampler_destroy(old);
++	}
++
++	int32_t burst = AAudioStream_getFramesPerBurst(s);
++	int32_t cap = AAudioStream_getBufferCapacityInFrames(s);
++	if (burst > 0 && cap > 0) {
++		int32_t target = burst * 2;
++		if (target > cap)
++			target = cap;
++		AAudioStream_setBufferSizeInFrames(s, target);
++	}
++
++	uint32_t w = atomic_load_explicit(&m->write_pos, memory_order_acquire);
++	atomic_store_explicit(&m->read_pos, w, memory_order_release);
++	atomic_store_explicit(&m->disconnected, false, memory_order_release);
++
++	res = AAudioStream_requestStart(s);
++	if (res != AAUDIO_OK) {
++		blog(LOG_WARNING, "[aaudio-monitoring] requestStart failed: %d", (int)res);
++		AAudioStream_close(s);
++		return false;
++	}
++
++	m->stream = s;
++	atomic_store_explicit(&m->stream_ready, true, memory_order_release);
++	blog(LOG_INFO, "[aaudio-monitoring] Started AAudio monitoring for '%s' (%d Hz -> %d Hz)",
++	     obs_source_get_name(m->source), m->obs_rate, m->stream_rate);
++	return true;
++}
++
++static void *aam_worker(void *param)
++{
++	struct audio_monitor *m = param;
++	os_set_thread_name("obs aaudio-mon");
++
++	while (!atomic_load_explicit(&m->stop_worker, memory_order_acquire)) {
++		bool need_open = !m->stream || atomic_load_explicit(&m->disconnected, memory_order_acquire);
++		if (need_open) {
++			aam_open_stream(m);
++		}
++
++		struct timespec ts;
++		clock_gettime(CLOCK_REALTIME, &ts);
++		long add_ms = m->stream ? 1000L : 400L;
++		ts.tv_sec += add_ms / 1000L;
++		ts.tv_nsec += (add_ms % 1000L) * 1000000L;
++		if (ts.tv_nsec >= 1000000000L) {
++			ts.tv_sec += 1;
++			ts.tv_nsec -= 1000000000L;
++		}
++
++		pthread_mutex_lock(&m->ctrl_mutex);
++		if (!atomic_load_explicit(&m->stop_worker, memory_order_acquire) &&
++		    !atomic_load_explicit(&m->disconnected, memory_order_acquire)) {
++			pthread_cond_timedwait(&m->ctrl_cond, &m->ctrl_mutex, &ts);
++		}
++		pthread_mutex_unlock(&m->ctrl_mutex);
++	}
++
++	aam_close_stream(m);
++	return NULL;
++}
++
++static void aam_on_audio(void *param, obs_source_t *source, const struct audio_data *audio_data, bool muted)
++{
++	struct audio_monitor *m = param;
++	if (!m || !audio_data || !audio_data->frames || muted)
++		return;
++	if (os_atomic_load_long(&source->activate_refs) == 0)
++		return;
++	if (!atomic_load_explicit(&m->stream_ready, memory_order_acquire))
++		return;
++	if (pthread_mutex_trylock(&m->resampler_mutex) != 0)
++		return;
++	if (!m->resampler) {
++		pthread_mutex_unlock(&m->resampler_mutex);
++		return;
++	}
++
++	uint8_t *resample_data[MAX_AV_PLANES] = {0};
++	uint32_t resample_frames = 0;
++	uint64_t ts_offset = 0;
++	bool ok = audio_resampler_resample(m->resampler, resample_data, &resample_frames, &ts_offset,
++					   (const uint8_t *const *)audio_data->data, (uint32_t)audio_data->frames);
++	if (!ok || !resample_frames || !resample_data[0]) {
++		pthread_mutex_unlock(&m->resampler_mutex);
++		return;
++	}
++
++	const float *src = (const float *)resample_data[0];
++	const float vol = source->user_volume;
++	const uint32_t w = atomic_load_explicit(&m->write_pos, memory_order_relaxed);
++	const uint32_t r = atomic_load_explicit(&m->read_pos, memory_order_acquire);
++	const uint32_t free_frames = AAM_RING_FRAMES - (w - r);
++	const uint32_t to_write = resample_frames < free_frames ? resample_frames : free_frames;
++
++	for (uint32_t i = 0; i < to_write; ++i) {
++		const uint32_t idx = ((w + i) & AAM_RING_MASK) * 2u;
++		m->ring[idx] = src[i * 2u] * vol;
++		m->ring[idx + 1u] = src[i * 2u + 1u] * vol;
++	}
++	atomic_store_explicit(&m->write_pos, w + to_write, memory_order_release);
++	pthread_mutex_unlock(&m->resampler_mutex);
++}
++
++static bool aam_init(struct audio_monitor *m, obs_source_t *source)
++{
++	m->source = source;
++	const struct audio_output_info *info = obs && obs->audio.audio ? audio_output_get_info(obs->audio.audio) : NULL;
++	m->obs_rate = (info && info->samples_per_sec >= 8000 && info->samples_per_sec <= 96000)
++			      ? (int32_t)info->samples_per_sec
++			      : 48000;
++	m->device_id = 0;
++	const char *dev_id = obs->audio.monitoring_device_id;
++	if (dev_id && strcmp(dev_id, "default") != 0 && strcmp(dev_id, "does_not_exist") != 0) {
++		int parsed = atoi(dev_id);
++		if (parsed > 0)
++			m->device_id = parsed;
++	}
++	if (dev_id && strcmp(dev_id, "does_not_exist") == 0) {
++		m->ignore = true;
++		return true;
++	}
++
++	pthread_mutex_init(&m->ctrl_mutex, NULL);
++	pthread_cond_init(&m->ctrl_cond, NULL);
++	pthread_mutex_init(&m->resampler_mutex, NULL);
++	atomic_init(&m->stop_worker, false);
++	atomic_init(&m->disconnected, false);
++	atomic_init(&m->stream_ready, false);
++	atomic_init(&m->write_pos, 0);
++	atomic_init(&m->read_pos, 0);
++
++	if (pthread_create(&m->worker, NULL, aam_worker, m) != 0) {
++		pthread_mutex_destroy(&m->resampler_mutex);
++		pthread_cond_destroy(&m->ctrl_cond);
++		pthread_mutex_destroy(&m->ctrl_mutex);
++		return false;
++	}
++	m->thread_started = true;
++	return true;
++}
++
++static void aam_init_final(struct audio_monitor *m)
++{
++	if (!m || m->ignore)
++		return;
++	obs_source_add_audio_capture_callback(m->source, aam_on_audio, m);
++	m->callback_registered = true;
++}
++
++static void aam_free_contents(struct audio_monitor *m)
++{
++	if (!m)
++		return;
++	if (m->callback_registered && m->source) {
++		obs_source_remove_audio_capture_callback(m->source, aam_on_audio, m);
++		m->callback_registered = false;
++	}
++	if (m->thread_started) {
++		atomic_store_explicit(&m->stop_worker, true, memory_order_release);
++		pthread_mutex_lock(&m->ctrl_mutex);
++		pthread_cond_signal(&m->ctrl_cond);
++		pthread_mutex_unlock(&m->ctrl_mutex);
++		pthread_join(m->worker, NULL);
++		m->thread_started = false;
++		pthread_mutex_destroy(&m->resampler_mutex);
++		pthread_cond_destroy(&m->ctrl_cond);
++		pthread_mutex_destroy(&m->ctrl_mutex);
++	}
++	if (m->resampler) {
++		audio_resampler_destroy(m->resampler);
++		m->resampler = NULL;
++	}
++}
++
++struct audio_monitor *audio_monitor_create(obs_source_t *source)
++{
++	struct audio_monitor *out = bzalloc(sizeof(*out));
++	if (!aam_init(out, source)) {
++		aam_free_contents(out);
++		bfree(out);
++		return NULL;
++	}
++
++	pthread_mutex_lock(&obs->audio.monitoring_mutex);
++	da_push_back(obs->audio.monitors, &out);
++	pthread_mutex_unlock(&obs->audio.monitoring_mutex);
++
++	aam_init_final(out);
++	return out;
++}
++
++void audio_monitor_reset(struct audio_monitor *monitor)
++{
++	if (!monitor)
++		return;
++	obs_source_t *source = monitor->source;
++	aam_free_contents(monitor);
++	memset(monitor, 0, sizeof(*monitor));
++	if (aam_init(monitor, source))
++		aam_init_final(monitor);
++}
++
++void audio_monitor_destroy(struct audio_monitor *monitor)
++{
++	if (!monitor)
++		return;
++	aam_free_contents(monitor);
++	pthread_mutex_lock(&obs->audio.monitoring_mutex);
++	da_erase_item(obs->audio.monitors, &monitor);
++	pthread_mutex_unlock(&obs->audio.monitoring_mutex);
++	bfree(monitor);
++}
+diff --git a/libobs/cmake/os-android.cmake b/libobs/cmake/os-android.cmake
+index 1a56684..94fe3b6 100644
+--- a/libobs/cmake/os-android.cmake
++++ b/libobs/cmake/os-android.cmake
+@@ -4,10 +4,10 @@ target_sources(libobs PRIVATE
+   obs-android-performance.c
+   util/platform-android.c util/platform-android.h
+   util/platform-nix.c util/pipe-posix.c util/threading-posix.c
+-  audio-monitoring/null/null-audio-monitoring.c)
+-target_link_libraries(libobs PRIVATE android log dl m EGL GLESv3)
++  audio-monitoring/android/aaudio-monitoring.c)
++target_link_libraries(libobs PRIVATE android aaudio log dl m EGL GLESv3)
+ # FFmpeg static archives expose these dependencies to their final consumer.
+ target_link_libraries(libobs PRIVATE ZLIB::ZLIB)
+ target_link_options(libobs PRIVATE -Wl,--exclude-libs,ALL)
+ set_target_properties(libobs PROPERTIES OUTPUT_NAME obs)
+-target_enable_feature(libobs "Android platform (global hotkey polling and monitoring unavailable)")
++target_enable_feature(libobs "Android platform (AAudio native audio monitoring enabled)")
+diff --git a/libobs/obs-core-modules-loader-android.c b/libobs/obs-core-modules-loader-android.c
+index 6fb2864..9e62700 100644
+--- a/libobs/obs-core-modules-loader-android.c
++++ b/libobs/obs-core-modules-loader-android.c
+@@ -65,6 +65,7 @@ void load_core_modules(obs_find_module_callback2_t callback, void *data)
+     static const char *const extra_plugins[] = {
+         "source-clone",
+         "downstream-keyer",
++        "frontend-tools",
+     };
+     for (unsigned int i = 0; i < sizeof(extra_plugins) / sizeof(extra_plugins[0]); ++i) {
+         struct dstr rel = {0};
+diff --git a/libobs/util/platform-android.c b/libobs/util/platform-android.c
+index 6b23561..a021b20 100644
+--- a/libobs/util/platform-android.c
++++ b/libobs/util/platform-android.c
+@@ -4,6 +4,7 @@
+ #include "dstr.h"
+ #include "platform.h"
+ #include <errno.h>
++#include <stdatomic.h>
+ #include <sys/random.h>
+ 
+ static char *files_path;
+@@ -79,6 +80,12 @@ bool os_inhibit_sleep_set_active(os_inhibit_t *info, bool active)
+ }
+ void os_inhibit_sleep_destroy(os_inhibit_t *info) { UNUSED_PARAMETER(info); }
+ 
+-static int (*recording_fd_handler)(const char *);
+-void obs_android_set_recording_fd_handler(int (*handler)(const char *)) { recording_fd_handler = handler; }
+-int obs_android_open_recording_fd(const char *path) { return recording_fd_handler ? recording_fd_handler(path) : -1; }
++typedef int (*recording_handler_t)(const char *);
++static _Atomic(recording_handler_t) recording_fd_handler;
++static atomic_bool recording_direct_enabled = true;
++void obs_android_set_recording_fd_handler(recording_handler_t handler) { atomic_store(&recording_fd_handler, handler); }
++void obs_android_set_recording_direct_enabled(bool enabled) { atomic_store(&recording_direct_enabled, enabled); }
++int obs_android_open_recording_fd(const char *path) {
++    recording_handler_t handler = atomic_load(&recording_fd_handler);
++    return handler && atomic_load(&recording_direct_enabled) ? handler(path) : -1;
++}
+diff --git a/libobs/util/platform-android.h b/libobs/util/platform-android.h
+index 00221f2..de5dc16 100644
+--- a/libobs/util/platform-android.h
++++ b/libobs/util/platform-android.h
+@@ -12,6 +12,7 @@ EXPORT const char *obs_android_libraries_path(void);
+ EXPORT char *obs_android_join_path(const char *base, const char *name);
+ EXPORT void obs_android_set_recording_fd_handler(int (*handler)(const char *));
+ EXPORT int obs_android_open_recording_fd(const char *path);
++EXPORT void obs_android_set_recording_direct_enabled(bool enabled);
+ /* Auxiliary displays only. Does not change the main video/encoder frame rate. */
+ EXPORT void obs_android_set_preview_fps(int fps);
+ EXPORT int obs_android_get_preview_fps(void);
+diff --git a/plugins/frontend-tools/CMakeLists.txt b/plugins/frontend-tools/CMakeLists.txt
+index c3927af..0ec621e 100644
+--- a/plugins/frontend-tools/CMakeLists.txt
++++ b/plugins/frontend-tools/CMakeLists.txt
+@@ -24,6 +24,7 @@ endif()
+ target_sources(
+   frontend-tools
+   PRIVATE
++    $<$<PLATFORM_ID:Android>:auto-scene-switcher-android.cpp>
+     $<$<PLATFORM_ID:Darwin>:auto-scene-switcher-osx.mm>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:auto-scene-switcher-nix.cpp>
+     $<$<PLATFORM_ID:Windows>:auto-scene-switcher-win.cpp>
+@@ -66,6 +67,10 @@ target_link_libraries(
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:X11::X11>
+ )
+ 
++if(ANDROID)
++  target_link_options(frontend-tools PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
++endif()
++
+ add_subdirectory("${CMAKE_SOURCE_DIR}/shared/obs-scripting" "${CMAKE_BINARY_DIR}/shared/obs-scripting")
+ 
+ if(ENABLE_SCRIPTING AND TARGET OBS::scripting)
+diff --git a/plugins/frontend-tools/auto-scene-switcher-android.cpp b/plugins/frontend-tools/auto-scene-switcher-android.cpp
+new file mode 100644
+index 0000000..596262e
+--- /dev/null
++++ b/plugins/frontend-tools/auto-scene-switcher-android.cpp
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Android has no desktop window manager: the classic window-title scene switcher has no
++// windows to match, so these hooks report an empty list. Output Timer and Scripts work fully.
++#include "auto-scene-switcher.hpp"
++
++void GetWindowList(std::vector<std::string> &windows)
++{
++	windows.clear();
++}
++
++void GetCurrentWindowTitle(std::string &title)
++{
++	title.clear();
++}
++
++void CleanupSceneSwitcher() {}
+diff --git a/plugins/obs-ffmpeg/cmake/android.cmake b/plugins/obs-ffmpeg/cmake/android.cmake
+index 29759d2..d589bf5 100644
+--- a/plugins/obs-ffmpeg/cmake/android.cmake
++++ b/plugins/obs-ffmpeg/cmake/android.cmake
+@@ -3,7 +3,7 @@
+ # Desktop encoder/output probing is kept separate from Android MediaCodec.
+ find_package(FFmpeg 8.0 REQUIRED avcodec avutil avformat swscale swresample)
+ add_subdirectory("${CMAKE_SOURCE_DIR}/shared/media-playback" "${CMAKE_BINARY_DIR}/shared/media-playback")
+-add_library(obs-ffmpeg MODULE obs-ffmpeg-android.c obs-ffmpeg-source.c)
++add_library(obs-ffmpeg MODULE obs-ffmpeg-android.c obs-ffmpeg-source.c obs-ffmpeg-audio-encoders.c)
+ add_library(OBS::ffmpeg ALIAS obs-ffmpeg)
+ target_link_libraries(obs-ffmpeg PRIVATE OBS::libobs OBS::media-playback FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale FFmpeg::swresample z)
+ target_link_options(obs-ffmpeg PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+diff --git a/plugins/obs-ffmpeg/obs-ffmpeg-android.c b/plugins/obs-ffmpeg/obs-ffmpeg-android.c
+index 532f838..d728285 100644
+--- a/plugins/obs-ffmpeg/obs-ffmpeg-android.c
++++ b/plugins/obs-ffmpeg/obs-ffmpeg-android.c
+@@ -4,6 +4,7 @@
+ OBS_DECLARE_MODULE()
+ OBS_MODULE_USE_DEFAULT_LOCALE("obs-ffmpeg", "en-US")
+ extern struct obs_source_info ffmpeg_source;
+-MODULE_EXPORT const char *obs_module_description(void) { return "Original OBS FFmpeg media source for Android"; }
+-bool obs_module_load(void) { avformat_network_init(); obs_register_source(&ffmpeg_source); return true; }
++extern struct obs_encoder_info opus_encoder_info;
++MODULE_EXPORT const char *obs_module_description(void) { return "Original OBS FFmpeg media source and Opus audio encoder for Android"; }
++bool obs_module_load(void) { avformat_network_init(); obs_register_source(&ffmpeg_source); obs_register_encoder(&opus_encoder_info); return true; }
+ void obs_module_unload(void) { avformat_network_deinit(); }
+diff --git a/plugins/obs-filters/CMakeLists.txt b/plugins/obs-filters/CMakeLists.txt
+index 94d34df..f681085 100644
+--- a/plugins/obs-filters/CMakeLists.txt
++++ b/plugins/obs-filters/CMakeLists.txt
+@@ -37,9 +37,23 @@ include(cmake/rnnoise.cmake)
+ 
+ if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+   if(NOT OBS_RUSTC)
+-    find_program(OBS_RUSTC rustc)
++    find_program(OBS_RUSTC rustc HINTS "${CMAKE_SOURCE_DIR}/../../rust-ab/tool/bin" NO_CMAKE_FIND_ROOT_PATH)
+   endif()
++  set(_obs_filters_rust_ok OFF)
+   if(OBS_RUSTC)
++    execute_process(
++      COMMAND "${OBS_RUSTC}" --print target-libdir --target=aarch64-linux-android
++      OUTPUT_VARIABLE _obs_filters_rust_libdir
++      OUTPUT_STRIP_TRAILING_WHITESPACE
++      ERROR_QUIET
++      RESULT_VARIABLE _obs_filters_rust_rc
++    )
++    file(GLOB _obs_filters_rust_core "${_obs_filters_rust_libdir}/libcore-*.rlib")
++    if(_obs_filters_rust_rc EQUAL 0 AND _obs_filters_rust_core)
++      set(_obs_filters_rust_ok ON)
++    endif()
++  endif()
++  if(_obs_filters_rust_ok)
+     set(OBS_FILTERS_RUST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/obs_filters_rust_dsp.rs")
+     set(OBS_FILTERS_RUST_LIB "${CMAKE_CURRENT_BINARY_DIR}/libobs_filters_rust_dsp.a")
+     add_custom_command(
+diff --git a/plugins/obs-filters/obs_filters_rust_dsp.rs b/plugins/obs-filters/obs_filters_rust_dsp.rs
+index 73c3e0c..9d49610 100644
+--- a/plugins/obs-filters/obs_filters_rust_dsp.rs
++++ b/plugins/obs-filters/obs_filters_rust_dsp.rs
+@@ -26,15 +26,15 @@ const ACTIVATION_RELU: i32 = 2;
+ 
+ #[inline(always)]
+ unsafe fn tansig_approx(mut x: f32, table: *const f32) -> f32 {
++    if x.is_nan() {
++        return 0.0;
++    }
+     if !(x < 8.0) {
+         return 1.0;
+     }
+     if !(x > -8.0) {
+         return -1.0;
+     }
+-    if x.is_nan() {
+-        return 0.0;
+-    }
+     let mut sign = 1.0f32;
+     if x < 0.0 {
+         x = -x;
+@@ -134,7 +134,15 @@ pub unsafe extern "C" fn obs_rust_rnnoise_dense(
+     activation: i32,
+     tansig_table: *const f32,
+ ) {
+-    if nb_inputs <= 0 || nb_neurons <= 0 || nb_neurons as usize > MAX_NEURONS {
++    if bias.is_null()
++        || input_weights.is_null()
++        || input.is_null()
++        || output.is_null()
++        || tansig_table.is_null()
++        || nb_inputs <= 0
++        || nb_neurons <= 0
++        || nb_neurons as usize > MAX_NEURONS
++    {
+         return;
+     }
+     let m = nb_inputs as usize;
+@@ -159,7 +167,16 @@ pub unsafe extern "C" fn obs_rust_rnnoise_gru(
+     activation: i32,
+     tansig_table: *const f32,
+ ) {
+-    if nb_inputs <= 0 || nb_neurons <= 0 || nb_neurons as usize > MAX_NEURONS {
++    if bias.is_null()
++        || input_weights.is_null()
++        || recurrent_weights.is_null()
++        || state.is_null()
++        || input.is_null()
++        || tansig_table.is_null()
++        || nb_inputs <= 0
++        || nb_neurons <= 0
++        || nb_neurons as usize > MAX_NEURONS
++    {
+         return;
+     }
+     let m = nb_inputs as usize;
+diff --git a/plugins/obs-webrtc/CMakeLists.txt b/plugins/obs-webrtc/CMakeLists.txt
+index 3c0cbf7..4620048 100644
+--- a/plugins/obs-webrtc/CMakeLists.txt
++++ b/plugins/obs-webrtc/CMakeLists.txt
+@@ -5,18 +5,41 @@ if(NOT ENABLE_WEBRTC)
+   return()
+ endif()
+ 
++if(ANDROID)
++  find_package(MbedTLS 3...<4 REQUIRED)
++  if(NOT TARGET MbedTLS::MbedTLS)
++    add_library(MbedTLS::MbedTLS INTERFACE IMPORTED)
++    set_target_properties(MbedTLS::MbedTLS PROPERTIES INTERFACE_LINK_LIBRARIES "MbedTLS::mbedtls")
++  endif()
++  find_package(Threads REQUIRED)
++  find_package(ZLIB REQUIRED)
++endif()
++
+ find_package(LibDataChannel 0.20 REQUIRED)
+ find_package(CURL REQUIRED)
+ 
+ add_library(obs-webrtc MODULE)
+ add_library(OBS::webrtc ALIAS obs-webrtc)
+ 
++if(ANDROID)
++  target_link_options(obs-webrtc PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
++endif()
++
+ target_sources(
+   obs-webrtc
+   PRIVATE obs-webrtc.cpp whip-output.cpp whip-output.h whip-service.cpp whip-service.h whip-utils.h
+ )
+ 
+-target_link_libraries(obs-webrtc PRIVATE OBS::libobs LibDataChannel::LibDataChannel CURL::libcurl)
++target_link_libraries(
++  obs-webrtc
++  PRIVATE
++    OBS::libobs
++    LibDataChannel::LibDataChannel
++    CURL::libcurl
++    $<$<PLATFORM_ID:Android>:MbedTLS::mbedtls>
++    $<$<PLATFORM_ID:Android>:ZLIB::ZLIB>
++    $<$<PLATFORM_ID:Android>:log>
++)
+ 
+ if(OS_WINDOWS)
+   configure_file(cmake/windows/obs-module.rc.in obs-webrtc.rc)
+diff --git a/shared/obs-scripting/obs-scripting-lua.c b/shared/obs-scripting/obs-scripting-lua.c
+index 6e94b75..b424242 100644
+--- a/shared/obs-scripting/obs-scripting-lua.c
++++ b/shared/obs-scripting/obs-scripting-lua.c
+@@ -21,6 +21,9 @@
+ #include <util/dstr.h>
+ 
+ #include <obs.h>
++#ifdef __ANDROID__
++#include <util/platform-android.h>
++#endif
+ 
+ /* ========================================================================= */
+ 
+@@ -1398,6 +1401,12 @@ void obs_lua_load(void)
+ #endif
+ 
+ 	add_package_cpath(&package_cpath, SCRIPT_DIR);
++#ifdef __ANDROID__
++	/* APK native libraries must be named lib*.so: require "obslua" -> libobslua.so */
++	const char *android_libs = obs_android_libraries_path();
++	if (android_libs && *android_libs)
++		dstr_catf(&package_cpath, " .. \";\" .. \"%s\" .. \"/lib?.so\"", android_libs);
++#endif
+ 	dstr_cat(&package_cpath, "\n");
+ 
+ 	dstr_printf(&tmp, startup_script_template, package_cpath.array);

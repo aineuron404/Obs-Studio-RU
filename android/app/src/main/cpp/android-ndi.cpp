@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -165,7 +166,7 @@ bool g_registered = false;
 bool g_output_registered = false;
 struct NdiOutputInstance {
     obs_output_t *output{};
-    std::mutex sender_mutex;
+    std::shared_mutex sender_mutex;
     void *sender{};
     void (*send_destroy)(void *){};
     void (*send_video_v2)(void *, const NDIlib_send_video_v2_t *){};
@@ -676,8 +677,9 @@ void *ndi_output_create(obs_data_t *settings, obs_output_t *output)
     inst->name = name && *name ? name : "OBS Android";
     obs_video_info vi{};
     if (obs_get_video_info(&vi)) {
-        video_scale_info video{}; video.format = VIDEO_FORMAT_RGBA; video.width = vi.output_width;
-        video.height = vi.output_height; video.colorspace = VIDEO_CS_709; video.range = VIDEO_RANGE_FULL;
+        // UYVY 4:2:2 halves GPU->CPU readback & SpeedHQ input bandwidth vs RGBA (50% less RAM traffic).
+        video_scale_info video{}; video.format = VIDEO_FORMAT_UYVY; video.width = vi.output_width;
+        video.height = vi.output_height; video.colorspace = VIDEO_CS_709; video.range = VIDEO_RANGE_PARTIAL;
         obs_output_set_video_conversion(output, &video);
     }
     obs_audio_info ai{};
@@ -710,7 +712,7 @@ bool ndi_output_start(void *data)
     }
     obs_video_info vi{};
     if (!obs_get_video_info(&vi)) return false;
-    std::lock_guard<std::mutex> slock(inst->sender_mutex);
+    std::unique_lock<std::shared_mutex> slock(inst->sender_mutex);
     inst->width = int(vi.output_width); inst->height = int(vi.output_height);
     inst->fps_n = int(vi.fps_num); inst->fps_d = int(vi.fps_den);
     inst->send_destroy = destroy_fn;
@@ -728,19 +730,20 @@ void ndi_output_stop(void *data, uint64_t)
 {
     auto *inst = static_cast<NdiOutputInstance *>(data);
     if (!inst) return;
-    std::lock_guard<std::mutex> slock(inst->sender_mutex);
+    std::unique_lock<std::shared_mutex> slock(inst->sender_mutex);
     if (inst->sender && inst->send_destroy) inst->send_destroy(inst->sender);
     inst->sender = nullptr;
+    slock.unlock();
     obs_output_end_data_capture(inst->output);
 }
 void ndi_output_video(void *data, video_data *frame)
 {
     auto *inst = static_cast<NdiOutputInstance *>(data);
     if (!inst || !frame || !frame->data[0]) return;
-    std::lock_guard<std::mutex> slock(inst->sender_mutex);
+    std::shared_lock<std::shared_mutex> slock(inst->sender_mutex);
     if (!inst->sender || !inst->send_video_v2) return;
     NDIlib_send_video_v2_t v{}; v.xres = inst->width; v.yres = inst->height;
-    v.FourCC = MakeFourCC('R','G','B','A'); v.frame_rate_N = inst->fps_n; v.frame_rate_D = inst->fps_d;
+    v.FourCC = MakeFourCC('U','Y','V','Y'); v.frame_rate_N = inst->fps_n; v.frame_rate_D = inst->fps_d;
     v.picture_aspect_ratio = float(inst->width) / float(inst->height); v.frame_format_type = 1;
     v.timecode = int64_t(frame->timestamp / 100); v.p_data = frame->data[0];
     v.line_stride_in_bytes = int32_t(frame->linesize[0]);
@@ -756,7 +759,7 @@ void ndi_output_audio(void *data, audio_data *frames)
     inst->planar_audio.resize(size_t(frames->frames) * 2);
     std::copy(left, left + frames->frames, inst->planar_audio.begin());
     std::copy(right, right + frames->frames, inst->planar_audio.begin() + frames->frames);
-    std::lock_guard<std::mutex> slock(inst->sender_mutex);
+    std::shared_lock<std::shared_mutex> slock(inst->sender_mutex);
     if (!inst->sender || !inst->send_audio_v2) return;
     NDIlib_send_audio_v2_t a{}; a.sample_rate = inst->sample_rate; a.no_channels = 2;
     a.no_samples = int32_t(frames->frames); a.timecode = int64_t(frames->timestamp / 100);
@@ -793,7 +796,8 @@ extern "C" __attribute__((visibility("default"))) void obs_android_ndi_output_st
     std::lock_guard<std::mutex> lock(g_ndi_output_mutex);
     if (g_ndi_tool_output) {
         if (obs_output_active(g_ndi_tool_output)) obs_output_stop(g_ndi_tool_output);
-        while (obs_output_active(g_ndi_tool_output)) os_sleep_ms(5);
+        for (int waited = 0; waited < 3000 && obs_output_active(g_ndi_tool_output); waited += 5)
+            os_sleep_ms(5);
         obs_output_release(g_ndi_tool_output); g_ndi_tool_output = nullptr;
     }
 }

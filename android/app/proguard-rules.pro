@@ -15,7 +15,8 @@
 -keep class org.obsandroid.port.MediaPipeVtuberTracker { *; }
 -keep class org.obsandroid.port.CustomBrowserDockManager { *; }
 -keep class org.obsandroid.port.NdiDiscoveryManager { *; }
--keep class org.obsandroid.port.OmtDiscoveryManager { *; }
+-keep class org.obsandroid.port.GraphicsProbeFrames { *; }
+-keep class org.obsandroid.port.UsbPtpController { *; }
 -keep class org.obsandroid.port.ExternalDisplayManager { *; }
 -keep class org.obsandroid.port.DirectSafRecording { *; }
 -keep class org.obsandroid.port.CodecSelector { *; }

@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 7acfa74..7ca9265 100644
+index 7acfa74..594eff7 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1,11 +1,19 @@
+@@ -1,11 +1,21 @@
  cmake_minimum_required(VERSION 3.28...3.30)
  
 +if(CMAKE_SYSTEM_NAME STREQUAL "Android")
@@ -16,14 +16,16 @@ index 7acfa74..7ca9265 100644
  option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" OFF)
 -option(ENABLE_QT "Use Qt functionality" OFF)
 +if(ANDROID)
-+  set(ENABLE_QT ON CACHE BOOL "Use Qt functionality" FORCE)
++  # Build headless on Android so libobs-advanced-masks.so has zero libQt6 DT_NEEDED
++  # and loads cleanly in both Flutter and Qt Studio frontends.
++  set(ENABLE_QT OFF)
 +else()
 +  option(ENABLE_QT "Use Qt functionality" OFF)
 +endif()
  
  include(compilerconfig)
  include(defaults)
-@@ -14,14 +22,16 @@ include(helpers)
+@@ -14,18 +24,24 @@ include(helpers)
  # Path were nlohmann_json is supposed to be installed inside the Flatpak runtime
  set(JSON_TARBALL_PATH "${CMAKE_SOURCE_DIR}/json.tar.xz")
  
@@ -43,13 +45,39 @@ index 7acfa74..7ca9265 100644
 +  target_link_libraries(${PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
  endif()
  
- # Check if nlohmann_json exists
-@@ -41,24 +51,24 @@ endif()
+-# Check if nlohmann_json exists
+-if(EXISTS "${JSON_TARBALL_PATH}")
++# Check if nlohmann_json exists (prefer local pre-staged Android headers over network fetch)
++find_path(OBS_LOCAL_NLOHMANN_JSON_DIR "nlohmann/json.hpp")
++if(OBS_LOCAL_NLOHMANN_JSON_DIR)
++  add_library(nlohmann_json INTERFACE)
++  target_include_directories(nlohmann_json INTERFACE "${OBS_LOCAL_NLOHMANN_JSON_DIR}")
++elseif(EXISTS "${JSON_TARBALL_PATH}")
+   file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}")
+   execute_process(
+     COMMAND ${CMAKE_COMMAND} -E tar xJf "${JSON_TARBALL_PATH}"
+@@ -35,30 +51,37 @@ if(EXISTS "${JSON_TARBALL_PATH}")
+   target_include_directories(nlohmann_json INTERFACE "${CMAKE_BINARY_DIR}/json/single_include")
+ else()
+   include(FetchContent)
+-  FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
++  FetchContent_Declare(
++    json
++    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
++    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
++  )
+   FetchContent_MakeAvailable(json)
+ endif()
  
- find_package(CURL REQUIRED)
- 
+-find_package(CURL REQUIRED)
+-
 -target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE nlohmann_json CURL::libcurl)
-+target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json CURL::libcurl)
++if(ENABLE_QT)
++  find_package(CURL REQUIRED)
++  target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json CURL::libcurl)
++else()
++  target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json)
++endif()
  
  if(APPLE)
    target_link_libraries(
@@ -74,11 +102,40 @@ index 7acfa74..7ca9265 100644
      PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
    )
  endif()
-@@ -98,4 +108,9 @@ target_sources(
+@@ -79,8 +102,6 @@ target_sources(
+     src/mask-chroma-key.h
+     src/mask-feather.c
+     src/mask-feather.h
+-    src/mask-font-awesome.cpp
+-    src/mask-font-awesome.hpp
+     src/mask-gradient.c
+     src/mask-gradient.h
+     src/mask-shape.c
+@@ -91,11 +112,27 @@ target_sources(
+     src/mask-svg.h
+     src/obs-utils.c
+     src/obs-utils.h
+-    src/svg-utils.cpp
+-    src/svg-utils.hpp
+     src/utils.c
+     src/utils.h
      src/version.h
  )
  
 -set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
++if(ENABLE_QT)
++  target_sources(
++    ${PROJECT_NAME}
++    PRIVATE
++      src/mask-font-awesome.cpp
++      src/mask-font-awesome.hpp
++      src/svg-utils.cpp
++      src/svg-utils.hpp
++  )
++else()
++  target_sources(${PROJECT_NAME} PRIVATE src/android-headless-stubs.c)
++endif()
++
 +set_target_properties_plugin(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 +
 +if(ANDROID)
@@ -103,6 +160,74 @@ index 87d435a..7f3dc96 100644
    set(CMAKE_C_EXTENSIONS FALSE)
    set(CMAKE_CXX_EXTENSIONS FALSE)
    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/windows")
+diff --git a/src/android-headless-stubs.c b/src/android-headless-stubs.c
+new file mode 100644
+index 0000000..5fd56bb
+--- /dev/null
++++ b/src/android-headless-stubs.c
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Headless Android stubs for optional Qt-only SVG / FontAwesome helpers so
++ * libobs-advanced-masks.so has zero libQt6 DT_NEEDED dependencies and loads in
++ * both Flutter and Qt frontends. */
++#include <obs-module.h>
++#include "base-filter.h"
++#include "color-adjustments.h"
++
++gs_texture_t *gs_texture_from_svg_path(const char *path, int width, int height, int scale_by)
++{
++	UNUSED_PARAMETER(path);
++	UNUSED_PARAMETER(width);
++	UNUSED_PARAMETER(height);
++	UNUSED_PARAMETER(scale_by);
++	return NULL;
++}
++
++gs_texture_t *gs_texture_from_svg(const char *svg, int width, int height, int scale_by)
++{
++	UNUSED_PARAMETER(svg);
++	UNUSED_PARAMETER(width);
++	UNUSED_PARAMETER(height);
++	UNUSED_PARAMETER(scale_by);
++	return NULL;
++}
++
++void *mask_font_awesome_create(base_filter_data_t *base)
++{
++	UNUSED_PARAMETER(base);
++	return NULL;
++}
++
++void mask_font_awesome_destroy(void *data)
++{
++	UNUSED_PARAMETER(data);
++}
++
++void mask_font_awesome_update(void *data, base_filter_data_t *base, obs_data_t *settings)
++{
++	UNUSED_PARAMETER(data);
++	UNUSED_PARAMETER(base);
++	UNUSED_PARAMETER(settings);
++}
++
++void mask_font_awesome_defaults(void *data, obs_data_t *settings)
++{
++	UNUSED_PARAMETER(data);
++	UNUSED_PARAMETER(settings);
++}
++
++void mask_font_awesome_properties(void *data, obs_properties_t *props)
++{
++	UNUSED_PARAMETER(data);
++	UNUSED_PARAMETER(props);
++}
++
++void mask_font_awesome_render(void *data, base_filter_data_t *base, color_adjustments_data_t *color_adj)
++{
++	UNUSED_PARAMETER(data);
++	UNUSED_PARAMETER(base);
++	UNUSED_PARAMETER(color_adj);
++}
 diff --git a/src/mask-font-awesome.cpp b/src/mask-font-awesome.cpp
 index 0318417..1cd2fce 100644
 --- a/src/mask-font-awesome.cpp

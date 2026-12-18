@@ -2,6 +2,9 @@
 #include "android-uvc.h"
 #include "android-uvc-frame-rate.h"
 #include "android-uvc-clock.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <android/log.h>
 #include <jni.h>
 #include <media/NdkMediaCodec.h>
@@ -157,6 +160,61 @@ size_t expected_uncompressed_bytes(const UvcFrameDesc &f) {
 
 UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_height) {
     UvcConfig cfg{};
+#ifdef OBS_RUST_CORE
+    ObsRustUvcFrame rframes[128]{};
+    ObsRustUvcAlt ralts[64]{};
+    const ObsRustUvcParseResult r = obs_rust_uvc_parse_descriptors(
+        desc, len, target_height, rframes, 128, ralts, 64);
+    if (!r.valid || r.frame_count == 0 || r.alt_count == 0) {
+        UVC_LOGW("parse_uvc_descriptors (rust) incomplete");
+        return cfg;
+    }
+    auto map_pix = [](uint8_t code) -> UvcPixFmt {
+        switch (code) {
+        case 1: return UvcPixFmt::YUY2;
+        case 2: return UvcPixFmt::UYVY;
+        case 3: return UvcPixFmt::NV12;
+        case 4: return UvcPixFmt::I420;
+        case 5: return UvcPixFmt::H264;
+        case 6: return UvcPixFmt::HEVC;
+        default: return UvcPixFmt::MJPEG;
+        }
+    };
+    cfg.vs_interface = r.vs_interface;
+    cfg.bcd_uvc = r.bcd_uvc;
+    cfg.clock_frequency = r.clock_frequency;
+    cfg.all_frames.reserve(r.frame_count);
+    for (uint32_t i = 0; i < r.frame_count; ++i) {
+        UvcFrameDesc f{};
+        f.format_index = rframes[i].format_index;
+        f.frame_index = rframes[i].frame_index;
+        f.pix_fmt = map_pix(rframes[i].pix_fmt);
+        f.width = rframes[i].width;
+        f.height = rframes[i].height;
+        f.frame_interval = rframes[i].frame_interval;
+        f.max_frame_bytes = rframes[i].max_frame_bytes;
+        cfg.all_frames.push_back(f);
+    }
+    cfg.alts.reserve(r.alt_count);
+    for (uint32_t i = 0; i < r.alt_count; ++i) {
+        cfg.alts.push_back(UvcAltSetting{
+            ralts[i].alt_setting,
+            ralts[i].endpoint,
+            ralts[i].is_iso != 0,
+            ralts[i].is_superspeed != 0,
+            ralts[i].max_packet_size,
+            ralts[i].raw_packet_size,
+        });
+    }
+    cfg.frame = cfg.all_frames[std::min<uint32_t>(r.chosen_frame_idx, r.frame_count - 1)];
+    cfg.valid = true;
+    UVC_LOGI("Parsed UVC (rust) bcd=0x%04x if=%d frames=%zu alts=%zu chosen fmt=%u(%s) frame=%u (%ux%u interval=%u fps=%.1f)",
+             cfg.bcd_uvc, cfg.vs_interface, cfg.all_frames.size(), cfg.alts.size(),
+             cfg.frame.format_index, pix_fmt_name(cfg.frame.pix_fmt),
+             cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, cfg.frame.frame_interval,
+             10000000.0 / std::max<uint32_t>(cfg.frame.frame_interval, 1));
+    return cfg;
+#else
     struct VsCandidate {
         int if_num{-1};
         std::vector<UvcFrameDesc> frames;
@@ -335,6 +393,7 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
              cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, cfg.frame.frame_interval,
              10000000.0 / std::max<uint32_t>(cfg.frame.frame_interval, 1));
     return cfg;
+#endif
 }
 
 bool uvc_ctrl(int fd, uint8_t req_type, uint8_t req, uint16_t val, uint16_t idx, uint8_t *buf, uint16_t len) {
@@ -487,6 +546,12 @@ struct UvcSession {
         last_frame_ns = now_ns();
         if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) {
             android_uvc_deliver_i420(f->data[0], f->data[1], f->data[2],
+                                     uint32_t(f->linesize[0]), uint32_t(f->linesize[1]),
+                                     uint32_t(f->linesize[2]), uint32_t(w), uint32_t(h), ts);
+            note_delivered_frame();
+        } else if (f->format == AV_PIX_FMT_YUV422P || f->format == AV_PIX_FMT_YUVJ422P) {
+            // Deliver native 4:2:2 MJPEG directly to libobs GPU shader — skips CPU sws_scale!
+            android_uvc_deliver_i422(f->data[0], f->data[1], f->data[2],
                                      uint32_t(f->linesize[0]), uint32_t(f->linesize[1]),
                                      uint32_t(f->linesize[2]), uint32_t(w), uint32_t(h), ts);
             note_delivered_frame();
@@ -696,6 +761,8 @@ struct UvcSession {
             mjpeg_ctx = avcodec_alloc_context3(codec);
             if (!mjpeg_ctx) return;
             mjpeg_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            mjpeg_ctx->thread_count = 2;
+            mjpeg_ctx->thread_type = FF_THREAD_SLICE;
             if (avcodec_open2(mjpeg_ctx, codec, nullptr) < 0) {
                 avcodec_free_context(&mjpeg_ctx);
                 return;
@@ -837,15 +904,36 @@ struct UvcSession {
         }
     }
 
-    static void drain_cancelled_urbs(int fd) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (std::chrono::steady_clock::now() < deadline) {
+    static bool drain_cancelled_urbs(int fd, int &in_flight) {
+        if (in_flight <= 0) return true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        while (in_flight > 0) {
             usbdevfs_urb *completed = nullptr;
-            if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &completed) == 0) continue;
+            if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &completed) == 0) {
+                if (in_flight > 0) --in_flight;
+                continue;
+            }
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == ENODEV || errno == EBADF) return;
-            break;
+            if (errno == ENODEV || errno == EBADF) {
+                in_flight = 0;
+                return true;
+            }
+            if (errno != EAGAIN) break;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            const int rem_ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+            pollfd wait{fd, POLLOUT | POLLERR, 0};
+            poll(&wait, 1, std::clamp(rem_ms, 1, 25));
         }
+        return in_flight <= 0;
+    }
+
+    template <typename T1, typename T2>
+    static void quarantine_unreaped(T1 &a, T2 &b) {
+        // Kernel still holds DMA pointers to these URBs/buffers; never free them while fd is alive.
+        UVC_LOGE("UVC: unreaped URBs remained after cancel timeout; quarantining buffers to prevent UAF");
+        new T1(std::move(a));
+        new T2(std::move(b));
     }
 
     void sync_negotiated_frame(uint8_t fmt_idx, uint8_t frame_idx, uint32_t interval) {
@@ -988,7 +1076,9 @@ struct UvcSession {
                         UVC_LOGW("SUBMITURB ISO errno=%d on alt=%u mps=%u pkts=%d, stepping down",
                                  errno, active_alt.alt_num, active_alt.max_packet_size, packets_per_urb);
                         for (int j = 0; j < i; ++j) ioctl(fd, USBDEVFS_DISCARDURB, urb_mem[j].data());
-                        drain_cancelled_urbs(fd);
+                        if (!drain_cancelled_urbs(fd, submitted)) {
+                            quarantine_unreaped(buffers, urb_mem);
+                        }
                         submitted = 0;
                         break;
                     }
@@ -1014,6 +1104,11 @@ struct UvcSession {
                     continue;
                 }
                 if (!reaped) continue;
+                bool owned = false;
+                for (const auto &um : urb_mem) {
+                    if (reaped == reinterpret_cast<const usbdevfs_urb *>(um.data())) { owned = true; break; }
+                }
+                if (!owned) continue;
                 auto *base = static_cast<const uint8_t *>(reaped->buffer);
                 for (int p = 0; p < reaped->number_of_packets; ++p) {
                     const auto &d = reaped->iso_frame_desc[p];
@@ -1035,7 +1130,9 @@ struct UvcSession {
             for (size_t i = 0; i < urb_mem.size(); ++i) {
                 ioctl(fd, USBDEVFS_DISCARDURB, urb_mem[i].data());
             }
-            drain_cancelled_urbs(fd);
+            if (!drain_cancelled_urbs(fd, submitted)) {
+                quarantine_unreaped(buffers, urb_mem);
+            }
         } else {
             // UVC BULK streaming (Elgato Cam Link 4K, HD60 S+, HD60 X, Game Capture Neo, etc.)
             // IMPORTANT:
@@ -1106,6 +1203,7 @@ struct UvcSession {
                     continue;
                 }
                 if (!reaped) continue;
+                if (reaped < urbs.data() || reaped >= urbs.data() + urbs.size()) continue;
 
                 const int st = reaped->status;
                 const int alen = reaped->actual_length;
@@ -1150,7 +1248,9 @@ struct UvcSession {
             for (int i = 0; i < kBulkUrbs; ++i) {
                 ioctl(fd, USBDEVFS_DISCARDURB, &urbs[i]);
             }
-            drain_cancelled_urbs(fd);
+            if (!drain_cancelled_urbs(fd, submitted)) {
+                quarantine_unreaped(buffers, urbs);
+            }
         }
 
         if (switched_iso_alt) {

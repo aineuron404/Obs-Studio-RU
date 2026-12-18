@@ -53,6 +53,13 @@ if ($Editor) {
     $common += "-DOBS_COMPOSITE_BLUR_SOURCE_DIR=$ProjectRoot/out/composite-blur-src"
 }
 $common += @("-DOBS_ANDROID_PGO_CONFIG=$ProjectRoot/android/cmake/ObsPgo.cmake", "-DOBS_ANDROID_PGO_MODE=$PgoMode", "-DOBS_ANDROID_PGO_PROFILE=$PgoProfile")
+$localRustc = Join-Path $ProjectRoot 'out/rust-ab/tool/bin/rustc.exe'
+if (Test-Path -LiteralPath $localRustc -PathType Leaf) {
+    $common += "-DOBS_RUSTC=$($localRustc.Replace('\', '/'))"
+} else {
+    $cmdRustc = Get-Command rustc -ErrorAction SilentlyContinue
+    if ($cmdRustc) { $common += "-DOBS_RUSTC=$($cmdRustc.Source.Replace('\', '/'))" }
+}
 if ($Frontend) {
     $common += "-DOBS_SOURCE_CLONE_SOURCE_DIR=$ProjectRoot/out/source-clone-src"
     $common += "-DOBS_DOWNSTREAM_KEYER_SOURCE_DIR=$ProjectRoot/out/downstream-keyer-src"

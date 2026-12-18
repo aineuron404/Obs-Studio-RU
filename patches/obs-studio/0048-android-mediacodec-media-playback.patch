@@ -1,0 +1,649 @@
+diff --git a/shared/media-playback/CMakeLists.txt b/shared/media-playback/CMakeLists.txt
+index 689307d..c5e6dc4 100644
+--- a/shared/media-playback/CMakeLists.txt
++++ b/shared/media-playback/CMakeLists.txt
+@@ -26,6 +26,8 @@ target_sources(
+ target_include_directories(media-playback INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+ 
+ target_link_libraries(media-playback INTERFACE FFmpeg::avcodec FFmpeg::avutil FFmpeg::avformat)
+-if(NOT ANDROID)
++if(ANDROID)
++  target_link_libraries(media-playback INTERFACE mediandk)
++else()
+   target_link_libraries(media-playback INTERFACE FFmpeg::avdevice)
+ endif()
+diff --git a/shared/media-playback/media-playback/decode.c b/shared/media-playback/media-playback/decode.c
+index e5c0787..332b966 100644
+--- a/shared/media-playback/media-playback/decode.c
++++ b/shared/media-playback/media-playback/decode.c
+@@ -19,6 +19,12 @@
+ #include "media-playback.h"
+ #include "media.h"
+ #include <libavutil/mastering_display_metadata.h>
++#ifdef __ANDROID__
++#include <media/NdkMediaCodec.h>
++#include <media/NdkMediaFormat.h>
++#include <libavcodec/bsf.h>
++#include <string.h>
++#endif
+ 
+ enum AVHWDeviceType hw_priority[] = {
+ 	AV_HWDEVICE_TYPE_CUDA,  AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_DXVA2,        AV_HWDEVICE_TYPE_VAAPI,
+@@ -107,6 +113,466 @@ fail:
+ 	return ret;
+ }
+ 
++#ifdef __ANDROID__
++#define ANDROID_COLOR_YUV420_PLANAR 19
++#define ANDROID_COLOR_YUV420_SEMIPLANAR 21
++#define ANDROID_COLOR_YUV420_PACKED_SEMIPLANAR 39
++#define ANDROID_COLOR_YUV420_FLEXIBLE 2135033992
++
++static bool android_mc_is_annexb(const uint8_t *data, int size)
++{
++	if (!data || size < 4)
++		return false;
++	return (data[0] == 0 && data[1] == 0 && (data[2] == 1 || (data[2] == 0 && data[3] == 1)));
++}
++
++static void android_mc_free(struct mp_decode *d)
++{
++	if (d->android_mc) {
++		AMediaCodec *mc = (AMediaCodec *)d->android_mc;
++		AMediaCodec_stop(mc);
++		AMediaCodec_delete(mc);
++		d->android_mc = NULL;
++	}
++	if (d->android_bsf) {
++		AVBSFContext *bsf = (AVBSFContext *)d->android_bsf;
++		av_bsf_free(&bsf);
++		d->android_bsf = NULL;
++	}
++	if (d->android_bsf_pkt)
++		av_packet_free(&d->android_bsf_pkt);
++	d->android_mc_active = false;
++	d->android_mc_eof_sent = false;
++	d->android_mc_eos_seen = false;
++	d->android_mc_used = false;
++	d->android_bsf_ready = false;
++	d->android_mc_queued_since_out = 0;
++}
++
++static bool android_mc_update_format(struct mp_decode *d, AMediaFormat *fmt)
++{
++	if (!fmt)
++		return false;
++	int32_t w = 0, h = 0, stride = 0, slice_h = 0, cfmt = 0;
++	int32_t cl = 0, ct = 0, cr = 0, cb = 0;
++	AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &w);
++	AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
++	if (!AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_STRIDE, &stride) || stride <= 0)
++		stride = w;
++	if (!AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_SLICE_HEIGHT, &slice_h) || slice_h <= 0)
++		slice_h = h;
++	AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &cfmt);
++	bool has_crop = AMediaFormat_getInt32(fmt, "crop-left", &cl) &&
++			AMediaFormat_getInt32(fmt, "crop-top", &ct) &&
++			AMediaFormat_getInt32(fmt, "crop-right", &cr) &&
++			AMediaFormat_getInt32(fmt, "crop-bottom", &cb);
++	if (!has_crop || cr < cl || cb < ct) {
++		cl = 0;
++		ct = 0;
++		cr = w - 1;
++		cb = h - 1;
++	}
++	int out_w = cr - cl + 1;
++	int out_h = cb - ct + 1;
++	if (out_w <= 0 || out_h <= 0 || stride < out_w || slice_h < out_h)
++		return false;
++	if (cfmt != ANDROID_COLOR_YUV420_PLANAR && cfmt != ANDROID_COLOR_YUV420_SEMIPLANAR &&
++	    cfmt != ANDROID_COLOR_YUV420_PACKED_SEMIPLANAR) {
++		blog(LOG_WARNING, "MP: Android MediaCodec unsupported color-format %d, falling back to SW", cfmt);
++		return false;
++	}
++	d->android_out_w = out_w;
++	d->android_out_h = out_h;
++	d->android_stride = stride;
++	d->android_slice_h = slice_h;
++	d->android_crop_l = cl;
++	d->android_crop_t = ct;
++	d->android_crop_r = cr;
++	d->android_crop_b = cb;
++	d->android_color_fmt = cfmt;
++	if (!d->android_mc_logged) {
++		d->android_mc_logged = true;
++		blog(LOG_INFO, "MP: Android MediaCodec HW decode active (%dx%d stride=%d slice=%d fmt=%d)",
++		     out_w, out_h, stride, slice_h, cfmt);
++	}
++	return true;
++}
++
++static bool android_mc_try_init(struct mp_decode *d)
++{
++	if (d->audio || d->m->full_decode || d->android_mc_failed || !d->stream || !d->stream->codecpar)
++		return false;
++	const AVCodecParameters *par = d->stream->codecpar;
++	const char *mime = NULL;
++	const char *bsf_name = NULL;
++	if (par->codec_id == AV_CODEC_ID_H264) {
++		mime = "video/avc";
++		bsf_name = "h264_mp4toannexb";
++		if (par->profile == AV_PROFILE_H264_HIGH_10 || par->profile == AV_PROFILE_H264_HIGH_10_INTRA ||
++		    par->profile == AV_PROFILE_H264_HIGH_422 || par->profile == AV_PROFILE_H264_HIGH_444_PREDICTIVE)
++			return false;
++	} else if (par->codec_id == AV_CODEC_ID_HEVC) {
++		mime = "video/hevc";
++		bsf_name = "hevc_mp4toannexb";
++		if (par->profile == AV_PROFILE_HEVC_MAIN_10 || par->profile == AV_PROFILE_HEVC_REXT)
++			return false;
++	} else {
++		return false;
++	}
++	if (par->bits_per_raw_sample > 8)
++		return false;
++	if (par->format != AV_PIX_FMT_NONE && par->format != AV_PIX_FMT_YUV420P &&
++	    par->format != AV_PIX_FMT_YUVJ420P && par->format != AV_PIX_FMT_NV12)
++		return false;
++	if (par->width < 128 || par->height < 128 || par->width > 4096 || par->height > 4096)
++		return false;
++
++	AVBSFContext *bsf = NULL;
++	const uint8_t *csd = NULL;
++	int csd_size = 0;
++	if (par->extradata && par->extradata_size > 0 && !android_mc_is_annexb(par->extradata, par->extradata_size)) {
++		const AVBitStreamFilter *filter = av_bsf_get_by_name(bsf_name);
++		if (!filter || av_bsf_alloc(filter, &bsf) < 0)
++			return false;
++		if (avcodec_parameters_copy(bsf->par_in, par) < 0 || av_bsf_init(bsf) < 0) {
++			av_bsf_free(&bsf);
++			return false;
++		}
++		if (bsf->par_out && bsf->par_out->extradata && bsf->par_out->extradata_size > 0) {
++			csd = bsf->par_out->extradata;
++			csd_size = bsf->par_out->extradata_size;
++		}
++	} else if (par->extradata && par->extradata_size > 0) {
++		csd = par->extradata;
++		csd_size = par->extradata_size;
++	}
++
++	AMediaCodec *mc = AMediaCodec_createDecoderByType(mime);
++	if (!mc) {
++		if (bsf)
++			av_bsf_free(&bsf);
++		return false;
++	}
++
++	AMediaFormat *fmt = AMediaFormat_new();
++	AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
++	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, par->width);
++	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, par->height);
++	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, ANDROID_COLOR_YUV420_SEMIPLANAR);
++	if (d->stream->avg_frame_rate.num > 0 && d->stream->avg_frame_rate.den > 0) {
++		int fps = (int)(av_q2d(d->stream->avg_frame_rate) + 0.5);
++		if (fps >= 1 && fps <= 240)
++			AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
++	}
++	if (csd && csd_size > 0)
++		AMediaFormat_setBuffer(fmt, "csd-0", (void *)csd, (size_t)csd_size);
++
++	media_status_t st = AMediaCodec_configure(mc, fmt, NULL, NULL, 0);
++	AMediaFormat_delete(fmt);
++	if (st != AMEDIA_OK || AMediaCodec_start(mc) != AMEDIA_OK) {
++		AMediaCodec_delete(mc);
++		if (bsf)
++			av_bsf_free(&bsf);
++		return false;
++	}
++
++	d->android_bsf_pkt = av_packet_alloc();
++	if (!d->android_bsf_pkt) {
++		AMediaCodec_stop(mc);
++		AMediaCodec_delete(mc);
++		if (bsf)
++			av_bsf_free(&bsf);
++		return false;
++	}
++
++	d->android_mc = mc;
++	d->android_bsf = bsf;
++	d->android_out_w = par->width;
++	d->android_out_h = par->height;
++	d->android_stride = par->width;
++	d->android_slice_h = par->height;
++	d->android_crop_l = 0;
++	d->android_crop_t = 0;
++	d->android_crop_r = par->width - 1;
++	d->android_crop_b = par->height - 1;
++	d->android_color_fmt = 0;
++	d->android_mc_queued_since_out = 0;
++	d->android_mc_eof_sent = false;
++	d->android_mc_eos_seen = false;
++	d->android_mc_used = false;
++	d->android_bsf_ready = false;
++	d->android_mc_active = true;
++	d->android_mc_logged = false;
++	return true;
++}
++
++static bool android_mc_fallback_to_sw(struct mp_decode *d)
++{
++	android_mc_free(d);
++	d->android_mc_failed = true;
++	if (!d->decoder) {
++		if (mp_open_codec(d, false) < 0)
++			return false;
++	}
++	return true;
++}
++
++static bool android_mc_copy_output(struct mp_decode *d, const uint8_t *buf, size_t cap,
++				   const AMediaCodecBufferInfo *info)
++{
++	if (!buf || info->size <= 0 || info->offset < 0 || (size_t)info->offset >= cap)
++		return false;
++	if (d->android_color_fmt == 0) {
++		AMediaFormat *ofmt = AMediaCodec_getOutputFormat((AMediaCodec *)d->android_mc);
++		bool ok = android_mc_update_format(d, ofmt);
++		if (ofmt)
++			AMediaFormat_delete(ofmt);
++		if (!ok)
++			return false;
++	}
++
++	const int w = d->android_out_w;
++	const int h = d->android_out_h;
++	const int stride = d->android_stride;
++	const int slice_h = d->android_slice_h;
++	const int cl = d->android_crop_l;
++	const int ct = d->android_crop_t;
++	const bool planar = (d->android_color_fmt == ANDROID_COLOR_YUV420_PLANAR);
++	const enum AVPixelFormat av_fmt = planar ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_NV12;
++	const size_t avail = cap - (size_t)info->offset;
++	const uint8_t *base = buf + info->offset;
++	const size_t y_needed = (size_t)(ct + h - 1) * (size_t)stride + (size_t)(cl + w);
++	const int uv_h = h / 2;
++	if (planar) {
++		const int uv_stride = stride / 2;
++		const int uv_w = w / 2;
++		const size_t u_off = (size_t)slice_h * (size_t)stride;
++		const size_t v_off = u_off + (size_t)(slice_h / 2) * (size_t)uv_stride;
++		const size_t v_needed = v_off + (size_t)(ct / 2 + uv_h - 1) * (size_t)uv_stride + (size_t)(cl / 2 + uv_w);
++		if (y_needed > avail || v_needed > avail)
++			return false;
++	} else {
++		const size_t uv_off = (size_t)slice_h * (size_t)stride;
++		const int uv_cl = cl & ~1;
++		const int uv_w = (w + 1) & ~1;
++		const size_t uv_needed = uv_off + (size_t)(ct / 2 + uv_h - 1) * (size_t)stride + (size_t)(uv_cl + uv_w);
++		if (y_needed > avail || uv_needed > avail)
++			return false;
++	}
++
++	AVFrame *f = d->sw_frame;
++	if (f->width != w || f->height != h || f->format != av_fmt || !f->buf[0]) {
++		av_frame_unref(f);
++		f->format = av_fmt;
++		f->width = w;
++		f->height = h;
++		if (av_frame_get_buffer(f, 32) < 0)
++			return false;
++	} else if (av_frame_make_writable(f) < 0) {
++		return false;
++	}
++
++	for (int y = 0; y < h; y++) {
++		memcpy(f->data[0] + (size_t)y * (size_t)f->linesize[0],
++		       base + (size_t)(ct + y) * (size_t)stride + (size_t)cl, (size_t)w);
++	}
++	if (planar) {
++		const int uv_stride = stride / 2;
++		const int uv_w = w / 2;
++		const uint8_t *u_base = base + (size_t)slice_h * (size_t)stride;
++		const uint8_t *v_base = u_base + (size_t)(slice_h / 2) * (size_t)uv_stride;
++		for (int y = 0; y < uv_h; y++) {
++			memcpy(f->data[1] + (size_t)y * (size_t)f->linesize[1],
++			       u_base + (size_t)(ct / 2 + y) * (size_t)uv_stride + (size_t)(cl / 2), (size_t)uv_w);
++			memcpy(f->data[2] + (size_t)y * (size_t)f->linesize[2],
++			       v_base + (size_t)(ct / 2 + y) * (size_t)uv_stride + (size_t)(cl / 2), (size_t)uv_w);
++		}
++	} else {
++		const uint8_t *uv_base = base + (size_t)slice_h * (size_t)stride;
++		const int uv_cl = cl & ~1;
++		const int uv_w = (w + 1) & ~1;
++		for (int y = 0; y < uv_h; y++) {
++			memcpy(f->data[1] + (size_t)y * (size_t)f->linesize[1],
++			       uv_base + (size_t)(ct / 2 + y) * (size_t)stride + (size_t)uv_cl, (size_t)uv_w);
++		}
++	}
++
++	int64_t pts_tb = av_rescale_q(info->presentationTimeUs, (AVRational){1, 1000000}, d->stream->time_base);
++	f->pts = pts_tb;
++	f->best_effort_timestamp = pts_tb;
++	f->duration = 0;
++	f->colorspace = d->stream->codecpar->color_space;
++	f->color_range = d->stream->codecpar->color_range;
++	f->color_primaries = d->stream->codecpar->color_primaries;
++	f->color_trc = d->stream->codecpar->color_trc;
++	d->frame = f;
++	return true;
++}
++
++static int android_mc_drain_one(struct mp_decode *d, int64_t timeout_us, int *got_frame, bool *saw_eos)
++{
++	AMediaCodec *mc = (AMediaCodec *)d->android_mc;
++	AMediaCodecBufferInfo info;
++	for (int tries = 0; tries < 4; tries++) {
++		ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(mc, &info, tries == 0 ? timeout_us : 0);
++		if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
++			AMediaFormat *ofmt = AMediaCodec_getOutputFormat(mc);
++			bool ok = android_mc_update_format(d, ofmt);
++			if (ofmt)
++				AMediaFormat_delete(ofmt);
++			if (!ok)
++				return -1;
++			continue;
++		}
++		if (out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
++			continue;
++		if (out_idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
++			return 0;
++		if (out_idx < 0)
++			return -1;
++		if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
++			*saw_eos = true;
++			d->android_mc_eos_seen = true;
++		}
++		bool copied = false;
++		if (info.size > 0) {
++			size_t cap = 0;
++			uint8_t *buf = AMediaCodec_getOutputBuffer(mc, (size_t)out_idx, &cap);
++			copied = android_mc_copy_output(d, buf, cap, &info);
++		}
++		AMediaCodec_releaseOutputBuffer(mc, (size_t)out_idx, false);
++		if (info.size > 0 && !copied)
++			return -1;
++		if (copied) {
++			d->android_mc_queued_since_out = 0;
++			*got_frame = 1;
++			return 1;
++		}
++		if (*saw_eos)
++			return 0;
++	}
++	return 0;
++}
++
++static int android_mc_decode_packet(struct mp_decode *d, int *got_frame)
++{
++	AMediaCodec *mc = (AMediaCodec *)d->android_mc;
++	const int orig_pkt_size = d->pkt->size;
++	bool saw_eos = false;
++	*got_frame = 0;
++
++	/* 1) Check if an already-decoded frame is ready without consuming d->pkt */
++	int dr = android_mc_drain_one(d, 0, got_frame, &saw_eos);
++	if (dr < 0)
++		return -2;
++	if (*got_frame)
++		return 0;
++
++	/* 2) EOF drain path */
++	if (orig_pkt_size == 0) {
++		if (d->android_mc_eos_seen)
++			return 0;
++		if (!d->android_mc_eof_sent) {
++			for (int attempt = 0; attempt < 6; attempt++) {
++				ssize_t in_idx = AMediaCodec_dequeueInputBuffer(mc, 5000);
++				if (in_idx >= 0) {
++					AMediaCodec_queueInputBuffer(mc, (size_t)in_idx, 0, 0, 0,
++								     AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
++					d->android_mc_eof_sent = true;
++					d->android_mc_used = true;
++					break;
++				}
++				dr = android_mc_drain_one(d, 5000, got_frame, &saw_eos);
++				if (dr < 0)
++					return -2;
++				if (*got_frame || saw_eos || d->android_mc_eos_seen)
++					return 0;
++			}
++		}
++		if (saw_eos || d->android_mc_eos_seen)
++			return 0;
++		for (int i = 0; i < 16; i++) {
++			dr = android_mc_drain_one(d, 10000, got_frame, &saw_eos);
++			if (dr < 0)
++				return -2;
++			if (*got_frame || saw_eos || d->android_mc_eos_seen)
++				return 0;
++		}
++		return 0;
++	}
++
++	/* 3) Convert AVCC/HVCC packet to Annex-B once per pending packet.
++	 * Pass a ref copy to av_bsf_send_packet because FFmpeg moves/blanks
++	 * the input AVPacket on success (which would zero d->pkt->size!). */
++	const AVPacket *feed = d->pkt;
++	if (d->android_bsf) {
++		if (!d->android_bsf_ready) {
++			AVBSFContext *bsf = (AVBSFContext *)d->android_bsf;
++			av_packet_unref(d->android_bsf_pkt);
++			if (av_packet_ref(d->android_bsf_pkt, d->pkt) < 0)
++				return -2;
++			int bsf_ret = av_bsf_send_packet(bsf, d->android_bsf_pkt);
++			av_packet_unref(d->android_bsf_pkt);
++			if (bsf_ret < 0)
++				return -2;
++			bsf_ret = av_bsf_receive_packet(bsf, d->android_bsf_pkt);
++			if (bsf_ret == AVERROR(EAGAIN))
++				return orig_pkt_size;
++			if (bsf_ret < 0)
++				return -2;
++			d->android_bsf_ready = true;
++		}
++		feed = d->android_bsf_pkt;
++	}
++
++	/* 4) Queue packet into MediaCodec, draining output if input buffers are temporarily full */
++	ssize_t in_idx = -1;
++	for (int attempt = 0; attempt < 12; attempt++) {
++		in_idx = AMediaCodec_dequeueInputBuffer(mc, 5000);
++		if (in_idx >= 0)
++			break;
++		dr = android_mc_drain_one(d, 5000, got_frame, &saw_eos);
++		if (dr < 0)
++			return -2;
++		if (*got_frame)
++			return 0;
++	}
++	if (in_idx < 0) {
++		blog(LOG_WARNING, "MP: Android MediaCodec input buffer stall, falling back to SW");
++		return -2;
++	}
++
++	size_t cap = 0;
++	uint8_t *in_buf = AMediaCodec_getInputBuffer(mc, (size_t)in_idx, &cap);
++	if (!in_buf || (size_t)feed->size > cap)
++		return -2;
++	memcpy(in_buf, feed->data, (size_t)feed->size);
++	int64_t raw_pts = (feed->pts != AV_NOPTS_VALUE) ? feed->pts : feed->dts;
++	int64_t pts_us = (raw_pts != AV_NOPTS_VALUE)
++				 ? av_rescale_q(raw_pts, d->stream->time_base, (AVRational){1, 1000000})
++				 : 0;
++	if (pts_us < 0)
++		pts_us = 0;
++	if (AMediaCodec_queueInputBuffer(mc, (size_t)in_idx, 0, (size_t)feed->size, (uint64_t)pts_us, 0) != AMEDIA_OK)
++		return -2;
++
++	d->android_bsf_ready = false;
++	d->android_mc_used = true;
++	d->android_mc_queued_since_out++;
++
++	/* 5) Check for a decoded frame right after queuing */
++	dr = android_mc_drain_one(d, 2000, got_frame, &saw_eos);
++	if (dr < 0)
++		return -2;
++	if (!*got_frame && d->android_mc_queued_since_out > 45) {
++		blog(LOG_WARNING, "MP: Android MediaCodec stalled after %d packets without output, falling back to SW",
++		     d->android_mc_queued_since_out);
++		return -2;
++	}
++	return orig_pkt_size;
++}
++#endif
++
+ static uint16_t get_max_luminance(const AVStream *stream)
+ {
+ 	uint32_t max_luminance = 0;
+@@ -173,10 +639,18 @@ bool mp_decode_init(mp_media_t *m, enum AVMediaType type, bool hw)
+ 		return false;
+ 	}
+ 
+-	ret = mp_open_codec(d, hw);
+-	if (ret < 0) {
+-		blog(LOG_WARNING, "MP: Failed to open %s decoder: %s", av_get_media_type_string(type), av_err2str(ret));
+-		return false;
++#ifdef __ANDROID__
++	if (type == AVMEDIA_TYPE_VIDEO && android_mc_try_init(d)) {
++		d->hw = false;
++	} else
++#endif
++	{
++		ret = mp_open_codec(d, hw);
++		if (ret < 0) {
++			blog(LOG_WARNING, "MP: Failed to open %s decoder: %s", av_get_media_type_string(type),
++			     av_err2str(ret));
++			return false;
++		}
+ 	}
+ 
+ 	d->sw_frame = av_frame_alloc();
+@@ -224,6 +698,9 @@ void mp_decode_free(struct mp_decode *d)
+ 	mp_decode_clear_packets(d);
+ 	deque_free(&d->packets);
+ 
++#ifdef __ANDROID__
++	android_mc_free(d);
++#endif
+ 	av_packet_free(&d->pkt);
+ 	av_packet_free(&d->orig_pkt);
+ 
+@@ -264,7 +741,14 @@ static inline int64_t get_estimated_duration(struct mp_decode *d, int64_t last_p
+ 		if (d->last_duration)
+ 			return d->last_duration;
+ 
+-		return av_rescale_q(d->decoder->time_base.num, d->decoder->time_base, (AVRational){1, 1000000000});
++		if (d->decoder)
++			return av_rescale_q(d->decoder->time_base.num, d->decoder->time_base,
++					    (AVRational){1, 1000000000});
++		if (d->stream && d->stream->avg_frame_rate.num > 0 && d->stream->avg_frame_rate.den > 0)
++			return av_rescale_q(d->stream->avg_frame_rate.den,
++					    (AVRational){1, d->stream->avg_frame_rate.num},
++					    (AVRational){1, 1000000000});
++		return 33333333LL;
+ 	}
+ }
+ 
+@@ -273,6 +757,17 @@ static int decode_packet(struct mp_decode *d, int *got_frame)
+ 	int ret;
+ 	*got_frame = 0;
+ 
++#ifdef __ANDROID__
++	if (d->android_mc_active) {
++		ret = android_mc_decode_packet(d, got_frame);
++		if (ret != -2)
++			return ret;
++		blog(LOG_WARNING, "MP: Android MediaCodec runtime fallback to SW decoder");
++		if (!android_mc_fallback_to_sw(d))
++			return -1;
++	}
++#endif
++
+ 	ret = avcodec_receive_frame(d->decoder, d->in_frame);
+ 	if (ret != 0 && ret != AVERROR(EAGAIN)) {
+ 		if (ret == AVERROR_EOF)
+@@ -416,7 +911,20 @@ bool mp_decode_next(struct mp_decode *d)
+ 
+ void mp_decode_flush(struct mp_decode *d)
+ {
+-	avcodec_flush_buffers(d->decoder);
++#ifdef __ANDROID__
++	d->android_bsf_ready = false;
++	if (d->android_mc_active && d->android_mc_used) {
++		/* Cleanly recreate MediaCodec + BSF on loop/seek so Qualcomm C2
++		 * never stalls after EOS/flush and SPS/PPS is always re-emitted. */
++		android_mc_free(d);
++		if (!android_mc_try_init(d)) {
++			blog(LOG_WARNING, "MP: Android MediaCodec reinit on flush failed, falling back to SW");
++			android_mc_fallback_to_sw(d);
++		}
++	}
++#endif
++	if (d->decoder)
++		avcodec_flush_buffers(d->decoder);
+ 	mp_decode_clear_packets(d);
+ 	d->eof = false;
+ 	d->frame_pts = 0;
+diff --git a/shared/media-playback/media-playback/decode.h b/shared/media-playback/media-playback/decode.h
+index 02b1acb..3f4b215 100644
+--- a/shared/media-playback/media-playback/decode.h
++++ b/shared/media-playback/media-playback/decode.h
+@@ -65,6 +65,28 @@ struct mp_decode {
+ 	AVPacket *pkt;
+ 	bool packet_pending;
+ 	struct deque packets;
++#ifdef __ANDROID__
++	void *android_mc;
++	void *android_bsf;
++	AVPacket *android_bsf_pkt;
++	int android_out_w;
++	int android_out_h;
++	int android_stride;
++	int android_slice_h;
++	int android_crop_l;
++	int android_crop_t;
++	int android_crop_r;
++	int android_crop_b;
++	int android_color_fmt;
++	int android_mc_queued_since_out;
++	bool android_mc_eof_sent;
++	bool android_mc_eos_seen;
++	bool android_mc_used;
++	bool android_bsf_ready;
++	bool android_mc_active;
++	bool android_mc_failed;
++	bool android_mc_logged;
++#endif
+ };
+ 
+ extern bool mp_decode_init(struct mp_media *media, enum AVMediaType type, bool hw);
+diff --git a/shared/media-playback/media-playback/media.c b/shared/media-playback/media-playback/media.c
+index 496621c..3a2ade2 100644
+--- a/shared/media-playback/media-playback/media.c
++++ b/shared/media-playback/media-playback/media.c
+@@ -25,6 +25,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <obs.h>
++#include <util/platform-android.h>
++#include <util/android-live.h>
+ #endif
+ #include "closest-format.h"
+ 
+@@ -799,6 +802,14 @@ static inline bool mp_media_thread(mp_media_t *m)
+ 			if (pause)
+ 				reset_ts(m);
+ 		} else {
++#ifdef __ANDROID__
++			if (m->is_local_file && m->looping && !obs_android_is_app_foreground() &&
++			    !obs_video_active() && !obs_android_program_display_active()) {
++				os_sleep_ms(100);
++				reset_ts(m);
++				continue;
++			}
++#endif
+ 			timeout = mp_media_sleep(m);
+ 		}
+ 

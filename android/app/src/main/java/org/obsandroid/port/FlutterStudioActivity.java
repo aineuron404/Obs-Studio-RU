@@ -168,7 +168,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 mEngineReady = ok;
                 if (ok) {
                     DeviceDiagnostics.applyReplayBudgetForDevice(FlutterStudioActivity.this);
-                    NdiDiscoveryManager.startDiscovery(FlutterStudioActivity.this);
+                    NdiDiscoveryManager.initContext(FlutterStudioActivity.this);
                 }
                 Log.i(TAG, "Direct libobs boot (zero Qt6) ok=" + ok);
             } catch (Throwable t) {
@@ -408,6 +408,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
 
             case "attachStudioPreview": {
+                final String verticalScene = call.argument("verticalScene");
                 Integer wObj = call.argument("width");
                 Integer hObj = call.argument("height");
                 final int width = (wObj != null && wObj > 0) ? wObj : 960;
@@ -442,7 +443,11 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
                     boolean ok = false;
                     if (mStudioPreviewGen.get() == gen && mEngineReady && !mSwitchingMode && surface.isValid()) {
-                        try { ok = NativeBridge.attachFlutterStudioPreview(surface, width, height); }
+                        try {
+                            ok = verticalScene == null
+                                    ? NativeBridge.attachFlutterStudioPreview(surface, width, height)
+                                    : NativeBridge.attachFlutterVerticalPreview(surface, width, height, verticalScene);
+                        }
                         catch (Throwable t) { Log.e(TAG, "attachStudioPreview native failed", t); }
                     }
                     if (ok) {
@@ -913,10 +918,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 final String flt = call.argument("filter");
                 final String prop = call.argument("property");
                 if (ObsPcRemoteClient.get().isConnected()) {
-                    mPcRemoteExec.execute(() -> {
-                        String out = ObsPcRemoteClient.get().getPropertiesJson(src != null ? src : "", flt != null ? flt : "");
-                        mMainHandler.post(() -> result.success(out != null ? out : "{\"properties\":[]}"));
-                    });
+                    result.success("{\"ok\":false,\"error\":\"Los botones de propiedad no son compatibles en modo OBS PC remoto.\"}");
                     break;
                 }
                 mEngineExec.execute(() -> {
@@ -1165,6 +1167,9 @@ public final class FlutterStudioActivity extends FlutterActivity {
                         File out = new File(dir, "replay_" + ts + ".mp4");
                         ok = NativeBridge.replaySaveClip(clipSec, out.getAbsolutePath());
                         savedPath = ok ? out.getAbsolutePath() : "";
+                        if (ok) {
+                            try { ObsHost.onRecordingFinished(savedPath); } catch (Throwable ignored) {}
+                        }
                         msg = ok ? ("Clip guardado: " + out.getName()) : "Buffer vacío o inactivo.";
                     } else {
                         ok = true;
@@ -1461,6 +1466,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
     private void shutdownDirectRuntimeLocked() {
         mEngineReady = false;
+        if (automation != null) {
+            try { automation.close(); } catch (Throwable ignored) {}
+        }
+        try { closeBond(); } catch (Throwable ignored) {}
         NativeBridge.sourceTimings(false);
         try { NativeBridge.quiesceCallbacks(); } catch (Throwable ignored) {}
         try { CaptureService.prepareForNativeShutdown(); } catch (Throwable ignored) {}
@@ -1476,6 +1485,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         try { BrowserSourceManager.destroyAll(); } catch (Throwable ignored) {}
         try { NativeChatManager.destroyAll(); } catch (Throwable ignored) {}
         try { CustomBrowserDockManager.destroyAll(); } catch (Throwable ignored) {}
+        try { CustomBrowserDockManager.shutdownForQtExit(); } catch (Throwable ignored) {}
         try { ExternalDisplayManager.stop(this); } catch (Throwable ignored) {}
         try { ThermalController.stop(); } catch (Throwable ignored) {}
         try { detachAllPreviewsSync(); } catch (Throwable ignored) {}
@@ -1862,6 +1872,15 @@ public final class FlutterStudioActivity extends FlutterActivity {
     protected void onPause() {
         mMainHandler.removeCallbacks(stopProfiler);
         stopProfiler.run();
+        if (mEngineReady && !mSwitchingMode) {
+            try {
+                mEngineExec.execute(() -> {
+                    if (mEngineReady) {
+                        try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
         // Promote SPECIAL_USE keepalive while still foreground/TOP on Android 14-17.
         if (!mSwitchingMode && !isFinishing() && !CaptureService.hasHardwareOrBroadcastForeground()) {
             try {
@@ -1906,18 +1925,39 @@ public final class FlutterStudioActivity extends FlutterActivity {
         } catch (Throwable ignored) {}
         ObsHost.clearIfMatches(this);
         releasePreviewLocked();
-        if (isFinishing() && !mSwitchingMode) {
-            mEngineExec.execute(this::shutdownDirectRuntimeLocked);
-        }
-        mEngineExec.execute(this::closeBond);
+        final boolean shouldShutdownEngine = isFinishing() && !mSwitchingMode;
+        mEngineExec.execute(() -> {
+            if (shouldShutdownEngine) {
+                shutdownDirectRuntimeLocked();
+            } else {
+                closeBond();
+            }
+            mDisplayExec.shutdown();
+        });
         mEngineExec.shutdown();
-        mDisplayExec.shutdown();
         mAuxExec.shutdown();
         mMeterExec.shutdown();
         mImportExec.shutdown();
         mPcRemoteExec.shutdownNow();
         mPcShotExec.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent ev) {
+        if (PtzControlManager.handleGenericMotionEvent(ev)) {
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent ev) {
+        StudioIdle.interact();
+        if (PtzControlManager.handleKeyEvent(ev)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(ev);
     }
 
     private java.util.Set<String> ensureLocalFilterIds() {

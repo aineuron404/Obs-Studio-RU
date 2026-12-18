@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-iso-replay.h"
 #include "android-session-gate.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs.h>
 #include <util/platform.h>
 #include <android/log.h>
@@ -92,6 +95,17 @@ void split_annexb_csd_iso(const std::vector<uint8_t> &csd, std::vector<uint8_t> 
 {
     sps.clear();
     pps.clear();
+    if (csd.empty()) return;
+#ifdef OBS_RUST_CORE
+    const ObsRustAnnexBSplit sp = obs_rust_split_annexb_csd(csd.data(), csd.size());
+    if (sp.sps_len > 0 && sp.sps_off + sp.sps_len <= csd.size()) {
+        sps.assign(csd.begin() + sp.sps_off, csd.begin() + sp.sps_off + sp.sps_len);
+    }
+    if (sp.pps_len > 0 && sp.pps_off + sp.pps_len <= csd.size()) {
+        pps.assign(csd.begin() + sp.pps_off, csd.begin() + sp.pps_off + sp.pps_len);
+    }
+    return;
+#else
     if (csd.size() < 5) {
         sps = csd;
         return;
@@ -111,6 +125,7 @@ void split_annexb_csd_iso(const std::vector<uint8_t> &csd, std::vector<uint8_t> 
     if (second == std::string::npos) { sps.assign(csd.begin() + first, csd.end()); return; }
     sps.assign(csd.begin() + first, csd.begin() + second);
     pps.assign(csd.begin() + second, csd.end());
+#endif
 }
 
 // =========================================================================
@@ -293,8 +308,15 @@ struct ReplayBufferState {
     int sample_rate{48000};
     std::vector<uint8_t> video_csd;
     std::vector<uint8_t> audio_csd;
+#ifdef OBS_RUST_CORE
+    ObsRustRing *rust_ring{};
+    ~ReplayBufferState() {
+        if (rust_ring) { obs_rust_ring_destroy(rust_ring); rust_ring = nullptr; }
+    }
+#else
     std::deque<ReplayPacket> packets;
     size_t total_bytes{0};
+#endif
 };
 
 static std::atomic<size_t> g_max_replay_bytes{96u * 1024u * 1024u};
@@ -308,6 +330,12 @@ std::shared_ptr<ReplayBufferState> g_active_replay_state;
 
 void replay_prune_locked(ReplayBufferState &st)
 {
+#ifdef OBS_RUST_CORE
+    if (!st.rust_ring) return;
+    const size_t max_bytes = g_max_replay_bytes.load(std::memory_order_relaxed);
+    const int64_t window_us = int64_t(std::clamp(st.max_seconds, 5, 65)) * 1000000LL;
+    obs_rust_ring_set_limits(st.rust_ring, max_bytes, window_us);
+#else
     if (st.packets.empty()) return;
     int64_t latest_v_us = -1;
     for (auto it = st.packets.rbegin(); it != st.packets.rend(); ++it) {
@@ -345,6 +373,7 @@ void replay_prune_locked(ReplayBufferState &st)
         }
         st.packets.pop_front();
     }
+#endif
 }
 
 void replay_encoded_packet(void *data, struct encoder_packet *pkt)
@@ -361,7 +390,9 @@ void replay_encoded_packet(void *data, struct encoder_packet *pkt)
         pts_us = pkt->dts_usec;
     }
 
+#ifndef OBS_RUST_CORE
     auto payload = std::make_shared<std::vector<uint8_t>>(pkt->data, pkt->data + pkt->size);
+#endif
 
     std::lock_guard<std::mutex> lock(st->mutex);
     if (!is_audio && st->video_csd.empty()) {
@@ -385,6 +416,17 @@ void replay_encoded_packet(void *data, struct encoder_packet *pkt)
         }
     }
 
+#ifdef OBS_RUST_CORE
+    if (!st->rust_ring) {
+        const size_t max_bytes = g_max_replay_bytes.load(std::memory_order_relaxed);
+        const int64_t window_us = int64_t(std::clamp(st->max_seconds, 5, 65)) * 1000000LL;
+        st->rust_ring = obs_rust_ring_create(max_bytes, 36000, window_us);
+    }
+    if (st->rust_ring) {
+        obs_rust_ring_push(st->rust_ring, pkt->data, pkt->size,
+                           pts_us, pts_us, 1, 1000000, 0, is_audio, !is_audio && pkt->keyframe);
+    }
+#else
     ReplayPacket rp;
     const size_t payload_sz = payload ? payload->size() : 0;
     rp.data = std::move(payload);
@@ -394,7 +436,100 @@ void replay_encoded_packet(void *data, struct encoder_packet *pkt)
     st->total_bytes += payload_sz;
     st->packets.push_back(std::move(rp));
     replay_prune_locked(*st);
+#endif
 }
+
+#ifdef OBS_RUST_CORE
+bool write_replay_snapshot_mp4(const char *path,
+                               int width, int height, int sample_rate,
+                               const std::vector<uint8_t> &video_csd,
+                               const std::vector<uint8_t> &audio_csd,
+                               const ObsRustSnapshot &snap)
+{
+    if (!path || !*path || video_csd.empty() || !snap.packets || !snap.payload || snap.packet_count == 0)
+        return false;
+
+    size_t first_kf = snap.packet_count;
+    for (size_t i = 0; i < snap.packet_count; ++i) {
+        if ((snap.packets[i].flags & 1u) == 0 && (snap.packets[i].flags & 2u) != 0) {
+            first_kf = i;
+            break;
+        }
+    }
+    if (first_kf >= snap.packet_count) return false;
+    const int64_t base_v_pts_us = snap.packets[first_kf].pts_us;
+
+    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+    if (fd < 0) return false;
+
+    AMediaMuxer *muxer = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
+    if (!muxer) { close(fd); return false; }
+
+    AMediaFormat *vfmt = AMediaFormat_new();
+    AMediaFormat_setString(vfmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
+    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_WIDTH, width > 0 ? width : 1280);
+    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_HEIGHT, height > 0 ? height : 720);
+    std::vector<uint8_t> sps, pps;
+    split_annexb_csd_iso(video_csd, sps, pps);
+    if (!sps.empty()) AMediaFormat_setBuffer(vfmt, "csd-0", sps.data(), sps.size());
+    if (!pps.empty()) AMediaFormat_setBuffer(vfmt, "csd-1", pps.data(), pps.size());
+    ssize_t vtrack = AMediaMuxer_addTrack(muxer, vfmt);
+    AMediaFormat_delete(vfmt);
+
+    ssize_t atrack = -1;
+    if (!audio_csd.empty()) {
+        AMediaFormat *afmt = AMediaFormat_new();
+        AMediaFormat_setString(afmt, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
+        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, sample_rate > 0 ? sample_rate : 48000);
+        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
+        AMediaFormat_setBuffer(afmt, "csd-0", audio_csd.data(), audio_csd.size());
+        atrack = AMediaMuxer_addTrack(muxer, afmt);
+        AMediaFormat_delete(afmt);
+    }
+
+    if (vtrack < 0 || AMediaMuxer_start(muxer) != AMEDIA_OK) {
+        AMediaMuxer_delete(muxer); close(fd); unlink(path); return false;
+    }
+
+    size_t written_v = 0, written_a = 0;
+    int64_t last_v_us = -1, last_a_us = -1;
+    for (size_t i = first_kf; i < snap.packet_count; ++i) {
+        const auto &p = snap.packets[i];
+        if (!p.size || p.offset + p.size > snap.payload_bytes) continue;
+        AMediaCodecBufferInfo info{};
+        info.offset = 0;
+        info.size = int32_t(p.size);
+        const bool is_audio = (p.flags & 1u) != 0;
+        if (!is_audio) {
+            int64_t pts = p.pts_us - base_v_pts_us;
+            if (pts < 0) continue;
+            if (pts <= last_v_us) pts = last_v_us + 1000;
+            last_v_us = pts;
+            info.presentationTimeUs = pts;
+            info.flags = (p.flags & 2u) ? AMEDIACODEC_BUFFER_FLAG_KEY_FRAME : 0;
+            if (AMediaMuxer_writeSampleData(muxer, vtrack, snap.payload + p.offset, &info) == AMEDIA_OK)
+                ++written_v;
+        } else if (atrack >= 0) {
+            int64_t pts = p.pts_us - base_v_pts_us;
+            if (pts < 0) continue;
+            if (pts <= last_a_us) pts = last_a_us + 1000;
+            last_a_us = pts;
+            info.presentationTimeUs = pts;
+            info.flags = 0;
+            if (AMediaMuxer_writeSampleData(muxer, atrack, snap.payload + p.offset, &info) == AMEDIA_OK)
+                ++written_a;
+        }
+    }
+
+    const media_status_t stop_st = AMediaMuxer_stop(muxer);
+    AMediaMuxer_delete(muxer);
+    close(fd);
+    const bool ok = (stop_st == AMEDIA_OK && written_v > 0);
+    if (!ok) unlink(path);
+    blog(LOG_INFO, "[android-replay] Saved clip '%s' ok=%d v=%zu a=%zu (rust-ring)", path, ok, written_v, written_a);
+    return ok;
+}
+#endif
 
 bool write_replay_mp4(const char *path,
                       int width, int height, int sample_rate,
@@ -978,7 +1113,11 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_c
 
     int w = 1280, h = 720, sr = 48000;
     std::vector<uint8_t> vcsd, acsd;
+#ifdef OBS_RUST_CORE
+    ObsRustSnapshot rsnap{};
+#else
     std::vector<ReplayPacket> snap;
+#endif
     std::shared_ptr<ReplayBufferState> st_ptr;
 
     {
@@ -993,6 +1132,16 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_c
     {
         std::lock_guard<std::mutex> plock(st_ptr->mutex);
         auto &st = *st_ptr;
+#ifdef OBS_RUST_CORE
+        if (!st.rust_ring || st.video_csd.empty()) return false;
+        w = st.width;
+        h = st.height;
+        sr = st.sample_rate;
+        vcsd = st.video_csd;
+        acsd = st.audio_csd;
+        const int want_sec = std::clamp(clip_seconds, 3, 60);
+        if (!obs_rust_ring_snapshot(st.rust_ring, int64_t(want_sec) * 1000000LL, &rsnap)) return false;
+#else
         if (st.packets.empty() || st.video_csd.empty()) return false;
 
         w = st.width;
@@ -1020,6 +1169,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_c
         for (size_t i = start_idx; i < st.packets.size(); ++i) {
             snap.push_back(st.packets[i]);
         }
+#endif
     }
 
     // Ensure parent directory exists
@@ -1027,7 +1177,12 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_c
     auto slash = pstr.find_last_of('/');
     if (slash != std::string::npos) ensure_dir_recursive(pstr.substr(0, slash));
 
+#ifdef OBS_RUST_CORE
+    bool ok = write_replay_snapshot_mp4(out_path, w, h, sr, vcsd, acsd, rsnap);
+    obs_rust_snapshot_free(&rsnap);
+#else
     bool ok = write_replay_mp4(out_path, w, h, sr, vcsd, acsd, snap);
+#endif
     if (ok) obs_android_on_recording_finished(out_path);
     return ok;
 }
@@ -1057,6 +1212,14 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_get_st
     size_t buffered_bytes = 0;
     if (active && st_ptr) {
         std::lock_guard<std::mutex> plock(st_ptr->mutex);
+#ifdef OBS_RUST_CORE
+        if (st_ptr->rust_ring) {
+            const ObsRustRingStats rs = obs_rust_ring_stats(st_ptr->rust_ring);
+            pkt_count = rs.packet_count;
+            buffered_bytes = rs.total_bytes;
+            buffered_sec = double(rs.duration_us) / 1000000.0;
+        }
+#else
         const auto &pkts = st_ptr->packets;
         pkt_count = pkts.size();
         buffered_bytes = st_ptr->total_bytes;
@@ -1070,6 +1233,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_get_st
         if (first_v >= 0 && last_v > first_v) {
             buffered_sec = double(last_v - first_v) / 1000000.0;
         }
+#endif
     }
     const size_t budget_mb = g_max_replay_bytes.load(std::memory_order_relaxed) / (1024u * 1024u);
     nlohmann::json j = {

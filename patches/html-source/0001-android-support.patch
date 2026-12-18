@@ -1,3 +1,5 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 273737e..a5a397e 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -1,3 +1,15 @@
@@ -16,303 +18,49 @@
  # --- Detect if the plugin is build out of tree or not ---
  if(CMAKE_PROJECT_NAME STREQUAL "obs-studio")
    set(BUILD_OUT_OF_TREE OFF)
---- a/html-source.c
-+++ b/html-source.c
-@@ -3,6 +3,9 @@
- #include <obs-module.h>
- #include <util/platform.h>
- #include <sys/stat.h>
-+#ifdef __ANDROID__
-+#include <unistd.h>
-+#endif
+diff --git a/data/locale/en-US.ini b/data/locale/en-US.ini
+index 577c8b3..9ee3dbb 100644
+--- a/data/locale/en-US.ini
++++ b/data/locale/en-US.ini
+@@ -11,4 +11,10 @@ DefaultFont="Default Font"
+ FixedSize="Fixed Size"
+ Width="Width"
+ Height="Height"
++FontFamily="Font family (empty = system default)"
++FontSize="Font size (pt)"
++FontBold="Bold"
++FontItalic="Italic"
++FontUnderline="Underline"
++FontStrikeout="Strikeout"
  
- #if defined(_WIN32) && LIBCURL_VERSION_NUM >= 0x072c00
- #ifdef CURLSSLOPT_REVOKE_BEST_EFFORT
-@@ -20,11 +23,23 @@
- 	size_t total = size * nmemb;
- 	struct html_source_data *hs = (struct html_source_data *)data;
- 
-+#ifdef __ANDROID__
-+	if (total > 4 * 1024 * 1024 || hs->web_data.num > 4 * 1024 * 1024 - total)
-+		return 0;
-+#endif
- 	if (total)
- 		da_push_back_array(hs->web_data, ptr, total);
- 
- 	return total;
- }
-+
-+#ifdef __ANDROID__
-+static int html_transfer_progress(void *data, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d)
-+{
-+	UNUSED_PARAMETER(a); UNUSED_PARAMETER(b); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d);
-+	return atomic_load(&((struct html_source_data *)data)->stop) ? 1 : 0;
-+}
-+#endif
- 
- static bool html_source_file_changed(time_t *time, obs_data_t *settings)
- {
-@@ -63,6 +78,19 @@
- 			curl_easy_setopt(hs->curl, CURLOPT_FAILONERROR, 1L);
- 			curl_easy_setopt(hs->curl, CURLOPT_NOSIGNAL, 1L);
- 			curl_easy_setopt(hs->curl, CURLOPT_ACCEPT_ENCODING, "");
-+#ifdef __ANDROID__
-+			curl_easy_setopt(hs->curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
-+			curl_easy_setopt(hs->curl, CURLOPT_TIMEOUT_MS, 10000L);
-+			curl_easy_setopt(hs->curl, CURLOPT_FOLLOWLOCATION, 1L);
-+			curl_easy_setopt(hs->curl, CURLOPT_MAXREDIRS, 5L);
-+			curl_easy_setopt(hs->curl, CURLOPT_PROTOCOLS_STR, "http,https");
-+			curl_easy_setopt(hs->curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-+			curl_easy_setopt(hs->curl, CURLOPT_CAPATH, access("/apex/com.android.conscrypt/cacerts", R_OK) == 0
-+				? "/apex/com.android.conscrypt/cacerts" : "/system/etc/security/cacerts");
-+			curl_easy_setopt(hs->curl, CURLOPT_XFERINFOFUNCTION, html_transfer_progress);
-+			curl_easy_setopt(hs->curl, CURLOPT_XFERINFODATA, hs);
-+			curl_easy_setopt(hs->curl, CURLOPT_NOPROGRESS, 0L);
-+#endif
- 			curl_obs_set_revoke_setting(hs->curl);
- 		}
- 	}
-@@ -95,7 +123,12 @@
- 	struct html_source_data *hs = (struct html_source_data *)data;
- 	os_set_thread_name("html_source_thread");
- 	while (!hs->stop) {
-+#ifdef __ANDROID__
-+		os_event_timedwait(hs->wake_event, hs->sleep);
-+		if (hs->stop) break;
-+#else
- 		os_sleep_ms(hs->sleep);
-+#endif
- 		obs_data_t *settings = obs_source_get_settings(hs->source);
- 		bool refresh = obs_data_get_bool(settings, "refresh");
- 		if (refresh) {
-@@ -108,8 +141,12 @@
- 					hs->has_to_render = true;
- 			}
- 		}
-+#ifdef __ANDROID__
-+		if (atomic_exchange(&hs->has_to_render, false)) {
-+#else
- 		if (hs->has_to_render) {
- 			hs->has_to_render = false;
-+#endif
- 			if (!refresh) {
- 				long long source_type = obs_data_get_int(settings, "html_source");
- 				if (source_type == HTML_FILE) {
-@@ -130,8 +167,18 @@
- 	struct html_source_data *hs = (struct html_source_data *)bzalloc(sizeof(struct html_source_data));
- 	hs->source = source;
- 	hs->sleep = 100;
-+#ifdef __ANDROID__
-+	if (pthread_mutex_init(&hs->browser_mutex, NULL) != 0) { bfree(hs); return NULL; }
-+	if (os_event_init(&hs->wake_event, OS_EVENT_TYPE_AUTO) != 0) {
-+		pthread_mutex_destroy(&hs->browser_mutex); bfree(hs); return NULL;
-+	}
-+	if (pthread_create(&hs->thread, NULL, html_source_thread, hs) != 0) {
-+		os_event_destroy(hs->wake_event); pthread_mutex_destroy(&hs->browser_mutex); bfree(hs); return NULL;
-+	}
-+#else
- 
- 	pthread_create(&hs->thread, NULL, html_source_thread, hs);
-+#endif
- 
- 	obs_source_update(source, settings);
- 	return hs;
-@@ -141,7 +188,18 @@
- {
- 	struct html_source_data *hs = (struct html_source_data *)data;
- 	hs->stop = true;
-+#ifdef __ANDROID__
-+	os_event_signal(hs->wake_event);
-+#endif
- 	pthread_join(hs->thread, NULL);
-+#ifdef __ANDROID__
-+	if (hs->browser) {
-+		obs_source_remove_active_child(hs->source, hs->browser);
-+		obs_source_release(hs->browser);
-+	}
-+	os_event_destroy(hs->wake_event);
-+	pthread_mutex_destroy(&hs->browser_mutex);
-+#endif
- 	if (hs->texture) {
- 		obs_enter_graphics();
- 		gs_texture_destroy(hs->texture);
-@@ -164,19 +222,38 @@
- uint32_t html_source_width(void *data)
- {
- 	struct html_source_data *hs = (struct html_source_data *)data;
-+#ifdef __ANDROID__
-+	obs_source_t *browser = html_browser_ref(hs);
-+	uint32_t width = browser ? obs_source_get_width(browser) : 0;
-+	obs_source_release(browser);
-+	return width;
-+#else
- 	return hs->cx;
-+#endif
- }
- 
- uint32_t html_source_height(void *data)
- {
- 	struct html_source_data *hs = (struct html_source_data *)data;
-+#ifdef __ANDROID__
-+	obs_source_t *browser = html_browser_ref(hs);
-+	uint32_t height = browser ? obs_source_get_height(browser) : 0;
-+	obs_source_release(browser);
-+	return height;
-+#else
- 	return hs->cy;
-+#endif
- }
- 
- void html_source_render(void *data, gs_effect_t *effect)
- {
- 	UNUSED_PARAMETER(effect);
- 	struct html_source_data *hs = (struct html_source_data *)data;
-+#ifdef __ANDROID__
-+	obs_source_t *browser = html_browser_ref(hs);
-+	if (browser) { obs_source_video_render(browser); obs_source_release(browser); }
-+	return;
-+#endif
- 
- 	if (!hs->texture)
- 		return;
-@@ -196,6 +273,27 @@
- static void html_source_update(void *data, obs_data_t *settings)
- {
- 	struct html_source_data *hs = (struct html_source_data *)data;
-+#ifdef __ANDROID__
-+	/* Expose a font through ordinary OBS controls in all three mobile UIs.
-+	 * Import the desktop font object on first use, retaining scene compatibility. */
-+	obs_data_t *font = obs_data_get_obj(settings, "font");
-+	if (!font) font = obs_data_create();
-+	if (!obs_data_has_user_value(settings, "font_size"))
-+		obs_data_set_int(settings, "font_size", obs_data_get_int(font, "size") > 0 ? obs_data_get_int(font, "size") : 32);
-+	if (!obs_data_has_user_value(settings, "font_face"))
-+		obs_data_set_string(settings, "font_face", obs_data_get_string(font, "face"));
-+	int flags = (int)obs_data_get_int(font, "flags");
-+	const char *keys[] = {"font_bold", "font_italic", "font_underline", "font_strikeout"};
-+	for (int i = 0; i < 4; ++i)
-+		if (!obs_data_has_user_value(settings, keys[i])) obs_data_set_bool(settings, keys[i], (flags & (1 << i)) != 0);
-+	flags = 0;
-+	for (int i = 0; i < 4; ++i) if (obs_data_get_bool(settings, keys[i])) flags |= 1 << i;
-+	obs_data_set_string(font, "face", obs_data_get_string(settings, "font_face"));
-+	obs_data_set_int(font, "size", obs_data_get_int(settings, "font_size"));
-+	obs_data_set_int(font, "flags", flags);
-+	obs_data_set_obj(settings, "font", font);
-+	obs_data_release(font);
-+#endif
- 	if (obs_data_get_bool(settings, "refresh")) {
- 		hs->sleep = (uint32_t)obs_data_get_int(settings, "sleep");
- 		if (!hs->sleep)
-@@ -204,6 +302,9 @@
- 		hs->sleep = 100;
- 	}
- 	hs->has_to_render = true;
-+#ifdef __ANDROID__
-+	os_event_signal(hs->wake_event);
-+#endif
- }
- 
- static void html_source_load(void* data, obs_data_t* settings) {
-@@ -223,7 +324,7 @@
- 	obs_property_set_visible(p, source_type == HTML_FILE);
- 	p = obs_properties_get(props, "html_url");
- 	obs_property_set_visible(p, source_type == HTML_WEB);
--	p = obs_properties_get(props, "refesh");
-+	p = obs_properties_get(props, "refresh");
- 	obs_property_set_visible(p, source_type != HTML_TEXT);
- 	p = obs_properties_get(props, "sleep");
- 	obs_property_set_visible(p, source_type != HTML_TEXT);
-@@ -249,14 +350,33 @@
- 	obs_properties_add_text(props, "html_url", obs_module_text("HtmlUrl"), OBS_TEXT_DEFAULT);
- 
- 	obs_properties_t *size = obs_properties_create();
-+#ifdef __ANDROID__
-+	p = obs_properties_add_int(size, "width", obs_module_text("Width"), 64, 3840, 1);
-+#else
- 	p = obs_properties_add_int(size, "width", obs_module_text("Width"), 1, 10000, 1);
-+#endif
- 	obs_property_int_set_suffix(p, "px");
-+#ifdef __ANDROID__
-+	p = obs_properties_add_int(size, "height", obs_module_text("Height"), 64, 2160, 1);
-+#else
- 	p = obs_properties_add_int(size, "height", obs_module_text("Height"), 1, 10000, 1);
-+#endif
- 	obs_property_int_set_suffix(p, "px");
- 
- 	obs_properties_add_group(props, "fixed_size", obs_module_text("FixedSize"), OBS_GROUP_CHECKABLE, size);
- 
-+#ifdef __ANDROID__
-+	obs_properties_t *font = obs_properties_create();
-+	obs_properties_add_text(font, "font_face", obs_module_text("FontFamily"), OBS_TEXT_DEFAULT);
-+	obs_properties_add_int(font, "font_size", obs_module_text("FontSize"), 1, 512, 1);
-+	obs_properties_add_bool(font, "font_bold", obs_module_text("FontBold"));
-+	obs_properties_add_bool(font, "font_italic", obs_module_text("FontItalic"));
-+	obs_properties_add_bool(font, "font_underline", obs_module_text("FontUnderline"));
-+	obs_properties_add_bool(font, "font_strikeout", obs_module_text("FontStrikeout"));
-+	obs_properties_add_group(props, "font_options", obs_module_text("DefaultFont"), OBS_GROUP_NORMAL, font);
-+#else
- 	obs_properties_add_font(props, "font", obs_module_text("DefaultFont"));
-+#endif
- 
- 	obs_properties_t *refresh = obs_properties_create();
- 	//obs_properties_add_bool(props, "refesh", obs_module_text("AutomaticRefresh"));
-@@ -288,7 +408,11 @@
- struct obs_source_info html_source = {
- 	.id = "html_source",
- 	.type = OBS_SOURCE_TYPE_INPUT,
-+#ifdef __ANDROID__
-+	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB,
-+#else
- 	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB,
-+#endif
- 	.icon_type = OBS_ICON_TYPE_TEXT,
- 	.create = html_source_create,
- 	.destroy = html_source_destroy,
---- a/html-source.h
-+++ b/html-source.h
-@@ -4,6 +4,9 @@
- #include <obs.h>
- #include <util/dstr.h>
- #include <util/threading.h>
-+#ifdef __ANDROID__
-+#include <stdatomic.h>
-+#endif
- 
- #define HTML_TEXT 0
- #define HTML_FILE 1
-@@ -17,8 +20,18 @@
- 	obs_source_t *source;
- 	time_t html_time;
- 	pthread_t thread;
-+#ifdef __ANDROID__
-+	atomic_bool stop;
-+	atomic_uint sleep;
-+	atomic_bool has_to_render;
-+	os_event_t *wake_event;
-+	pthread_mutex_t browser_mutex;
-+	obs_source_t *browser;
-+#else
- 	bool stop;
- 	uint32_t sleep;
-+	bool has_to_render;
-+#endif
- 
- 	gs_texture_t *texture;
- 	uint32_t cx;
-@@ -28,10 +41,12 @@
- 	struct curl_slist *curl_header;
- 	char curl_error[CURL_ERROR_SIZE];
- 	DARRAY(uint8_t) web_data;
--	bool has_to_render;
- };
- 
- void render_qt(struct html_source_data *hs, obs_data_t *settings);
-+#ifdef __ANDROID__
-+obs_source_t *html_browser_ref(struct html_source_data *hs);
-+#endif
- 
- #ifdef __cplusplus
- };
+diff --git a/data/locale/es-ES.ini b/data/locale/es-ES.ini
+new file mode 100644
+index 0000000..1d7d12f
+--- /dev/null
++++ b/data/locale/es-ES.ini
+@@ -0,0 +1,19 @@
++HtmlSource="HTML Source"
++Html="Código HTML"
++Text="Texto HTML"
++File="Archivo"
++Web="URL web"
++HtmlFile="Archivo HTML"
++HtmlUrl="Dirección del documento HTML"
++AutomaticRefresh="Actualizar automáticamente"
++RefreshInterval="Intervalo de actualización"
++DefaultFont="Tipografía predeterminada"
++FixedSize="Tamaño fijo"
++Width="Ancho"
++Height="Alto"
++FontFamily="Familia tipográfica (vacío = predeterminada)"
++FontSize="Tamaño de letra (pt)"
++FontBold="Negrita"
++FontItalic="Cursiva"
++FontUnderline="Subrayado"
++FontStrikeout="Tachado"
+diff --git a/html-source-android.c b/html-source-android.c
+new file mode 100644
+index 0000000..87241ef
 --- /dev/null
 +++ b/html-source-android.c
 @@ -0,0 +1,62 @@
@@ -362,7 +110,7 @@
 +	obs_data_set_int(browser_settings, "fps", 15);
 +	obs_data_set_bool(browser_settings, "transparent", true);
 +	obs_data_set_bool(browser_settings, "capture_audio", false);
-+	obs_data_set_bool(browser_settings, "adaptive_capture", false);
++	obs_data_set_bool(browser_settings, "adaptive_capture", true);
 +	obs_source_t *browser = html_browser_ref(hs);
 +	if (browser) {
 +		obs_source_update(browser, browser_settings);
@@ -378,38 +126,315 @@
 +	}
 +	obs_data_release(browser_settings);
 +}
---- a/data/locale/en-US.ini
-+++ b/data/locale/en-US.ini
-@@ -11,4 +11,10 @@
- FixedSize="Fixed Size"
- Width="Width"
- Height="Height"
-+FontFamily="Font family (empty = system default)"
-+FontSize="Font size (pt)"
-+FontBold="Bold"
-+FontItalic="Italic"
-+FontUnderline="Underline"
-+FontStrikeout="Strikeout"
+diff --git a/html-source.c b/html-source.c
+index 310de6b..6baf271 100644
+--- a/html-source.c
++++ b/html-source.c
+@@ -3,6 +3,9 @@
+ #include <obs-module.h>
+ #include <util/platform.h>
+ #include <sys/stat.h>
++#ifdef __ANDROID__
++#include <unistd.h>
++#endif
  
---- /dev/null
-+++ b/data/locale/es-ES.ini
-@@ -0,0 +1,19 @@
-+HtmlSource="HTML Source"
-+Html="Código HTML"
-+Text="Texto HTML"
-+File="Archivo"
-+Web="URL web"
-+HtmlFile="Archivo HTML"
-+HtmlUrl="Dirección del documento HTML"
-+AutomaticRefresh="Actualizar automáticamente"
-+RefreshInterval="Intervalo de actualización"
-+DefaultFont="Tipografía predeterminada"
-+FixedSize="Tamaño fijo"
-+Width="Ancho"
-+Height="Alto"
-+FontFamily="Familia tipográfica (vacío = predeterminada)"
-+FontSize="Tamaño de letra (pt)"
-+FontBold="Negrita"
-+FontItalic="Cursiva"
-+FontUnderline="Subrayado"
-+FontStrikeout="Tachado"
+ #if defined(_WIN32) && LIBCURL_VERSION_NUM >= 0x072c00
+ #ifdef CURLSSLOPT_REVOKE_BEST_EFFORT
+@@ -20,12 +23,24 @@ static size_t http_write(void *ptr, size_t size, size_t nmemb, void *data)
+ 	size_t total = size * nmemb;
+ 	struct html_source_data *hs = (struct html_source_data *)data;
+ 
++#ifdef __ANDROID__
++	if (total > 4 * 1024 * 1024 || hs->web_data.num > 4 * 1024 * 1024 - total)
++		return 0;
++#endif
+ 	if (total)
+ 		da_push_back_array(hs->web_data, ptr, total);
+ 
+ 	return total;
+ }
+ 
++#ifdef __ANDROID__
++static int html_transfer_progress(void *data, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d)
++{
++	UNUSED_PARAMETER(a); UNUSED_PARAMETER(b); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d);
++	return atomic_load(&((struct html_source_data *)data)->stop) ? 1 : 0;
++}
++#endif
++
+ static bool html_source_file_changed(time_t *time, obs_data_t *settings)
+ {
+ 	bool changed = false;
+@@ -63,6 +78,19 @@ static bool html_source_web_changed(struct html_source_data *hs, obs_data_t *set
+ 			curl_easy_setopt(hs->curl, CURLOPT_FAILONERROR, 1L);
+ 			curl_easy_setopt(hs->curl, CURLOPT_NOSIGNAL, 1L);
+ 			curl_easy_setopt(hs->curl, CURLOPT_ACCEPT_ENCODING, "");
++#ifdef __ANDROID__
++			curl_easy_setopt(hs->curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
++			curl_easy_setopt(hs->curl, CURLOPT_TIMEOUT_MS, 10000L);
++			curl_easy_setopt(hs->curl, CURLOPT_FOLLOWLOCATION, 1L);
++			curl_easy_setopt(hs->curl, CURLOPT_MAXREDIRS, 5L);
++			curl_easy_setopt(hs->curl, CURLOPT_PROTOCOLS_STR, "http,https");
++			curl_easy_setopt(hs->curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
++			curl_easy_setopt(hs->curl, CURLOPT_CAPATH, access("/apex/com.android.conscrypt/cacerts", R_OK) == 0
++				? "/apex/com.android.conscrypt/cacerts" : "/system/etc/security/cacerts");
++			curl_easy_setopt(hs->curl, CURLOPT_XFERINFOFUNCTION, html_transfer_progress);
++			curl_easy_setopt(hs->curl, CURLOPT_XFERINFODATA, hs);
++			curl_easy_setopt(hs->curl, CURLOPT_NOPROGRESS, 0L);
++#endif
+ 			curl_obs_set_revoke_setting(hs->curl);
+ 		}
+ 	}
+@@ -95,7 +123,17 @@ static void *html_source_thread(void *data)
+ 	struct html_source_data *hs = (struct html_source_data *)data;
+ 	os_set_thread_name("html_source_thread");
+ 	while (!hs->stop) {
++#ifdef __ANDROID__
++		if (hs->sleep == 0) {
++			if (!atomic_load(&hs->has_to_render))
++				os_event_wait(hs->wake_event);
++		} else {
++			os_event_timedwait(hs->wake_event, hs->sleep);
++		}
++		if (hs->stop) break;
++#else
+ 		os_sleep_ms(hs->sleep);
++#endif
+ 		obs_data_t *settings = obs_source_get_settings(hs->source);
+ 		bool refresh = obs_data_get_bool(settings, "refresh");
+ 		if (refresh) {
+@@ -108,8 +146,12 @@ static void *html_source_thread(void *data)
+ 					hs->has_to_render = true;
+ 			}
+ 		}
++#ifdef __ANDROID__
++		if (atomic_exchange(&hs->has_to_render, false)) {
++#else
+ 		if (hs->has_to_render) {
+ 			hs->has_to_render = false;
++#endif
+ 			if (!refresh) {
+ 				long long source_type = obs_data_get_int(settings, "html_source");
+ 				if (source_type == HTML_FILE) {
+@@ -130,8 +172,18 @@ static void *html_source_create(obs_data_t *settings, obs_source_t *source)
+ 	struct html_source_data *hs = (struct html_source_data *)bzalloc(sizeof(struct html_source_data));
+ 	hs->source = source;
+ 	hs->sleep = 100;
++#ifdef __ANDROID__
++	if (pthread_mutex_init(&hs->browser_mutex, NULL) != 0) { bfree(hs); return NULL; }
++	if (os_event_init(&hs->wake_event, OS_EVENT_TYPE_AUTO) != 0) {
++		pthread_mutex_destroy(&hs->browser_mutex); bfree(hs); return NULL;
++	}
++	if (pthread_create(&hs->thread, NULL, html_source_thread, hs) != 0) {
++		os_event_destroy(hs->wake_event); pthread_mutex_destroy(&hs->browser_mutex); bfree(hs); return NULL;
++	}
++#else
+ 
+ 	pthread_create(&hs->thread, NULL, html_source_thread, hs);
++#endif
+ 
+ 	obs_source_update(source, settings);
+ 	return hs;
+@@ -141,7 +193,18 @@ static void html_source_destroy(void *data)
+ {
+ 	struct html_source_data *hs = (struct html_source_data *)data;
+ 	hs->stop = true;
++#ifdef __ANDROID__
++	os_event_signal(hs->wake_event);
++#endif
+ 	pthread_join(hs->thread, NULL);
++#ifdef __ANDROID__
++	if (hs->browser) {
++		obs_source_remove_active_child(hs->source, hs->browser);
++		obs_source_release(hs->browser);
++	}
++	os_event_destroy(hs->wake_event);
++	pthread_mutex_destroy(&hs->browser_mutex);
++#endif
+ 	if (hs->texture) {
+ 		obs_enter_graphics();
+ 		gs_texture_destroy(hs->texture);
+@@ -164,19 +227,38 @@ static const char *html_source_name(void *type_data)
+ uint32_t html_source_width(void *data)
+ {
+ 	struct html_source_data *hs = (struct html_source_data *)data;
++#ifdef __ANDROID__
++	obs_source_t *browser = html_browser_ref(hs);
++	uint32_t width = browser ? obs_source_get_width(browser) : 0;
++	obs_source_release(browser);
++	return width;
++#else
+ 	return hs->cx;
++#endif
+ }
+ 
+ uint32_t html_source_height(void *data)
+ {
+ 	struct html_source_data *hs = (struct html_source_data *)data;
++#ifdef __ANDROID__
++	obs_source_t *browser = html_browser_ref(hs);
++	uint32_t height = browser ? obs_source_get_height(browser) : 0;
++	obs_source_release(browser);
++	return height;
++#else
+ 	return hs->cy;
++#endif
+ }
+ 
+ void html_source_render(void *data, gs_effect_t *effect)
+ {
+ 	UNUSED_PARAMETER(effect);
+ 	struct html_source_data *hs = (struct html_source_data *)data;
++#ifdef __ANDROID__
++	obs_source_t *browser = html_browser_ref(hs);
++	if (browser) { obs_source_video_render(browser); obs_source_release(browser); }
++	return;
++#endif
+ 
+ 	if (!hs->texture)
+ 		return;
+@@ -196,14 +278,42 @@ void html_source_render(void *data, gs_effect_t *effect)
+ static void html_source_update(void *data, obs_data_t *settings)
+ {
+ 	struct html_source_data *hs = (struct html_source_data *)data;
++#ifdef __ANDROID__
++	/* Expose a font through ordinary OBS controls in all three mobile UIs.
++	 * Import the desktop font object on first use, retaining scene compatibility. */
++	obs_data_t *font = obs_data_get_obj(settings, "font");
++	if (!font) font = obs_data_create();
++	if (!obs_data_has_user_value(settings, "font_size"))
++		obs_data_set_int(settings, "font_size", obs_data_get_int(font, "size") > 0 ? obs_data_get_int(font, "size") : 32);
++	if (!obs_data_has_user_value(settings, "font_face"))
++		obs_data_set_string(settings, "font_face", obs_data_get_string(font, "face"));
++	int flags = (int)obs_data_get_int(font, "flags");
++	const char *keys[] = {"font_bold", "font_italic", "font_underline", "font_strikeout"};
++	for (int i = 0; i < 4; ++i)
++		if (!obs_data_has_user_value(settings, keys[i])) obs_data_set_bool(settings, keys[i], (flags & (1 << i)) != 0);
++	flags = 0;
++	for (int i = 0; i < 4; ++i) if (obs_data_get_bool(settings, keys[i])) flags |= 1 << i;
++	obs_data_set_string(font, "face", obs_data_get_string(settings, "font_face"));
++	obs_data_set_int(font, "size", obs_data_get_int(settings, "font_size"));
++	obs_data_set_int(font, "flags", flags);
++	obs_data_set_obj(settings, "font", font);
++	obs_data_release(font);
++#endif
+ 	if (obs_data_get_bool(settings, "refresh")) {
+ 		hs->sleep = (uint32_t)obs_data_get_int(settings, "sleep");
+ 		if (!hs->sleep)
+ 			hs->sleep = 100;
+ 	} else {
++#ifdef __ANDROID__
++		hs->sleep = 0;
++#else
+ 		hs->sleep = 100;
++#endif
+ 	}
+ 	hs->has_to_render = true;
++#ifdef __ANDROID__
++	os_event_signal(hs->wake_event);
++#endif
+ }
+ 
+ static void html_source_load(void* data, obs_data_t* settings) {
+@@ -223,7 +333,7 @@ static bool html_source_changed(void *data, obs_properties_t *props, obs_propert
+ 	obs_property_set_visible(p, source_type == HTML_FILE);
+ 	p = obs_properties_get(props, "html_url");
+ 	obs_property_set_visible(p, source_type == HTML_WEB);
+-	p = obs_properties_get(props, "refesh");
++	p = obs_properties_get(props, "refresh");
+ 	obs_property_set_visible(p, source_type != HTML_TEXT);
+ 	p = obs_properties_get(props, "sleep");
+ 	obs_property_set_visible(p, source_type != HTML_TEXT);
+@@ -249,14 +359,33 @@ static obs_properties_t *html_source_properties(void *data)
+ 	obs_properties_add_text(props, "html_url", obs_module_text("HtmlUrl"), OBS_TEXT_DEFAULT);
+ 
+ 	obs_properties_t *size = obs_properties_create();
++#ifdef __ANDROID__
++	p = obs_properties_add_int(size, "width", obs_module_text("Width"), 64, 3840, 1);
++#else
+ 	p = obs_properties_add_int(size, "width", obs_module_text("Width"), 1, 10000, 1);
++#endif
+ 	obs_property_int_set_suffix(p, "px");
++#ifdef __ANDROID__
++	p = obs_properties_add_int(size, "height", obs_module_text("Height"), 64, 2160, 1);
++#else
+ 	p = obs_properties_add_int(size, "height", obs_module_text("Height"), 1, 10000, 1);
++#endif
+ 	obs_property_int_set_suffix(p, "px");
+ 
+ 	obs_properties_add_group(props, "fixed_size", obs_module_text("FixedSize"), OBS_GROUP_CHECKABLE, size);
+ 
++#ifdef __ANDROID__
++	obs_properties_t *font = obs_properties_create();
++	obs_properties_add_text(font, "font_face", obs_module_text("FontFamily"), OBS_TEXT_DEFAULT);
++	obs_properties_add_int(font, "font_size", obs_module_text("FontSize"), 1, 512, 1);
++	obs_properties_add_bool(font, "font_bold", obs_module_text("FontBold"));
++	obs_properties_add_bool(font, "font_italic", obs_module_text("FontItalic"));
++	obs_properties_add_bool(font, "font_underline", obs_module_text("FontUnderline"));
++	obs_properties_add_bool(font, "font_strikeout", obs_module_text("FontStrikeout"));
++	obs_properties_add_group(props, "font_options", obs_module_text("DefaultFont"), OBS_GROUP_NORMAL, font);
++#else
+ 	obs_properties_add_font(props, "font", obs_module_text("DefaultFont"));
++#endif
+ 
+ 	obs_properties_t *refresh = obs_properties_create();
+ 	//obs_properties_add_bool(props, "refesh", obs_module_text("AutomaticRefresh"));
+@@ -288,7 +417,11 @@ static void html_source_defaults(obs_data_t *settings)
+ struct obs_source_info html_source = {
+ 	.id = "html_source",
+ 	.type = OBS_SOURCE_TYPE_INPUT,
++#ifdef __ANDROID__
++	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB,
++#else
+ 	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB,
++#endif
+ 	.icon_type = OBS_ICON_TYPE_TEXT,
+ 	.create = html_source_create,
+ 	.destroy = html_source_destroy,
+diff --git a/html-source.h b/html-source.h
+index 9c3f495..a5e33a6 100644
+--- a/html-source.h
++++ b/html-source.h
+@@ -4,6 +4,9 @@
+ #include <obs.h>
+ #include <util/dstr.h>
+ #include <util/threading.h>
++#ifdef __ANDROID__
++#include <stdatomic.h>
++#endif
+ 
+ #define HTML_TEXT 0
+ #define HTML_FILE 1
+@@ -17,8 +20,18 @@ struct html_source_data {
+ 	obs_source_t *source;
+ 	time_t html_time;
+ 	pthread_t thread;
++#ifdef __ANDROID__
++	atomic_bool stop;
++	atomic_uint sleep;
++	atomic_bool has_to_render;
++	os_event_t *wake_event;
++	pthread_mutex_t browser_mutex;
++	obs_source_t *browser;
++#else
+ 	bool stop;
+ 	uint32_t sleep;
++	bool has_to_render;
++#endif
+ 
+ 	gs_texture_t *texture;
+ 	uint32_t cx;
+@@ -28,10 +41,12 @@ struct html_source_data {
+ 	struct curl_slist *curl_header;
+ 	char curl_error[CURL_ERROR_SIZE];
+ 	DARRAY(uint8_t) web_data;
+-	bool has_to_render;
+ };
+ 
+ void render_qt(struct html_source_data *hs, obs_data_t *settings);
++#ifdef __ANDROID__
++obs_source_t *html_browser_ref(struct html_source_data *hs);
++#endif
+ 
+ #ifdef __cplusplus
+ };

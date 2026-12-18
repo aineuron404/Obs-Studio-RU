@@ -62,6 +62,7 @@ void obs_android_egm_before_video_reset();
 #endif
 extern "C" void obs_android_set_broadcast_keepalive(bool active);
 extern "C" void obs_android_on_recording_finished(const char *path);
+extern "C" void obs_android_register_save_handler(void (*save_cb)(void));
 extern "C" void obs_android_register_ui_switch_handler(bool (*cb)(void));
 extern "C" unsigned obs_android_editor_history_flags();
 extern "C" bool obs_android_get_device_health(char *out_buf, size_t out_cap);
@@ -263,7 +264,9 @@ static void sync_studio_preview_showing_locked()
     }
 }
 
-static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
+static obs_source_t *g_editor_source = nullptr;
+
+static void draw_flutter_studio_preview(void *data, uint32_t cx, uint32_t cy)
 {
 #ifdef OBS_ANDROID_EGM_TEST
     obs_android_egm_preview_barrier();
@@ -272,6 +275,12 @@ static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
     if (!obs_get_video_info(&ovi) || !ovi.base_width || !ovi.base_height || !cx || !cy)
         return;
     auto src = std::atomic_load_explicit(&g_preview_render_source, std::memory_order_acquire);
+    auto *editor = static_cast<obs_source_t *>(data);
+    if (editor) {
+        ovi.base_width = obs_source_get_width(editor);
+        ovi.base_height = obs_source_get_height(editor);
+        if (!ovi.base_width || !ovi.base_height) return;
+    }
     const float srcAspect = float(ovi.base_width) / float(ovi.base_height);
     const float dstAspect = float(cx) / float(cy);
     int vx = 0, vy = 0, vw = int(cx), vh = int(cy);
@@ -286,7 +295,10 @@ static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
     gs_projection_push();
     gs_set_viewport(vx, vy, std::max(1, vw), std::max(1, vh));
     gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
-    if (src) {
+    if (editor) {
+        obs_source_video_render(editor);
+        obs_android_vertical_draw_bugs(ovi.base_width, ovi.base_height);
+    } else if (src) {
         obs_source_video_render(src.get());
     } else {
         obs_render_main_texture();
@@ -298,9 +310,14 @@ static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
 static void detach_flutter_studio_preview_locked()
 {
     if (g_studio_preview_display) {
-        obs_display_remove_draw_callback(g_studio_preview_display, draw_flutter_studio_preview, nullptr);
+        obs_display_remove_draw_callback(g_studio_preview_display, draw_flutter_studio_preview, g_editor_source);
         obs_display_destroy(g_studio_preview_display);
         g_studio_preview_display = nullptr;
+    }
+    if (g_editor_source) {
+        obs_source_dec_showing(g_editor_source);
+        obs_source_release(g_editor_source);
+        g_editor_source = nullptr;
     }
     if (g_studio_preview_window) {
         ANativeWindow_release(g_studio_preview_window);
@@ -879,6 +896,33 @@ bool save_scene_collection_merged_locked()
     obs_data_array_release(newGroups);
     obs_data_array_release(prevSources);
 
+    // Restore the canvas UUID before loading secondary scenes in either frontend.
+    if (g_vertical_layout_canvas) {
+        auto *canvases = obs_data_get_array(root, "canvases");
+        if (!canvases) canvases = obs_data_array_create();
+        obs_data_t *layout = nullptr;
+        for (size_t i = 0; i < obs_data_array_count(canvases); ++i) {
+            auto *entry = obs_data_array_item(canvases, i);
+            auto *info = obs_data_get_obj(entry, "info");
+            bool match = info && strcmp(obs_data_get_string(info, "name"), "OBS Android 9:16") == 0;
+            obs_data_release(info);
+            if (match) {
+                layout = entry;
+                break;
+            }
+            obs_data_release(entry);
+        }
+        if (!layout) {
+            layout = obs_data_create();
+            obs_data_array_push_back(canvases, layout);
+        }
+        auto *info = obs_save_canvas(g_vertical_layout_canvas);
+        obs_data_set_obj(layout, "info", info);
+        obs_data_release(info);
+        obs_data_release(layout);
+        obs_data_set_array(root, "canvases", canvases);
+        obs_data_array_release(canvases);
+    }
     if (!g_active_scene_name.empty()) {
         obs_data_set_string(root, "current_program_scene", g_active_scene_name.c_str());
         obs_data_set_string(root, "current_scene",
@@ -922,6 +966,27 @@ bool save_scene_collection_merged_locked()
     obs_data_release(root);
     if (saved) g_fe_scenes_dirty = false;
     return saved;
+}
+
+bool fe_is_replay_active()
+{
+    char buf[512]{};
+    if (obs_android_replay_get_stats(buf, sizeof(buf)) && std::strstr(buf, "\"active\":true") != nullptr) {
+        return true;
+    }
+    return obs_android_vertical_is_backtrack_active();
+}
+
+void save_bug_slots_to_disk_locked();
+
+void fe_save_state_cb()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    if (!g_fe_active) return;
+    if (g_fe_scenes_dirty) {
+        save_scene_collection_merged_locked();
+    }
+    save_bug_slots_to_disk_locked();
 }
 
 bool save_collection_for_ui_switch()
@@ -1210,6 +1275,7 @@ void load_scene_collection_from_disk()
         obs_set_output_source(0, g_transition);
     }
     sync_studio_preview_showing_locked();
+    obs_flutter_sync_vertical(true);
     if (root) android_frontend_save(root, false);
     obs_data_release(root);
     android_frontend_event(OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED);
@@ -1751,12 +1817,8 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     return true;
 }
 
-bool fe_start_record_locked()
+static std::string recording_directory_locked()
 {
-    if (g_rec_out && obs_output_active(g_rec_out)) return true;
-    if (!fe_stop_record_locked()) return false;
-    g_rec_error.clear();
-
     std::string dir = g_cfg.recPath.empty() ? (g_files_dir + "/recordings") : g_cfg.recPath;
     ensure_dir_recursive(dir);
     // Fallback to internal recordings dir if external Movies dir isn't writable
@@ -1769,6 +1831,18 @@ bool fe_start_record_locked()
         dir = g_files_dir + "/recordings";
         ensure_dir_recursive(dir);
     }
+
+    return dir;
+}
+
+
+bool fe_start_record_locked()
+{
+    if (g_rec_out && obs_output_active(g_rec_out)) return true;
+    if (!fe_stop_record_locked()) return false;
+    g_rec_error.clear();
+
+    std::string dir = recording_directory_locked();
 
     // Prevent starting a recording when storage is critically low (staging + finalization headroom).
     constexpr uint64_t kMinStartFreeBytes = 150ULL * 1024ULL * 1024ULL;
@@ -1972,7 +2046,7 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
     obs_data_set_bool(j, "streaming", isStreaming);
     obs_data_set_bool(j, "reconnecting", g_stream_out && obs_output_reconnecting(g_stream_out));
     obs_data_set_bool(j, "recording", isRecording);
-    obs_data_set_bool(j, "replayActive", obs_android_vertical_is_backtrack_active());
+    obs_data_set_bool(j, "replayActive", fe_is_replay_active());
     obs_data_set_int(j, "extraActiveCount", obs_android_multistream_active_count());
     obs_data_set_bool(j, "studioMode", g_fe_studio_mode);
     obs_data_set_double(j, "fps", obs_get_active_fps());
@@ -2059,47 +2133,7 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
     if (sceneSrc) {
         obs_scene_t *scene = obs_scene_from_source(sceneSrc);
         if (scene) {
-            obs_scene_enum_items(
-                scene,
-                [](obs_scene_t *, obs_sceneitem_t *item, void *param) -> bool {
-                    auto *arr = static_cast<obs_data_array_t *>(param);
-                    obs_source_t *s = obs_sceneitem_get_source(item);
-                    if (s) {
-                        obs_data_t *e = obs_data_create();
-                        obs_data_set_int(e, "id", obs_sceneitem_get_id(item));
-                        const char *nm = obs_source_get_name(s);
-                        obs_data_set_string(e, "name", nm ? nm : "");
-                        obs_data_set_bool(e, "visible", obs_sceneitem_visible(item));
-                        obs_data_set_bool(e, "locked", obs_sceneitem_locked(item));
-                        float vx = 0, vy = 0, vw = 0, vh = 0;
-                        obs_transform_info tf{};
-                        obs_sceneitem_crop crop{};
-                        uint32_t sw = 0, sh = 0;
-                        compute_sceneitem_visual_rect(item, vx, vy, vw, vh, tf, crop, sw, sh);
-                        obs_data_set_double(e, "x", vx);
-                        obs_data_set_double(e, "y", vy);
-                        obs_data_set_double(e, "w", vw);
-                        obs_data_set_double(e, "h", vh);
-                        obs_data_set_double(e, "posX", tf.pos.x);
-                        obs_data_set_double(e, "posY", tf.pos.y);
-                        obs_data_set_double(e, "scaleX", tf.scale.x);
-                        obs_data_set_double(e, "scaleY", tf.scale.y);
-                        obs_data_set_double(e, "rot", tf.rot);
-                        obs_data_set_int(e, "boundsType", int64_t(tf.bounds_type));
-                        obs_data_set_double(e, "boundsW", tf.bounds.x);
-                        obs_data_set_double(e, "boundsH", tf.bounds.y);
-                        obs_data_set_int(e, "cropLeft", crop.left);
-                        obs_data_set_int(e, "cropTop", crop.top);
-                        obs_data_set_int(e, "cropRight", crop.right);
-                        obs_data_set_int(e, "cropBottom", crop.bottom);
-                        obs_data_set_int(e, "srcW", int64_t(sw));
-                        obs_data_set_int(e, "srcH", int64_t(sh));
-                        obs_data_array_push_back(arr, e);
-                        obs_data_release(e);
-                    }
-                    return true;
-                },
-                srcArr);
+            obs_flutter_collect_scene_items(scene, srcArr);
         }
         obs_source_release(sceneSrc);
     }
@@ -2372,41 +2406,43 @@ std::string execute_direct_action_locked(const std::string &raw)
             ok = errMsg.empty();
         }
     } else if (act == "start_replay") {
-        if (obs_android_vertical_is_backtrack_active()) {
+        if (fe_is_replay_active()) {
             ok = true;
         } else {
             int secs = obs_data_has_user_value(req, "seconds")
                 ? int(std::clamp<int64_t>(obs_data_get_int(req, "seconds"), 10, 120)) : 30;
             android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING);
-            ok = obs_android_vertical_start_backtrack(
-                int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000), "", 1, secs);
+            ok = obs_android_replay_start(
+                "__PROGRAM__", secs, int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000));
             if (ok) android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED);
             else { android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED); errMsg = "No se pudo iniciar el búfer de repetición."; }
         }
     } else if (act == "stop_replay") {
-        if (obs_android_vertical_is_backtrack_active()) {
+        if (fe_is_replay_active()) {
             android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPING);
-            obs_android_vertical_stop_backtrack();
+            obs_android_replay_stop();
+            if (obs_android_vertical_is_backtrack_active()) obs_android_vertical_stop_backtrack();
             android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
         }
         ok = true;
     } else if (act == "toggle_replay") {
-        if (obs_android_vertical_is_backtrack_active()) {
+        if (fe_is_replay_active()) {
             android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPING);
-            obs_android_vertical_stop_backtrack();
+            obs_android_replay_stop();
+            if (obs_android_vertical_is_backtrack_active()) obs_android_vertical_stop_backtrack();
             android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
             ok = true;
         } else {
             int secs = obs_data_has_user_value(req, "seconds")
                 ? int(std::clamp<int64_t>(obs_data_get_int(req, "seconds"), 10, 120)) : 30;
             android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING);
-            ok = obs_android_vertical_start_backtrack(
-                int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000), "", 1, secs);
+            ok = obs_android_replay_start(
+                "__PROGRAM__", secs, int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000));
             if (ok) android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED);
             else { android_frontend_event(OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED); errMsg = "No se pudo iniciar el búfer de repetición."; }
         }
     } else if (act == "save_replay") {
-        if (!obs_android_vertical_is_backtrack_active()) {
+        if (!fe_is_replay_active()) {
             errMsg = "Activa primero el búfer de repetición.";
         } else {
             std::string dir = g_cfg.recPath.empty() ? (g_files_dir + "/recordings") : g_cfg.recPath;
@@ -2421,7 +2457,12 @@ std::string execute_direct_action_locked(const std::string &raw)
             char stamp[64];
             strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &tmv);
             std::string outPath = dir + "/Replay_" + stamp + ".mp4";
-            ok = obs_android_vertical_save_backtrack(outPath.c_str());
+            int clipSecs = obs_data_has_user_value(req, "seconds")
+                ? int(std::clamp<int64_t>(obs_data_get_int(req, "seconds"), 5, 120)) : 30;
+            ok = obs_android_replay_save_clip(clipSecs, outPath.c_str());
+            if (!ok && obs_android_vertical_is_backtrack_active()) {
+                ok = obs_android_vertical_save_backtrack(outPath.c_str());
+            }
             if (ok) {
                 g_last_replay_file = outPath;
                 obs_android_on_recording_finished(outPath.c_str());
@@ -2527,7 +2568,10 @@ std::string execute_direct_action_locked(const std::string &raw)
         }
     }
 
-    if (previousProgram != g_active_scene_name) android_frontend_event(OBS_FRONTEND_EVENT_SCENE_CHANGED);
+    if (previousProgram != g_active_scene_name) {
+        obs_flutter_sync_vertical(false, g_transition, g_transition_duration);
+        android_frontend_event(OBS_FRONTEND_EVENT_SCENE_CHANGED);
+    }
     if (previousPreview != g_preview_scene_name) android_frontend_event(OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED);
     if (previousStudio != g_fe_studio_mode) android_frontend_event(g_fe_studio_mode ? OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED : OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
     obs_data_release(req);
@@ -2661,6 +2705,7 @@ Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *env, jclass,
     g_fe_scenes_dirty = false;
     g_fe_active = true;
     android_frontend_event(OBS_FRONTEND_EVENT_FINISHED_LOADING);
+    obs_android_register_save_handler(fe_save_state_cb);
     obs_android_register_ui_switch_handler(save_collection_for_ui_switch);
     obs_android_register_remote_handlers(fe_remote_state_cb, fe_remote_action_cb);
     __android_log_print(ANDROID_LOG_INFO, "ObsDirectEngine",
@@ -2692,6 +2737,9 @@ Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
         obs_source_release(g_preview_showing_src);
         g_preview_showing_src = nullptr;
     }
+    obs_android_replay_stop();
+    if (obs_android_vertical_is_recording()) obs_android_vertical_stop_record();
+    if (obs_android_vertical_is_streaming()) obs_android_vertical_stop_stream();
     if (obs_android_vertical_is_backtrack_active()) {
         obs_android_vertical_stop_backtrack();
     }
@@ -2702,6 +2750,7 @@ Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
     reset_non_global_scenes_locked();
 
     obs_android_register_remote_handlers(nullptr, nullptr);
+    obs_android_register_save_handler(nullptr);
     obs_android_register_ui_switch_handler(nullptr);
     obs_android_prepare_shutdown();
     g_fe_active = false;
@@ -2895,6 +2944,7 @@ void obs_flutter_switch_scene_by_name(const std::string &name)
         if (g_transition) {
             obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
         }
+        obs_flutter_sync_vertical(false, g_transition, g_transition_duration);
     }
     sync_studio_preview_showing_locked();
     g_fe_scenes_dirty = true;
@@ -2923,10 +2973,81 @@ bool obs_flutter_is_main_stream_active()
     return g_stream_out && obs_output_active(g_stream_out);
 }
 
-void obs_flutter_save_collection_merged()
+void obs_flutter_collect_scene_items(obs_scene_t *scene, obs_data_array_t *srcArr)
+{
+    obs_scene_enum_items(
+        scene,
+        [](obs_scene_t *, obs_sceneitem_t *item, void *param) -> bool {
+            auto *arr = static_cast<obs_data_array_t *>(param);
+            obs_source_t *s = obs_sceneitem_get_source(item);
+            if (s) {
+                obs_data_t *e = obs_data_create();
+                obs_data_set_int(e, "id", obs_sceneitem_get_id(item));
+                const char *nm = obs_source_get_name(s);
+                obs_data_set_string(e, "name", nm ? nm : "");
+                const char *kindId = obs_source_get_id(s);
+                obs_data_set_string(e, "kind", kindId ? kindId : "");
+                if (kindId && std::strcmp(kindId, "android_camera") == 0) {
+                    obs_data_t *cs = obs_source_get_settings(s);
+                    double cz = cs ? obs_data_get_double(cs, "zoom") : 1.0;
+                    if (cs) obs_data_release(cs);
+                    obs_data_set_double(e, "cameraZoom", cz > 0.1 ? cz : 1.0);
+                }
+                obs_data_set_bool(e, "visible", obs_sceneitem_visible(item));
+                obs_data_set_bool(e, "locked", obs_sceneitem_locked(item));
+                float vx = 0, vy = 0, vw = 0, vh = 0;
+                obs_transform_info tf{};
+                obs_sceneitem_crop crop{};
+                uint32_t sw = 0, sh = 0;
+                compute_sceneitem_visual_rect(item, vx, vy, vw, vh, tf, crop, sw, sh);
+                obs_data_set_double(e, "x", vx);
+                obs_data_set_double(e, "y", vy);
+                obs_data_set_double(e, "w", vw);
+                obs_data_set_double(e, "h", vh);
+                obs_data_set_double(e, "posX", tf.pos.x);
+                obs_data_set_double(e, "posY", tf.pos.y);
+                obs_data_set_double(e, "scaleX", tf.scale.x);
+                obs_data_set_double(e, "scaleY", tf.scale.y);
+                obs_data_set_double(e, "rot", tf.rot);
+                obs_data_set_int(e, "boundsType", int64_t(tf.bounds_type));
+                obs_data_set_double(e, "boundsW", tf.bounds.x);
+                obs_data_set_double(e, "boundsH", tf.bounds.y);
+                obs_data_set_int(e, "cropLeft", crop.left);
+                obs_data_set_int(e, "cropTop", crop.top);
+                obs_data_set_int(e, "cropRight", crop.right);
+                obs_data_set_int(e, "cropBottom", crop.bottom);
+                obs_data_set_int(e, "srcW", int64_t(sw));
+                obs_data_set_int(e, "srcH", int64_t(sh));
+                obs_data_array_push_back(arr, e);
+                obs_data_release(e);
+            }
+            return true;
+        },
+        srcArr);
+}
+
+obs_canvas_t *obs_flutter_ensure_vertical_canvas()
 {
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
-    save_scene_collection_merged_locked();
+    if (!g_fe_active) return nullptr;
+    if (!g_vertical_layout_canvas)
+        g_vertical_layout_canvas = obs_canvas_create("OBS Android 9:16", nullptr, SCENE_REF);
+    return obs_canvas_get_ref(g_vertical_layout_canvas);
+}
+
+std::string obs_flutter_vertical_path(bool clip)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    const auto dir = recording_directory_locked();
+    const uint64_t free = os_get_free_disk_space(dir.c_str());
+    if (free && free < 150ULL * 1024 * 1024) return {};
+    return dir + (clip ? "/OBS_Vertical_Clip_" : "/OBS_Vertical_") + std::to_string(os_gettime_ns()) + ".mp4";
+}
+
+bool obs_flutter_save_collection_merged()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    return save_scene_collection_merged_locked();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -3003,9 +3124,7 @@ Java_org_obsandroid_port_NativeBridge_flutterGetAudioLevels(JNIEnv *env, jclass)
     return env->NewStringUTF(out.c_str());
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *env, jclass,
-                                                               jobject surface, jint width, jint height)
+static jboolean attach_studio_surface(JNIEnv *env, jobject surface, jint width, jint height, obs_source_t *editor)
 {
     std::lock_guard<std::mutex> lock(g_studio_disp_mutex);
     if (!obs_initialized() || !surface || width <= 0 || height <= 0)
@@ -3024,10 +3143,36 @@ Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *env, jc
         ANativeWindow_release(win);
         return JNI_FALSE;
     }
-    obs_display_add_draw_callback(disp, draw_flutter_studio_preview, nullptr);
+    if (editor) {
+        g_editor_source = obs_source_get_ref(editor);
+        obs_source_inc_showing(g_editor_source);
+    }
+    obs_display_add_draw_callback(disp, draw_flutter_studio_preview, g_editor_source);
     g_studio_preview_window = win;
     g_studio_preview_display = disp;
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *env, jclass, jobject surface, jint w, jint h)
+{
+    return attach_studio_surface(env, surface, w, h, nullptr);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_attachFlutterVerticalPreview(JNIEnv *env, jclass, jobject surface,
+                                                                 jint w, jint h, jstring scene)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    if (!g_fe_active || !scene) return JNI_FALSE;
+    const char *name = env->GetStringUTFChars(scene, nullptr);
+    if (!name) return JNI_FALSE;
+    auto *source = obs_flutter_vertical_preview(name);
+    env->ReleaseStringUTFChars(scene, name);
+    if (!source) return JNI_FALSE;
+    const auto result = attach_studio_surface(env, surface, w, h, source);
+    obs_source_release(source);
+    return result;
 }
 
 extern "C" JNIEXPORT void JNICALL

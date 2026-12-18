@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-multistream.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include "android-session-gate.h"
 #include <obs.h>
 #include <util/platform.h>
@@ -90,7 +93,14 @@ struct BacktrackState {
     int sample_rate{48000};
     std::vector<uint8_t> video_csd;
     std::vector<uint8_t> audio_csd;
+#ifdef OBS_RUST_CORE
+    ObsRustRing *rust_ring{};
+    ~BacktrackState() {
+        if (rust_ring) { obs_rust_ring_destroy(rust_ring); rust_ring = nullptr; }
+    }
+#else
     std::deque<BacktrackPacket> packets;
+#endif
 };
 
 struct BacktrackHolder {
@@ -106,6 +116,17 @@ void split_annexb_csd(const std::vector<uint8_t> &csd, std::vector<uint8_t> &sps
 {
     sps.clear();
     pps.clear();
+    if (csd.empty()) return;
+#ifdef OBS_RUST_CORE
+    const ObsRustAnnexBSplit sp = obs_rust_split_annexb_csd(csd.data(), csd.size());
+    if (sp.sps_len > 0 && sp.sps_off + sp.sps_len <= csd.size()) {
+        sps.assign(csd.begin() + sp.sps_off, csd.begin() + sp.sps_off + sp.sps_len);
+    }
+    if (sp.pps_len > 0 && sp.pps_off + sp.pps_len <= csd.size()) {
+        pps.assign(csd.begin() + sp.pps_off, csd.begin() + sp.pps_off + sp.pps_len);
+    }
+    return;
+#else
     if (csd.size() < 5) {
         sps = csd;
         return;
@@ -131,8 +152,10 @@ void split_annexb_csd(const std::vector<uint8_t> &csd, std::vector<uint8_t> &sps
     }
     sps.assign(csd.begin() + first, csd.begin() + second);
     pps.assign(csd.begin() + second, csd.end());
+#endif
 }
 
+#ifndef OBS_RUST_CORE
 void backtrack_prune_locked(BacktrackState &st)
 {
     if (st.packets.empty()) return;
@@ -163,6 +186,7 @@ void backtrack_prune_locked(BacktrackState &st)
         st.packets.pop_front();
     }
 }
+#endif
 
 void backtrack_encoded_packet(void *data, struct encoder_packet *pkt)
 {
@@ -178,7 +202,9 @@ void backtrack_encoded_packet(void *data, struct encoder_packet *pkt)
         pts_us = pkt->dts_usec;
     }
 
+#ifndef OBS_RUST_CORE
     auto payload = std::make_shared<std::vector<uint8_t>>(pkt->data, pkt->data + pkt->size);
+#endif
 
     std::lock_guard<std::mutex> lock(st->mutex);
     if (!is_audio && st->video_csd.empty()) {
@@ -202,6 +228,17 @@ void backtrack_encoded_packet(void *data, struct encoder_packet *pkt)
         }
     }
 
+#ifdef OBS_RUST_CORE
+    if (!st->rust_ring) {
+        const int64_t window_us = int64_t(std::clamp(st->max_seconds, 10, 120)) * 1000000LL;
+        // Strict 96 MiB RAM cap + O(1) GOP-aligned pruning prevents OOM at 10 Mbps / 120 s
+        st->rust_ring = obs_rust_ring_create(96u * 1024u * 1024u, 16000, window_us);
+    }
+    if (st->rust_ring) {
+        obs_rust_ring_push(st->rust_ring, pkt->data, pkt->size,
+                           pts_us, pts_us, 1, 1000000, 0, is_audio, !is_audio && pkt->keyframe);
+    }
+#else
     BacktrackPacket bp;
     bp.data = std::move(payload);
     bp.pts_us = pts_us;
@@ -209,7 +246,104 @@ void backtrack_encoded_packet(void *data, struct encoder_packet *pkt)
     bp.is_audio = is_audio;
     st->packets.push_back(std::move(bp));
     backtrack_prune_locked(*st);
+#endif
 }
+
+#ifdef OBS_RUST_CORE
+bool write_backtrack_rust_snapshot_to_mp4(const char *path,
+                                          int width, int height, int sample_rate,
+                                          const std::vector<uint8_t> &video_csd,
+                                          const std::vector<uint8_t> &audio_csd,
+                                          const ObsRustSnapshot &snap)
+{
+    if (!path || !*path || video_csd.empty() || !snap.packets || !snap.payload || snap.packet_count == 0)
+        return false;
+
+    size_t first_kf = snap.packet_count;
+    for (size_t i = 0; i < snap.packet_count; ++i) {
+        if ((snap.packets[i].flags & 1u) == 0 && (snap.packets[i].flags & 2u) != 0) {
+            first_kf = i;
+            break;
+        }
+    }
+    if (first_kf >= snap.packet_count) return false;
+    const int64_t base_v_pts_us = snap.packets[first_kf].pts_us;
+
+    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+    if (fd < 0) {
+        blog(LOG_ERROR, "[android-vertical] Backtrack open('%s') failed", path);
+        return false;
+    }
+
+    AMediaMuxer *muxer = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
+    if (!muxer) { close(fd); return false; }
+
+    AMediaFormat *vfmt = AMediaFormat_new();
+    AMediaFormat_setString(vfmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
+    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_WIDTH, width > 0 ? width : 720);
+    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_HEIGHT, height > 0 ? height : 1280);
+    std::vector<uint8_t> sps, pps;
+    split_annexb_csd(video_csd, sps, pps);
+    if (!sps.empty()) AMediaFormat_setBuffer(vfmt, "csd-0", sps.data(), sps.size());
+    if (!pps.empty()) AMediaFormat_setBuffer(vfmt, "csd-1", pps.data(), pps.size());
+    ssize_t vtrack = AMediaMuxer_addTrack(muxer, vfmt);
+    AMediaFormat_delete(vfmt);
+
+    ssize_t atrack = -1;
+    if (!audio_csd.empty()) {
+        AMediaFormat *afmt = AMediaFormat_new();
+        AMediaFormat_setString(afmt, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
+        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, sample_rate > 0 ? sample_rate : 48000);
+        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
+        AMediaFormat_setBuffer(afmt, "csd-0", audio_csd.data(), audio_csd.size());
+        atrack = AMediaMuxer_addTrack(muxer, afmt);
+        AMediaFormat_delete(afmt);
+    }
+
+    if (vtrack < 0 || AMediaMuxer_start(muxer) != AMEDIA_OK) {
+        AMediaMuxer_delete(muxer); close(fd); unlink(path); return false;
+    }
+
+    int64_t last_v_pts = -1, last_a_pts = -1;
+    size_t written_v = 0, written_a = 0;
+    for (size_t i = first_kf; i < snap.packet_count; ++i) {
+        const auto &p = snap.packets[i];
+        if (!p.size || p.offset + p.size > snap.payload_bytes) continue;
+        AMediaCodecBufferInfo bi{};
+        bi.offset = 0;
+        bi.size = int32_t(p.size);
+        const bool is_audio = (p.flags & 1u) != 0;
+        if (!is_audio) {
+            int64_t rel_us = p.pts_us - base_v_pts_us;
+            if (rel_us < 0) continue;
+            if (rel_us <= last_v_pts) rel_us = last_v_pts + 1000;
+            last_v_pts = rel_us;
+            bi.presentationTimeUs = rel_us;
+            bi.flags = (p.flags & 2u) ? AMEDIACODEC_BUFFER_FLAG_KEY_FRAME : 0;
+            if (AMediaMuxer_writeSampleData(muxer, size_t(vtrack), snap.payload + p.offset, &bi) == AMEDIA_OK)
+                ++written_v;
+        } else if (atrack >= 0) {
+            int64_t rel_us = p.pts_us - base_v_pts_us;
+            if (rel_us < 0) continue;
+            if (rel_us <= last_a_pts) rel_us = last_a_pts + 1000;
+            last_a_pts = rel_us;
+            bi.presentationTimeUs = rel_us;
+            bi.flags = 0;
+            if (AMediaMuxer_writeSampleData(muxer, size_t(atrack), snap.payload + p.offset, &bi) == AMEDIA_OK)
+                ++written_a;
+        }
+    }
+
+    const media_status_t stop_st = AMediaMuxer_stop(muxer);
+    AMediaMuxer_delete(muxer);
+    close(fd);
+    const bool ok = (stop_st == AMEDIA_OK && written_v > 0);
+    if (!ok) unlink(path);
+    blog(LOG_INFO, "[android-vertical] Backtrack clip saved '%s' ok=%d v_frames=%zu a_frames=%zu (rust-ring)",
+         path, ok, written_v, written_a);
+    return ok;
+}
+#endif
 
 bool write_backtrack_snapshot_to_mp4(const char *path,
                                      int width, int height, int sample_rate,
@@ -1589,7 +1723,11 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_save
     if (!output_file_path || !*output_file_path) return false;
     int width = 720, height = 1280, sample_rate = 48000;
     std::vector<uint8_t> video_csd, audio_csd;
+#ifdef OBS_RUST_CORE
+    ObsRustSnapshot rsnap{};
+#else
     std::vector<BacktrackPacket> snapshot;
+#endif
     std::shared_ptr<BacktrackState> bt;
     {
         std::lock_guard<std::mutex> lock(g_ms_mutex);
@@ -1601,6 +1739,17 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_save
     if (!bt) return false;
     {
         std::lock_guard<std::mutex> bt_lock(bt->mutex);
+#ifdef OBS_RUST_CORE
+        if (bt->video_csd.empty() || !bt->rust_ring)
+            return false;
+        width = bt->width;
+        height = bt->height;
+        sample_rate = bt->sample_rate;
+        video_csd = bt->video_csd;
+        audio_csd = bt->audio_csd;
+        if (!obs_rust_ring_snapshot(bt->rust_ring, 0, &rsnap))
+            return false;
+#else
         if (bt->video_csd.empty() || bt->packets.empty())
             return false;
         width = bt->width;
@@ -1609,9 +1758,16 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_save
         video_csd = bt->video_csd;
         audio_csd = bt->audio_csd;
         snapshot.assign(bt->packets.begin(), bt->packets.end());
+#endif
     }
+#ifdef OBS_RUST_CORE
+    const bool ok = write_backtrack_rust_snapshot_to_mp4(
+        output_file_path, width, height, sample_rate, video_csd, audio_csd, rsnap);
+    obs_rust_snapshot_free(&rsnap);
+#else
     const bool ok = write_backtrack_snapshot_to_mp4(
         output_file_path, width, height, sample_rate, video_csd, audio_csd, snapshot);
+#endif
     if (ok) {
         obs_android_on_recording_finished(output_file_path);
     }
@@ -1660,6 +1816,11 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_get_
     double bt_buffered = 0.0;
     if (bt_act && bt) {
         std::lock_guard<std::mutex> bt_lock(bt->mutex);
+#ifdef OBS_RUST_CORE
+        if (bt->rust_ring) {
+            bt_buffered = double(obs_rust_ring_stats(bt->rust_ring).duration_us) / 1000000.0;
+        }
+#else
         int64_t first_v = -1, last_v = -1;
         for (const auto &p : bt->packets) {
             if (!p.is_audio) {
@@ -1670,6 +1831,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_get_
         if (first_v >= 0 && last_v > first_v) {
             bt_buffered = double(last_v - first_v) / 1000000.0;
         }
+#endif
     }
 
     std::snprintf(

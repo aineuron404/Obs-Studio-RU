@@ -1,25 +1,49 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f156eaf..40741ad 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -7,6 +7,18 @@
- include(CheckSymbolExists)
+@@ -8,6 +8,40 @@ include(CheckSymbolExists)
  
  project(waveform)
-+
+ 
++set(OBS_WAVEFORM_USE_RUST OFF)
 +if(ANDROID)
 +    # Use the bundled portable FFT on ARM64; desktop AVX dispatch is x86 only.
 +    set(ENABLE_X86_SIMD OFF)
-+    set(BUILTIN_FFTW ON)
-+    # The bundled FFTW uses old CMake option policies; pin these in its cache.
-+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "Static FFTW for the Android module" FORCE)
-+    set(BUILD_TESTS OFF CACHE BOOL "Do not build FFTW desktop tests" FORCE)
-+    set(ENABLE_THREADS OFF CACHE BOOL "Portable single-thread FFT" FORCE)
-+    set(ENABLE_FLOAT ON CACHE BOOL "Waveform uses fftw3f" FORCE)
-+    set(DISABLE_FORTRAN ON CACHE BOOL "No Fortran runtime on Android" FORCE)
++    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
++        if(NOT OBS_RUSTC)
++            find_program(OBS_RUSTC rustc HINTS "${CMAKE_CURRENT_SOURCE_DIR}/../rust-ab/tool/bin" NO_CMAKE_FIND_ROOT_PATH)
++        endif()
++        if(OBS_RUSTC)
++            execute_process(
++                COMMAND "${OBS_RUSTC}" --print target-libdir --target=aarch64-linux-android
++                OUTPUT_VARIABLE _wf_rust_libdir
++                OUTPUT_STRIP_TRAILING_WHITESPACE
++                ERROR_QUIET
++                RESULT_VARIABLE _wf_rust_rc
++            )
++            file(GLOB _wf_rust_core "${_wf_rust_libdir}/libcore-*.rlib")
++            if(_wf_rust_rc EQUAL 0 AND _wf_rust_core)
++                set(OBS_WAVEFORM_USE_RUST ON)
++                set(BUILTIN_FFTW OFF)
++            endif()
++        endif()
++    endif()
++    if(NOT OBS_WAVEFORM_USE_RUST)
++        set(BUILTIN_FFTW ON)
++        # The bundled FFTW uses old CMake option policies; pin these in its cache.
++        set(BUILD_SHARED_LIBS OFF CACHE BOOL "Static FFTW for the Android module" FORCE)
++        set(BUILD_TESTS OFF CACHE BOOL "Do not build FFTW desktop tests" FORCE)
++        set(ENABLE_THREADS OFF CACHE BOOL "Portable single-thread FFT" FORCE)
++        set(ENABLE_FLOAT ON CACHE BOOL "Waveform uses fftw3f" FORCE)
++        set(DISABLE_FORTRAN ON CACHE BOOL "No Fortran runtime on Android" FORCE)
++    endif()
 +endif()
- 
++
  set(WAVEFORM_VERSION "1.9.1")
  
-@@ -59,7 +71,9 @@
+ # default to release build
+@@ -59,7 +93,9 @@ if(CI_BUILD)
  endif()
  
  # link OBS
@@ -30,11 +54,46 @@
  if(NOT TARGET OBS::libobs)
      message(WARNING "No modern OBS target found, trying fallback method.")
      find_package(LibObs REQUIRED)
-@@ -178,7 +192,12 @@
+@@ -96,7 +132,29 @@ if(MSVC)
+     set(BUILTIN_FFTW TRUE)
+ endif()
+ 
+-if(BUILTIN_FFTW)    
++if(OBS_WAVEFORM_USE_RUST)
++    set(WAVEFORM_RUST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/waveform_rust_dsp.rs")
++    set(WAVEFORM_RUST_LIB "${CMAKE_CURRENT_BINARY_DIR}/libwaveform_rust_dsp.a")
++    add_custom_command(
++        OUTPUT "${WAVEFORM_RUST_LIB}"
++        COMMAND "${OBS_RUSTC}"
++            --target=aarch64-linux-android
++            --crate-type=staticlib
++            -Cpanic=abort
++            -Copt-level=3
++            -Crelocation-model=pic
++            -Clto=fat
++            -Ccodegen-units=1
++            "${WAVEFORM_RUST_SRC}"
++            -o "${WAVEFORM_RUST_LIB}"
++        DEPENDS "${WAVEFORM_RUST_SRC}"
++        COMMENT "Compiling Rust ARM64 NEON FFT/DSP for waveform"
++        VERBATIM
++    )
++    add_custom_target(waveform-rust-dsp DEPENDS "${WAVEFORM_RUST_LIB}")
++    set(FFTW_LIBRARIES "${WAVEFORM_RUST_LIB}" m)
++    set(FFTW_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/android_rust_fftw")
++elseif(BUILTIN_FFTW)    
+     option(ENABLE_THREADS "Use pthread for multithreading" ON)
+     if(WIN32)
+         option(WITH_COMBINED_THREADS "Merge thread library" ON)
+@@ -178,7 +236,16 @@ if(MAKE_BUNDLE)
  endif()
  
  add_library(waveform MODULE ${PLUGIN_SOURCES})
 -set_target_properties(waveform PROPERTIES PREFIX "")
++if(OBS_WAVEFORM_USE_RUST)
++    add_dependencies(waveform waveform-rust-dsp)
++    target_compile_definitions(waveform PRIVATE OBS_WAVEFORM_RUST_DSP=1)
++endif()
 +if(ANDROID)
 +    set_target_properties(waveform PROPERTIES PREFIX "lib")
 +    target_link_options(waveform PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
@@ -44,3 +103,745 @@
  target_include_directories(waveform PRIVATE ${FFTW_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR}/include)
  target_link_libraries(waveform PRIVATE OBS::libobs ${FFTW_LIBRARIES})
  if(ENABLE_X86_SIMD)
+diff --git a/android_rust_fftw/fftw3.h b/android_rust_fftw/fftw3.h
+new file mode 100644
+index 0000000..4c29f6f
+--- /dev/null
++++ b/android_rust_fftw/fftw3.h
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <stddef.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef float fftwf_complex[2];
++struct ObsRustFftPlan;
++typedef struct ObsRustFftPlan *fftwf_plan;
++
++#ifndef FFTW_ESTIMATE
++#define FFTW_ESTIMATE (1U << 6)
++#endif
++
++fftwf_plan obs_rust_fft_plan_r2c(int n, const float *in, fftwf_complex *out);
++void obs_rust_fft_execute(fftwf_plan plan);
++void obs_rust_fft_destroy(fftwf_plan plan);
++
++static inline fftwf_plan fftwf_plan_dft_r2c_1d(int n, float *in, fftwf_complex *out, unsigned flags)
++{
++    (void)flags;
++    return obs_rust_fft_plan_r2c(n, in, out);
++}
++
++static inline void fftwf_execute(fftwf_plan plan)
++{
++    obs_rust_fft_execute(plan);
++}
++
++static inline void fftwf_destroy_plan(fftwf_plan plan)
++{
++    obs_rust_fft_destroy(plan);
++}
++
++void obs_rust_waveform_window_mul(float *in_buf, const float *win_buf, size_t n);
++void obs_rust_waveform_mag_smooth(
++    const fftwf_complex *fft_out,
++    float *out_mag,
++    float *tsmooth,
++    const float *slope_mods,
++    size_t n,
++    float mag_coeff,
++    bool use_slope,
++    bool use_tsmooth,
++    bool fast_peaks,
++    float g,
++    float g2);
++float obs_rust_waveform_rms_peak(const float *samples, size_t n, bool is_rms);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/source.cpp b/src/source.cpp
+index 12d95fe..c99b26e 100644
+--- a/src/source.cpp
++++ b/src/source.cpp
+@@ -133,7 +133,11 @@ namespace callbacks {
+         obs_data_set_default_string(settings, P_CHANNEL_MODE, P_MONO);
+         obs_data_set_default_int(settings, P_CHANNEL, 0);
+         obs_data_set_default_int(settings, P_CHANNEL_SPACING, 0);
++#ifdef __ANDROID__
++        obs_data_set_default_int(settings, P_FFT_SIZE, 2048);
++#else
+         obs_data_set_default_int(settings, P_FFT_SIZE, 4096);
++#endif
+         obs_data_set_default_bool(settings, P_AUTO_FFT_SIZE, false);
+         obs_data_set_default_bool(settings, P_ENABLE_LARGE_FFT, false);
+         obs_data_set_default_string(settings, P_WINDOW, P_HANN);
+diff --git a/src/source_generic.cpp b/src/source_generic.cpp
+index 1c838c5..e9db4ce 100644
+--- a/src/source_generic.cpp
++++ b/src/source_generic.cpp
+@@ -96,10 +96,14 @@ void WAVSourceGeneric::tick_spectrum([[maybe_unused]] float seconds)
+ 
+         if(m_window_func != FFTWindow::NONE)
+         {
++#ifdef OBS_WAVEFORM_RUST_DSP
++            obs_rust_waveform_window_mul(m_fft_input.get(), m_window_coefficients.get(), m_fft_size);
++#else
+             auto inbuf = m_fft_input.get();
+             auto mulbuf = m_window_coefficients.get();
+             for(auto i = 0u; i < m_fft_size; i += step)
+                 inbuf[i] *= mulbuf[i];
++#endif
+         }
+ 
+         if(m_fft_plan != nullptr)
+@@ -111,6 +115,20 @@ void WAVSourceGeneric::tick_spectrum([[maybe_unused]] float seconds)
+         const auto g = get_gravity(seconds);
+         const auto g2 = 1.0f - g;
+         const bool slope = m_slope > 0.0f;
++#ifdef OBS_WAVEFORM_RUST_DSP
++        obs_rust_waveform_mag_smooth(
++            m_fft_output.get(),
++            m_decibels[channel].get(),
++            (m_tsmoothing != TSmoothingMode::NONE) ? m_tsmooth_buf[channel].get() : nullptr,
++            slope ? m_slope_modifiers.get() : nullptr,
++            outsz,
++            mag_coefficient,
++            slope,
++            m_tsmoothing != TSmoothingMode::NONE,
++            m_fast_peaks,
++            g,
++            g2);
++#else
+         for(size_t i = 0; i < outsz; i += step)
+         {
+             auto real = m_fft_output[i][0];
+@@ -133,6 +151,7 @@ void WAVSourceGeneric::tick_spectrum([[maybe_unused]] float seconds)
+ 
+             m_decibels[channel][i] = mag;
+         }
++#endif
+     }
+ 
+     if(m_last_silent)
+@@ -233,6 +252,9 @@ void WAVSourceGeneric::tick_meter([[maybe_unused]] float seconds)
+ 
+     for(auto channel = 0u; channel < m_capture_channels; ++channel)
+     {
++#ifdef OBS_WAVEFORM_RUST_DSP
++        float out = obs_rust_waveform_rms_peak(m_decibels[channel].get(), outsz, m_meter_rms);
++#else
+         float out = 0.0f;
+         if(m_meter_rms)
+         {
+@@ -248,6 +270,7 @@ void WAVSourceGeneric::tick_meter([[maybe_unused]] float seconds)
+             for(size_t i = 0; i < outsz; ++i)
+                 out = std::max(out, std::abs(m_decibels[channel][i]));
+         }
++#endif
+ 
+         if(m_tsmoothing != TSmoothingMode::NONE)
+         {
+diff --git a/src/waveform_rust_dsp.rs b/src/waveform_rust_dsp.rs
+new file mode 100644
+index 0000000..3b79d34
+--- /dev/null
++++ b/src/waveform_rust_dsp.rs
+@@ -0,0 +1,593 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! ARM64 NEON Real-to-Complex FFT + Spectrum DSP for OBS Waveform on Android.
++//! Replaces bundled 650 KB scalar FFTW 3.3.11 (zero NEON) with a tiny self-contained
++//! #![no_std] NEON Radix-2 R2C FFT (plus Bluestein Chirp-Z for non-power-of-2 auto_fft_size)
++//! and NEON windowing / magnitude / smoothing / RMS kernels.
++
++#![no_std]
++#![allow(clippy::missing_safety_doc)]
++
++use core::arch::aarch64::*;
++use core::f64::consts::PI;
++use core::ptr;
++
++extern "C" {
++    fn malloc(size: usize) -> *mut u8;
++    fn free(ptr: *mut u8);
++    fn cos(x: f64) -> f64;
++    fn sin(x: f64) -> f64;
++    fn sqrtf(x: f32) -> f32;
++    fn abort() -> !;
++}
++
++#[panic_handler]
++fn waveform_rust_panic(_: &core::panic::PanicInfo) -> ! {
++    unsafe { abort() }
++}
++
++unsafe fn alloc_f32(count: usize) -> *mut f32 {
++    if count == 0 {
++        return ptr::null_mut();
++    }
++    let bytes = match count.checked_mul(4) {
++        Some(b) => b,
++        None => return ptr::null_mut(),
++    };
++    malloc(bytes) as *mut f32
++}
++
++unsafe fn alloc_u32(count: usize) -> *mut u32 {
++    if count == 0 {
++        return ptr::null_mut();
++    }
++    let bytes = match count.checked_mul(4) {
++        Some(b) => b,
++        None => return ptr::null_mut(),
++    };
++    malloc(bytes) as *mut u32
++}
++
++/// Core in-place ARM64 NEON Radix-2 Complex FFT on split (re, im) arrays of length `m` (power of 2).
++/// `tw_re` / `tw_im` contain `m - 1` precomputed stage twiddles laid out by stage:
++/// stage half=1 (1 entry), half=2 (2 entries), ..., half=m/2 (m/2 entries), starting at offset `half - 1`.
++unsafe fn fft_complex_neon(
++    re: *mut f32,
++    im: *mut f32,
++    m: usize,
++    bitrev: *const u32,
++    tw_re: *const f32,
++    tw_im: *const f32,
++    inverse: bool,
++) {
++    // Bit-reversal permutation
++    for i in 0..m {
++        let j = *bitrev.add(i) as usize;
++        if i < j {
++            let tr = *re.add(i);
++            let ti = *im.add(i);
++            *re.add(i) = *re.add(j);
++            *im.add(i) = *im.add(j);
++            *re.add(j) = tr;
++            *im.add(j) = ti;
++        }
++    }
++
++    // Stage 1: half = 1 (twiddle = 1 + 0i)
++    if m >= 2 {
++        let mut i = 0usize;
++        while i < m {
++            let r0 = *re.add(i);
++            let r1 = *re.add(i + 1);
++            let i0 = *im.add(i);
++            let i1 = *im.add(i + 1);
++            *re.add(i) = r0 + r1;
++            *re.add(i + 1) = r0 - r1;
++            *im.add(i) = i0 + i1;
++            *im.add(i + 1) = i0 - i1;
++            i += 2;
++        }
++    }
++
++    // Stage 2: half = 2 (twiddles: 1 and +/- i)
++    if m >= 4 {
++        let sign = if inverse { 1.0f32 } else { -1.0f32 };
++        let mut i = 0usize;
++        while i < m {
++            // k = 0: tw = (1, 0)
++            let ur0 = *re.add(i);
++            let ui0 = *im.add(i);
++            let vr0 = *re.add(i + 2);
++            let vi0 = *im.add(i + 2);
++            *re.add(i) = ur0 + vr0;
++            *im.add(i) = ui0 + vi0;
++            *re.add(i + 2) = ur0 - vr0;
++            *im.add(i + 2) = ui0 - vi0;
++
++            // k = 1: tw = (0, sign) -> (vr + i*vi)*(0 + i*sign) = (-sign*vi, sign*vr)
++            let ur1 = *re.add(i + 1);
++            let ui1 = *im.add(i + 1);
++            let vr1 = *re.add(i + 3);
++            let vi1 = *im.add(i + 3);
++            let tr = -sign * vi1;
++            let ti = sign * vr1;
++            *re.add(i + 1) = ur1 + tr;
++            *im.add(i + 1) = ui1 + ti;
++            *re.add(i + 3) = ur1 - tr;
++            *im.add(i + 3) = ui1 - ti;
++            i += 4;
++        }
++    }
++
++    // Stages half >= 4: 4-wide ARM64 NEON butterfly!
++    let mut half = 4usize;
++    let vneg = vdupq_n_f32(-1.0f32);
++    while half < m {
++        let step = half * 2;
++        let tw_off = half - 1;
++        let w_re_base = tw_re.add(tw_off);
++        let w_im_base = tw_im.add(tw_off);
++        let mut i = 0usize;
++        while i < m {
++            let mut k = 0usize;
++            while k < half {
++                let u_re = vld1q_f32(re.add(i + k));
++                let u_im = vld1q_f32(im.add(i + k));
++                let v_re = vld1q_f32(re.add(i + k + half));
++                let v_im = vld1q_f32(im.add(i + k + half));
++                let wr = vld1q_f32(w_re_base.add(k));
++                let mut wi = vld1q_f32(w_im_base.add(k));
++                if inverse {
++                    wi = vmulq_f32(wi, vneg);
++                }
++                // t_re = v_re * wr - v_im * wi
++                // t_im = v_re * wi + v_im * wr
++                let t_re = vfmsq_f32(vmulq_f32(v_re, wr), v_im, wi);
++                let t_im = vfmaq_f32(vmulq_f32(v_re, wi), v_im, wr);
++                vst1q_f32(re.add(i + k), vaddq_f32(u_re, t_re));
++                vst1q_f32(im.add(i + k), vaddq_f32(u_im, t_im));
++                vst1q_f32(re.add(i + k + half), vsubq_f32(u_re, t_re));
++                vst1q_f32(im.add(i + k + half), vsubq_f32(u_im, t_im));
++                k += 4;
++            }
++            i += step;
++        }
++        half = step;
++    }
++
++    if inverse {
++        let inv_m = vdupq_n_f32(1.0f32 / (m as f32));
++        let mut i = 0usize;
++        while i + 4 <= m {
++            vst1q_f32(re.add(i), vmulq_f32(vld1q_f32(re.add(i)), inv_m));
++            vst1q_f32(im.add(i), vmulq_f32(vld1q_f32(im.add(i)), inv_m));
++            i += 4;
++        }
++    }
++}
++
++pub struct ObsRustFftPlan {
++    n: usize,
++    input: *const f32,
++    output: *mut [f32; 2],
++    is_pow2_r2c: bool,
++    // Core complex FFT of size `m` (m = n/2 for pow2 R2C; m = next_pow2(2*n - 1) for Bluestein)
++    m: usize,
++    bitrev: *mut u32,
++    tw_re: *mut f32,
++    tw_im: *mut f32,
++    work_re: *mut f32,
++    work_im: *mut f32,
++    // For pow2 R2C unpack (length n/2): W_N^k = cos(2pi*k/N) - i*sin(2pi*k/N)
++    r2c_re: *mut f32,
++    r2c_im: *mut f32,
++    // For Bluestein non-pow2 (length n & m)
++    chirp_re: *mut f32,
++    chirp_im: *mut f32,
++    b_fft_re: *mut f32,
++    b_fft_im: *mut f32,
++}
++
++unsafe fn init_complex_tables(m: usize, bitrev: *mut u32, tw_re: *mut f32, tw_im: *mut f32) {
++    let bits = m.trailing_zeros();
++    for i in 0..m {
++        let rev = (i as u32).reverse_bits() >> (32 - bits);
++        *bitrev.add(i) = rev;
++    }
++    let mut half = 1usize;
++    while half < m {
++        let step = half * 2;
++        let base = half - 1;
++        let angle_step = -2.0 * PI / (step as f64);
++        for k in 0..half {
++            let ang = angle_step * (k as f64);
++            *tw_re.add(base + k) = cos(ang) as f32;
++            *tw_im.add(base + k) = sin(ang) as f32;
++        }
++        half = step;
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_fft_plan_r2c(
++    n_i32: i32,
++    input: *const f32,
++    output: *mut [f32; 2],
++) -> *mut ObsRustFftPlan {
++    if n_i32 < 2 || input.is_null() || output.is_null() {
++        return ptr::null_mut();
++    }
++    let n = n_i32 as usize;
++    let is_pow2_r2c = n >= 4 && (n & (n - 1)) == 0;
++    let m = if is_pow2_r2c {
++        n / 2
++    } else {
++        let mut p = 4usize;
++        let need = 2 * n - 1;
++        while p < need {
++            p <<= 1;
++        }
++        p
++    };
++
++    let plan = malloc(core::mem::size_of::<ObsRustFftPlan>()) as *mut ObsRustFftPlan;
++    if plan.is_null() {
++        return ptr::null_mut();
++    }
++    let bitrev = alloc_u32(m);
++    let tw_re = alloc_f32(m);
++    let tw_im = alloc_f32(m);
++    let work_re = alloc_f32(m);
++    let work_im = alloc_f32(m);
++    if bitrev.is_null() || tw_re.is_null() || tw_im.is_null() || work_re.is_null() || work_im.is_null() {
++        free(bitrev as *mut u8);
++        free(tw_re as *mut u8);
++        free(tw_im as *mut u8);
++        free(work_re as *mut u8);
++        free(work_im as *mut u8);
++        free(plan as *mut u8);
++        return ptr::null_mut();
++    }
++    init_complex_tables(m, bitrev, tw_re, tw_im);
++
++    let mut r2c_re = ptr::null_mut();
++    let mut r2c_im = ptr::null_mut();
++    let mut chirp_re = ptr::null_mut();
++    let mut chirp_im = ptr::null_mut();
++    let mut b_fft_re = ptr::null_mut();
++    let mut b_fft_im = ptr::null_mut();
++
++    if is_pow2_r2c {
++        r2c_re = alloc_f32(m);
++        r2c_im = alloc_f32(m);
++        if r2c_re.is_null() || r2c_im.is_null() {
++            free(r2c_re as *mut u8);
++            free(r2c_im as *mut u8);
++            free(bitrev as *mut u8);
++            free(tw_re as *mut u8);
++            free(tw_im as *mut u8);
++            free(work_re as *mut u8);
++            free(work_im as *mut u8);
++            free(plan as *mut u8);
++            return ptr::null_mut();
++        }
++        for k in 0..m {
++            let ang = -2.0 * PI * (k as f64) / (n as f64);
++            *r2c_re.add(k) = cos(ang) as f32;
++            *r2c_im.add(k) = sin(ang) as f32;
++        }
++    } else {
++        chirp_re = alloc_f32(n);
++        chirp_im = alloc_f32(n);
++        b_fft_re = alloc_f32(m);
++        b_fft_im = alloc_f32(m);
++        if chirp_re.is_null() || chirp_im.is_null() || b_fft_re.is_null() || b_fft_im.is_null() {
++            free(chirp_re as *mut u8);
++            free(chirp_im as *mut u8);
++            free(b_fft_re as *mut u8);
++            free(b_fft_im as *mut u8);
++            free(bitrev as *mut u8);
++            free(tw_re as *mut u8);
++            free(tw_im as *mut u8);
++            free(work_re as *mut u8);
++            free(work_im as *mut u8);
++            free(plan as *mut u8);
++            return ptr::null_mut();
++        }
++        for i in 0..m {
++            *b_fft_re.add(i) = 0.0;
++            *b_fft_im.add(i) = 0.0;
++        }
++        for k in 0..n {
++            // Bluestein chirp: exp(-i * pi * k^2 / N)
++            // Compute (k^2 mod 2N) accurately in u64 to prevent phase loss for large k
++            let kk = ((k as u64) * (k as u64)) % ((2 * n) as u64);
++            let ang = PI * (kk as f64) / (n as f64);
++            let c = cos(ang) as f32;
++            let s = sin(ang) as f32;
++            *chirp_re.add(k) = c;
++            *chirp_im.add(k) = -s;
++            // b[k] = exp(+i * pi * k^2 / N) = conj(chirp[k])
++            *b_fft_re.add(k) = c;
++            *b_fft_im.add(k) = s;
++            if k > 0 {
++                *b_fft_re.add(m - k) = c;
++                *b_fft_im.add(m - k) = s;
++            }
++        }
++        fft_complex_neon(b_fft_re, b_fft_im, m, bitrev, tw_re, tw_im, false);
++    }
++
++    ptr::write(
++        plan,
++        ObsRustFftPlan {
++            n,
++            input,
++            output,
++            is_pow2_r2c,
++            m,
++            bitrev,
++            tw_re,
++            tw_im,
++            work_re,
++            work_im,
++            r2c_re,
++            r2c_im,
++            chirp_re,
++            chirp_im,
++            b_fft_re,
++            b_fft_im,
++        },
++    );
++    plan
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_fft_execute(plan: *mut ObsRustFftPlan) {
++    if plan.is_null() {
++        return;
++    }
++    let p = &*plan;
++    if p.is_pow2_r2c {
++        let half = p.m; // n / 2
++        // Deinterleave real input [x0, x1, x2, x3, ...] into complex (even, odd) via NEON vld2q_f32
++        let mut k = 0usize;
++        while k + 4 <= half {
++            let pair = vld2q_f32(p.input.add(k * 2));
++            vst1q_f32(p.work_re.add(k), pair.0);
++            vst1q_f32(p.work_im.add(k), pair.1);
++            k += 4;
++        }
++        while k < half {
++            *p.work_re.add(k) = *p.input.add(k * 2);
++            *p.work_im.add(k) = *p.input.add(k * 2 + 1);
++            k += 1;
++        }
++
++        fft_complex_neon(p.work_re, p.work_im, half, p.bitrev, p.tw_re, p.tw_im, false);
++
++        // Unpack N/2 + 1 real-FFT bins from Z[0..N/2)
++        let z0_re = *p.work_re;
++        let z0_im = *p.work_im;
++        *p.output.add(0) = [z0_re + z0_im, 0.0];
++        *p.output.add(half) = [z0_re - z0_im, 0.0];
++
++        let q = half / 2;
++        for k in 1..=q {
++            let nk = half - k;
++            let zk_re = *p.work_re.add(k);
++            let zk_im = *p.work_im.add(k);
++            let zn_re = *p.work_re.add(nk);
++            let zn_im = *p.work_im.add(nk);
++
++            let e_re = 0.5 * (zk_re + zn_re);
++            let e_im = 0.5 * (zk_im - zn_im);
++            let o_re = 0.5 * (zk_im + zn_im);
++            let o_im = 0.5 * (zn_re - zk_re);
++
++            let wr = *p.r2c_re.add(k);
++            let wi = *p.r2c_im.add(k);
++            let tr = wr * o_re - wi * o_im;
++            let ti = wr * o_im + wi * o_re;
++
++            *p.output.add(k) = [e_re + tr, e_im + ti];
++            if nk != k {
++                *p.output.add(nk) = [e_re - tr, ti - e_im];
++            }
++        }
++    } else {
++        // Bluestein Chirp-Z Transform for arbitrary N (e.g. auto_fft_size 800, 1600, 720)
++        let n = p.n;
++        let m = p.m;
++        let mut k = 0usize;
++        while k + 4 <= n {
++            let x = vld1q_f32(p.input.add(k));
++            let cr = vld1q_f32(p.chirp_re.add(k));
++            let ci = vld1q_f32(p.chirp_im.add(k));
++            vst1q_f32(p.work_re.add(k), vmulq_f32(x, cr));
++            vst1q_f32(p.work_im.add(k), vmulq_f32(x, ci));
++            k += 4;
++        }
++        while k < n {
++            let x = *p.input.add(k);
++            *p.work_re.add(k) = x * *p.chirp_re.add(k);
++            *p.work_im.add(k) = x * *p.chirp_im.add(k);
++            k += 1;
++        }
++        let vzero = vdupq_n_f32(0.0);
++        while k + 4 <= m {
++            vst1q_f32(p.work_re.add(k), vzero);
++            vst1q_f32(p.work_im.add(k), vzero);
++            k += 4;
++        }
++        while k < m {
++            *p.work_re.add(k) = 0.0;
++            *p.work_im.add(k) = 0.0;
++            k += 1;
++        }
++
++        fft_complex_neon(p.work_re, p.work_im, m, p.bitrev, p.tw_re, p.tw_im, false);
++
++        // Pointwise complex multiply A * B in NEON
++        let mut i = 0usize;
++        while i + 4 <= m {
++            let ar = vld1q_f32(p.work_re.add(i));
++            let ai = vld1q_f32(p.work_im.add(i));
++            let br = vld1q_f32(p.b_fft_re.add(i));
++            let bi = vld1q_f32(p.b_fft_im.add(i));
++            vst1q_f32(p.work_re.add(i), vfmsq_f32(vmulq_f32(ar, br), ai, bi));
++            vst1q_f32(p.work_im.add(i), vfmaq_f32(vmulq_f32(ar, bi), ai, br));
++            i += 4;
++        }
++
++        fft_complex_neon(p.work_re, p.work_im, m, p.bitrev, p.tw_re, p.tw_im, true);
++
++        let out_bins = n / 2 + 1;
++        for k in 0..out_bins {
++            let wr = *p.work_re.add(k);
++            let wi = *p.work_im.add(k);
++            let cr = *p.chirp_re.add(k);
++            let ci = *p.chirp_im.add(k);
++            *p.output.add(k) = [wr * cr - wi * ci, wr * ci + wi * cr];
++        }
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_fft_destroy(plan: *mut ObsRustFftPlan) {
++    if plan.is_null() {
++        return;
++    }
++    let p = &*plan;
++    free(p.bitrev as *mut u8);
++    free(p.tw_re as *mut u8);
++    free(p.tw_im as *mut u8);
++    free(p.work_re as *mut u8);
++    free(p.work_im as *mut u8);
++    free(p.r2c_re as *mut u8);
++    free(p.r2c_im as *mut u8);
++    free(p.chirp_re as *mut u8);
++    free(p.chirp_im as *mut u8);
++    free(p.b_fft_re as *mut u8);
++    free(p.b_fft_im as *mut u8);
++    free(plan as *mut u8);
++}
++
++/// ARM64 NEON window multiplication: `in_buf[i] *= win_buf[i]`.
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_waveform_window_mul(in_buf: *mut f32, win_buf: *const f32, n: usize) {
++    if in_buf.is_null() || win_buf.is_null() {
++        return;
++    }
++    let mut i = 0usize;
++    while i + 4 <= n {
++        let a = vld1q_f32(in_buf.add(i));
++        let b = vld1q_f32(win_buf.add(i));
++        vst1q_f32(in_buf.add(i), vmulq_f32(a, b));
++        i += 4;
++    }
++    while i < n {
++        *in_buf.add(i) *= *win_buf.add(i);
++        i += 1;
++    }
++}
++
++/// ARM64 NEON magnitude + optional slope + optional temporal smoothing.
++/// Replaces scalar `std::hypot(real, imag)` with hardware `vsqrtq_f32(re*re + im*im)`.
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_waveform_mag_smooth(
++    fft_out: *const [f32; 2],
++    out_mag: *mut f32,
++    tsmooth: *mut f32,
++    slope_mods: *const f32,
++    n: usize,
++    mag_coeff: f32,
++    use_slope: bool,
++    use_tsmooth: bool,
++    fast_peaks: bool,
++    g: f32,
++    g2: f32,
++) {
++    if fft_out.is_null() || out_mag.is_null() {
++        return;
++    }
++    let v_coeff = vdupq_n_f32(mag_coeff);
++    let v_g = vdupq_n_f32(g);
++    let v_g2 = vdupq_n_f32(g2);
++    let mut i = 0usize;
++    while i + 4 <= n {
++        let pair = vld2q_f32(fft_out.add(i) as *const f32);
++        let sq = vfmaq_f32(vmulq_f32(pair.0, pair.0), pair.1, pair.1);
++        let mut mag = vmulq_f32(vsqrtq_f32(sq), v_coeff);
++        if use_slope && !slope_mods.is_null() {
++            mag = vmulq_f32(mag, vld1q_f32(slope_mods.add(i)));
++        }
++        if use_tsmooth && !tsmooth.is_null() {
++            let mut old = vld1q_f32(tsmooth.add(i));
++            if fast_peaks {
++                old = vmaxq_f32(mag, old);
++            }
++            mag = vfmaq_f32(vmulq_f32(v_g, old), v_g2, mag);
++            vst1q_f32(tsmooth.add(i), mag);
++        }
++        vst1q_f32(out_mag.add(i), mag);
++        i += 4;
++    }
++    while i < n {
++        let re = (*fft_out.add(i))[0];
++        let im = (*fft_out.add(i))[1];
++        let mut mag = sqrtf(re * re + im * im) * mag_coeff;
++        if use_slope && !slope_mods.is_null() {
++            mag *= *slope_mods.add(i);
++        }
++        if use_tsmooth && !tsmooth.is_null() {
++            let mut old = *tsmooth.add(i);
++            if fast_peaks && mag > old {
++                old = mag;
++            }
++            mag = g * old + g2 * mag;
++            *tsmooth.add(i) = mag;
++        }
++        *out_mag.add(i) = mag;
++        i += 1;
++    }
++}
++
++/// ARM64 NEON meter RMS or peak calculation.
++#[no_mangle]
++pub unsafe extern "C" fn obs_rust_waveform_rms_peak(samples: *const f32, n: usize, is_rms: bool) -> f32 {
++    if samples.is_null() || n == 0 {
++        return 0.0;
++    }
++    let mut i = 0usize;
++    if is_rms {
++        let mut acc = vdupq_n_f32(0.0);
++        while i + 4 <= n {
++            let x = vld1q_f32(samples.add(i));
++            acc = vfmaq_f32(acc, x, x);
++            i += 4;
++        }
++        let mut sum = vaddvq_f32(acc);
++        while i < n {
++            let x = *samples.add(i);
++            sum += x * x;
++            i += 1;
++        }
++        sqrtf(sum / (n as f32))
++    } else {
++        let mut pk = vdupq_n_f32(0.0);
++        while i + 4 <= n {
++            let x = vabsq_f32(vld1q_f32(samples.add(i)));
++            pk = vmaxq_f32(pk, x);
++            i += 4;
++        }
++        let mut out = vmaxvq_f32(pk);
++        while i < n {
++            let v = (*samples.add(i)).abs();
++            if v > out {
++                out = v;
++            }
++            i += 1;
++        }
++        out
++    }
++}

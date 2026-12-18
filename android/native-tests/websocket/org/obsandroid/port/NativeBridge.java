@@ -8,4 +8,6 @@ final class NativeBridge {
         if ("set_program_scene".equals(action.optString("action"))) current.put("programScene", action.getString("scene"));
         state = current.toString(); return "{\"ok\":true}";
     }
+    static boolean rustWsMaskInplace(byte[] payload, int len, int maskLe) { return false; }
+    static byte[] rustExtractJsonImageB64(byte[] jsonBytes) { return null; }
 }

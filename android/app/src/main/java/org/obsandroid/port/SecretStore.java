@@ -58,11 +58,24 @@ final class SecretStore {
         }
     }
 
+    private static boolean isAndroidRuntime() {
+        String vm = System.getProperty("java.vm.name", "");
+        String vendor = System.getProperty("java.vendor", "");
+        return (vm != null && vm.toLowerCase(java.util.Locale.US).contains("dalvik"))
+                || (vendor != null && vendor.toLowerCase(java.util.Locale.US).contains("android"));
+    }
+
     static String encrypt(String plaintext) {
         if (plaintext == null || plaintext.isEmpty()) return "";
         if (plaintext.startsWith(PREFIX)) return plaintext;
         SecretKey key = getOrCreateKey();
-        if (key == null) return plaintext;
+        if (key == null) {
+            if (isAndroidRuntime()) {
+                Log.e(TAG, "Refusing plaintext secret persistence because AndroidKeyStore is unavailable");
+                return "";
+            }
+            return plaintext;
+        }
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -73,8 +86,8 @@ final class SecretStore {
             System.arraycopy(ct, 0, combined, iv.length, ct.length);
             return PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP);
         } catch (Throwable t) {
-            Log.w(TAG, "encrypt failed: " + t.getMessage());
-            return plaintext;
+            Log.e(TAG, "encrypt failed; refusing plaintext fallback: " + t.getMessage());
+            return isAndroidRuntime() ? "" : plaintext;
         }
     }
 

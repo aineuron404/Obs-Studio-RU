@@ -6,6 +6,16 @@ import android.media.MediaFormat;
 import org.json.JSONObject;
 
 final class CodecSelector {
+    private static volatile MediaCodecInfo[] sCachedCodecs;
+
+    private static MediaCodecInfo[] getRegularCodecs() {
+        MediaCodecInfo[] cached = sCachedCodecs;
+        if (cached != null) return cached;
+        cached = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+        sCachedCodecs = cached;
+        return cached;
+    }
+
     static String videoConfig(String json) {
         JSONObject out = new JSONObject();
         try {
@@ -18,7 +28,7 @@ final class CodecSelector {
             boolean wantHardware = req.optBoolean("hardware", true);
             boolean wantHdr10 = req.optBoolean("hdr10", false);
             String requested = req.optString("codec", "");
-            for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            for (MediaCodecInfo codec : getRegularCodecs()) {
                 if (!codec.isEncoder() || codec.isAlias()) continue;
                 if (wantHardware != codec.isHardwareAccelerated()) continue;
                 if (!requested.isEmpty() && !"auto".equals(requested) && !requested.equals(codec.getName())) continue;
@@ -90,7 +100,7 @@ final class CodecSelector {
         if (audioBitrate < 128 || audioBitrate > 320 || audioBitrate % 32 != 0)
             throw new IllegalArgumentException("El bitrate AAC debe estar entre 128 y 320 kbps, en pasos de 32");
         JSONObject result = new JSONObject();
-        MediaCodecInfo[] codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+        MediaCodecInfo[] codecs = getRegularCodecs();
         for (MediaCodecInfo codec : codecs) {
             if (!codec.isEncoder() || !codec.isHardwareAccelerated() || codec.isAlias()) continue;
             try {

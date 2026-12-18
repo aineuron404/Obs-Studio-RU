@@ -10,6 +10,7 @@ Future<void> showTouchCropEditor({
   required ObsThemePalette palette,
   required ObsSourceItem source,
   required String scene,
+  bool vertical = false,
   required Future<void> Function() onUpdated,
   Widget? preview,
 }) => showDialog<void>(
@@ -22,6 +23,7 @@ Future<void> showTouchCropEditor({
       palette: palette,
       source: source,
       scene: scene,
+      vertical: vertical,
       onUpdated: onUpdated,
       preview: preview,
     ),
@@ -34,6 +36,7 @@ class TouchCropEditor extends StatefulWidget {
   final ObsThemePalette palette;
   final ObsSourceItem source;
   final String scene;
+  final bool vertical;
   final Future<void> Function() onUpdated;
   final Widget? preview;
   const TouchCropEditor({
@@ -42,6 +45,7 @@ class TouchCropEditor extends StatefulWidget {
     required this.palette,
     required this.source,
     required this.scene,
+    this.vertical = false,
     required this.onUpdated,
     this.preview,
   });
@@ -96,7 +100,10 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
       final result = await widget.bridge.sceneSourceAction({
         'action': 'transform_set',
         'id': widget.source.id,
-        'scene': widget.scene,
+        if (widget.vertical)
+          'verticalScene': widget.scene
+        else
+          'scene': widget.scene,
         if (rotationEdited) 'rot': rotation,
         'cropLeft': crop[0],
         'cropRight': crop[1],

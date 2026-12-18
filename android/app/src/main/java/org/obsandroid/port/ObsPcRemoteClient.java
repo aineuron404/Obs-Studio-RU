@@ -175,6 +175,7 @@ public final class ObsPcRemoteClient {
     private final AtomicLong eventSeq = new AtomicLong(0);
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, CompletableFuture<JSONObject>> pending = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CompletableFuture<byte[]>> pendingShot = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, double[]> liveAudioLevels = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, JSONObject> defaultFilterSettingsCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, JSONObject> defaultInputSettingsCache = new ConcurrentHashMap<>();
@@ -478,6 +479,10 @@ public final class ObsPcRemoteClient {
             e.getValue().completeExceptionally(new IOException("Desconectado de OBS PC"));
         }
         pending.clear();
+        for (Map.Entry<String, CompletableFuture<byte[]>> e : pendingShot.entrySet()) {
+            e.getValue().complete(null);
+        }
+        pendingShot.clear();
         this.cachedPcFilterKinds = null;
         this.cachedPcInputKinds = null;
         this.defaultFilterSettingsCache.clear();
@@ -517,6 +522,37 @@ public final class ObsPcRemoteClient {
                 if (frame.opcode == 0xA) continue;
                 if (frame.opcode != 0x1) continue;
 
+                // Zero-GC Rust fast path for GetSourceScreenshot: avoid new String + JSONObject + substring + Java Base64!
+                if (!pendingShot.isEmpty() && frame.payload.length > 64) {
+                    String shotReqId = peekShotRequestId(frame.payload);
+                    if (shotReqId != null) {
+                        CompletableFuture<byte[]> shotFut = pendingShot.remove(shotReqId);
+                        if (shotFut != null) {
+                            byte[] jpeg = null;
+                            try {
+                                jpeg = NativeBridge.rustExtractJsonImageB64(frame.payload);
+                            } catch (UnsatisfiedLinkError ignored) {}
+                            if (jpeg != null) {
+                                shotFut.complete(jpeg);
+                                continue;
+                            }
+                            // Fallback if response had an error or no native lib
+                            try {
+                                JSONObject m = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+                                JSONObject dd = m.optJSONObject("d");
+                                JSONObject rd = dd != null ? dd.optJSONObject("responseData") : null;
+                                String raw = rd != null ? rd.optString("imageData", "") : "";
+                                int comma = raw.indexOf(',');
+                                String b64 = (comma >= 0) ? raw.substring(comma + 1) : raw;
+                                shotFut.complete(!b64.isEmpty() ? Base64.decode(b64, Base64.DEFAULT) : null);
+                            } catch (Throwable ignored) {
+                                shotFut.complete(null);
+                            }
+                            continue;
+                        }
+                    }
+                }
+
                 String text = new String(frame.payload, StandardCharsets.UTF_8);
                 JSONObject msg = new JSONObject(text);
                 int op = msg.optInt("op", -1);
@@ -546,8 +582,16 @@ public final class ObsPcRemoteClient {
         }
     }
 
+    private volatile boolean pcStateDirty = true;
+    private volatile String cachedUnifiedStateJson = null;
+    private volatile long cachedUnifiedStateAtMs = 0L;
+
     private void handleEvent(JSONObject d) {
         String eventType = d.optString("eventType", "");
+        if (!"InputVolumeMeters".equals(eventType)) {
+            pcStateDirty = true;
+            return;
+        }
         if ("InputVolumeMeters".equals(eventType)) {
             JSONObject ed = d.optJSONObject("eventData");
             if (ed == null) return;
@@ -559,8 +603,9 @@ public final class ObsPcRemoteClient {
                 String name = inp.optString("inputName", "");
                 if (name.isEmpty()) continue;
                 JSONArray chs = inp.optJSONArray("inputLevelsMul");
+                double[] slot = liveAudioLevels.computeIfAbsent(name, k -> new double[]{-60.0, -60.0, -60.0, -60.0});
                 if (chs == null || chs.length() == 0) {
-                    liveAudioLevels.put(name, new double[]{-60.0, -60.0, -60.0, -60.0});
+                    slot[0] = -60.0; slot[1] = -60.0; slot[2] = -60.0; slot[3] = -60.0;
                     continue;
                 }
                 double magL = -60.0, peakL = -60.0, magR = -60.0, peakR = -60.0;
@@ -579,7 +624,7 @@ public final class ObsPcRemoteClient {
                     magR = magL;
                     peakR = peakL;
                 }
-                liveAudioLevels.put(name, new double[]{magL, magR, peakL, peakR});
+                slot[0] = magL; slot[1] = magR; slot[2] = peakL; slot[3] = peakR;
             }
         }
     }
@@ -687,7 +732,18 @@ public final class ObsPcRemoteClient {
      * so Flutter, Compose, and Qt can mirror PC OBS seamlessly inside their own native Studio UI.
      */
     public String getUnifiedStudioStateJson(Set<String> localFilterKinds) {
-        return buildStudioStateInternal("", localFilterKinds, false);
+        long now = System.currentTimeMillis();
+        String cached = cachedUnifiedStateJson;
+        if (!pcStateDirty && cached != null && (now - cachedUnifiedStateAtMs) < 2500L) {
+            return cached;
+        }
+        pcStateDirty = false;
+        String fresh = buildStudioStateInternal("", localFilterKinds, false);
+        if (connected.get() && fresh != null && !fresh.isEmpty()) {
+            cachedUnifiedStateJson = fresh;
+            cachedUnifiedStateAtMs = System.currentTimeMillis();
+        }
+        return fresh;
     }
 
     /** Backwards-compatible studio state API (also includes filterKinds array). */
@@ -1101,15 +1157,51 @@ public final class ObsPcRemoteClient {
         return (comma >= 0) ? raw.substring(comma + 1) : raw;
     }
 
-    /** Fast binary JPEG path (zero JSON/Base64 overhead on Flutter/Compose/Qt UI threads). */
+    private static String peekShotRequestId(byte[] payload) {
+        // Scan first 384 bytes for "requestId":"s..." without allocating a full 300 KB String
+        int lim = Math.min(payload.length, 384);
+        String head = new String(payload, 0, lim, StandardCharsets.US_ASCII);
+        int idx = head.indexOf("\"requestId\"");
+        if (idx < 0) return null;
+        int q1 = head.indexOf('"', idx + 11);
+        if (q1 < 0 || q1 + 2 >= head.length() || head.charAt(q1 + 1) != 's') return null;
+        int q2 = head.indexOf('"', q1 + 1);
+        return (q2 > q1 + 1) ? head.substring(q1 + 1, q2) : null;
+    }
+
+    /** Fast binary JPEG path (Rust streaming JSON+Base64 decode: zero 300KB String/JSONObject GC). */
     public byte[] getScreenshotBytes(String sourceName, int width, int height, int quality) {
         if (!connected.get() || sourceName == null || sourceName.isEmpty()) return null;
+        String reqId = "s" + reqSeq.getAndIncrement();
+        CompletableFuture<byte[]> fut = new CompletableFuture<>();
+        pendingShot.put(reqId, fut);
         try {
-            String b64 = fetchScreenshotBase64(sourceName, width, height, quality);
-            if (b64 == null || b64.isEmpty()) return null;
-            return Base64.decode(b64, Base64.DEFAULT);
+            JSONObject req = new JSONObject();
+            req.put("sourceName", sourceName);
+            req.put("imageFormat", "jpg");
+            int targetW = Math.max(160, Math.min(width > 0 ? width : 1280, 1920));
+            if (height > 0) {
+                req.put("imageWidth", targetW);
+                req.put("imageHeight", Math.max(90, Math.min(height, 1920)));
+            } else if (lastBaseH > lastBaseW) {
+                req.put("imageHeight", targetW);
+            } else {
+                req.put("imageWidth", targetW);
+            }
+            req.put("imageCompressionQuality", Math.max(30, Math.min(quality > 0 ? quality : 88, 95)));
+            JSONObject d = new JSONObject();
+            d.put("requestType", "GetSourceScreenshot");
+            d.put("requestId", reqId);
+            d.put("requestData", req);
+            JSONObject env = new JSONObject();
+            env.put("op", 6);
+            env.put("d", d);
+            sendClientFrameLocked(0x1, env.toString().getBytes(StandardCharsets.UTF_8));
+            return fut.get(3500, TimeUnit.MILLISECONDS);
         } catch (Throwable ignored) {
             return null;
+        } finally {
+            pendingShot.remove(reqId);
         }
     }
 
@@ -1206,16 +1298,34 @@ public final class ObsPcRemoteClient {
                     callRequest("TriggerStudioModeTransition", null, 5000);
                     break;
                 case "set_transition": {
-                    String tid = req.optString("id", "");
+                    String tid = req.optString("id", "").trim();
                     if (!tid.isEmpty()) {
+                        String resolvedName = tid;
                         try {
-                            callRequest("SetCurrentSceneTransition", new JSONObject().put("transitionName", tid), 4000);
+                            JSONObject tList = callRequest("GetSceneTransitionList", null, 3000);
+                            JSONArray arr = tList != null ? tList.optJSONArray("transitions") : null;
+                            if (arr != null) {
+                                boolean exact = false;
+                                for (int i = 0; i < arr.length(); i++) {
+                                    JSONObject tObj = arr.optJSONObject(i);
+                                    if (tObj == null) continue;
+                                    String tName = tObj.optString("transitionName", "");
+                                    String tKind = tObj.optString("transitionKind", "");
+                                    if (tid.equals(tName)) { exact = true; resolvedName = tName; break; }
+                                    if (tid.equals(tKind)) { resolvedName = tName; }
+                                }
+                                if (!exact && resolvedName.equals(tid)) {
+                                    return errorResult("Transición '" + tid + "' no disponible en OBS PC.");
+                                }
+                            }
                         } catch (Throwable ignored) {}
+                        callRequest("SetCurrentSceneTransition", new JSONObject().put("transitionName", resolvedName), 4000);
                     }
                     if (req.has("duration")) {
                         callRequest("SetCurrentSceneTransitionDuration",
                             new JSONObject().put("transitionDuration", Math.max(50, Math.min(req.optInt("duration", 300), 20000))), 4000);
                     }
+                    pcStateDirty = true;
                     break;
                 }
                 case "set_transition_duration":
@@ -1338,6 +1448,7 @@ public final class ObsPcRemoteClient {
                 default:
                     return errorResult("Acción no soportada en OBS PC: " + action);
             }
+            pcStateDirty = true;
             return new JSONObject().put("ok", true).toString();
         } catch (Throwable t) {
             return errorResult(t.getMessage());
@@ -1920,6 +2031,7 @@ public final class ObsPcRemoteClient {
                 default:
                     return errorResult("Acción de filtro desconocida: " + action);
             }
+            pcStateDirty = true;
             return new JSONObject().put("ok", true).toString();
         } catch (Throwable t) {
             return errorResult(t.getMessage());
@@ -2247,6 +2359,19 @@ public final class ObsPcRemoteClient {
                 callRequest("SetCurrentSceneCollection", new JSONObject().put("sceneCollectionName", coll), 6000);
             }
 
+            // Reject edits to encoder/audio/format fields that OBS WebSocket v5 cannot configure remotely
+            List<String> unsupportedChanged = new ArrayList<>();
+            if (req.has("vBitrate") && req.optInt("vBitrate", current.optInt("vBitrate", 6000)) != current.optInt("vBitrate", 6000)) unsupportedChanged.add("bitrate de video");
+            if (req.has("aBitrate") && req.optInt("aBitrate", current.optInt("aBitrate", 160)) != current.optInt("aBitrate", 160)) unsupportedChanged.add("bitrate de audio");
+            if (req.has("encoder") && !req.optString("encoder", current.optString("encoder", "")).equals(current.optString("encoder", ""))) unsupportedChanged.add("codificador");
+            if (req.has("recFormat") && !req.optString("recFormat", current.optString("recFormat", "")).equals(current.optString("recFormat", ""))) unsupportedChanged.add("formato de grabación");
+            if (req.has("sampleRate") && req.optInt("sampleRate", current.optInt("sampleRate", 48000)) != current.optInt("sampleRate", 48000)) unsupportedChanged.add("frecuencia de muestreo");
+            if (req.has("channels") && !req.optString("channels", current.optString("channels", "")).equals(current.optString("channels", ""))) unsupportedChanged.add("canales de audio");
+
+            pcStateDirty = true;
+            if (!unsupportedChanged.isEmpty()) {
+                return errorResult("Algunos ajustes no son editables remotamente en OBS PC: " + String.join(", ", unsupportedChanged));
+            }
             return new JSONObject().put("ok", true).toString();
         } catch (Throwable t) {
             return errorResult(t.getMessage());

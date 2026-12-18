@@ -40,6 +40,12 @@ import org.json.JSONObject;
 public final class VtuberSourceManager {
     private static final String TAG = "ObsVtuber";
     private static final Handler sMain = new Handler(Looper.getMainLooper());
+    private static final Handler sPngRender;
+    static {
+        android.os.HandlerThread t = new android.os.HandlerThread("OBS-VtuberPng");
+        t.start();
+        sPngRender = new Handler(t.getLooper());
+    }
     private static final java.util.concurrent.ExecutorService sPrepExec =
         java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "OBS-VtuberPrep");
@@ -93,13 +99,17 @@ public final class VtuberSourceManager {
 
         volatile boolean destroyed = false;
 
+        final Object pngLock = new Object();
         final Runnable nativeTick = new Runnable() {
             @Override
             public void run() {
                 if (destroyed || !visible || !"png".equals(mode)) return;
-                renderNativePngFrame();
+                synchronized (pngLock) {
+                    if (destroyed || !visible || !"png".equals(mode)) return;
+                    renderNativePngFrame();
+                }
                 long delay = Math.max(16L, 1000L / Math.max(1, Math.min(thermalFpsCap, fps)));
-                sMain.postDelayed(this, delay);
+                sPngRender.postDelayed(this, delay);
             }
         };
 
@@ -944,15 +954,15 @@ public final class VtuberSourceManager {
                 BrowserSourceManager.destroy(-id);
                 inst.webView = null;
                 inst.pageReady = false;
-                sMain.removeCallbacks(inst.nativeTick);
-                sMain.post(inst.nativeTick);
+                sPngRender.removeCallbacks(inst.nativeTick);
+                sPngRender.post(inst.nativeTick);
                 updateHeadlessFaceTracking(activity);
                 return;
             }
 
             // Accelerated private window: GPU Zero-Copy HardwareBuffer side-by-side alpha-pack (API 29+)
             // with automatic WebMessage/PBO fallback when disabled or on older APIs.
-            sMain.removeCallbacks(inst.nativeTick);
+            sPngRender.removeCallbacks(inst.nativeTick);
             updateHeadlessFaceTracking(activity);
             inst.pendingConfigJson = resolvedJson;
             final VtuberInstance target = inst;
@@ -984,10 +994,13 @@ public final class VtuberSourceManager {
             VtuberInstance inst = sInstances.get(id);
             if (inst == null || inst.destroyed) return;
             inst.visible = visible;
-            sMain.removeCallbacks(inst.nativeTick);
+            sPngRender.removeCallbacks(inst.nativeTick);
             sMain.removeCallbacks(inst.webTrackTick);
             BrowserSourceManager.setVisible(-id, visible);
-            if (visible) sMain.post("png".equals(inst.mode) ? inst.nativeTick : inst.webTrackTick);
+            if (visible) {
+                if ("png".equals(inst.mode)) sPngRender.post(inst.nativeTick);
+                else sMain.post(inst.webTrackTick);
+            }
             android.app.Activity activity = ObsHost.getActiveActivity();
             if (activity != null) updateHeadlessFaceTracking(activity);
         });
@@ -998,15 +1011,23 @@ public final class VtuberSourceManager {
             VtuberInstance inst = sInstances.remove(id);
             if (inst == null) return;
             inst.destroyed = true;
-            sMain.removeCallbacks(inst.nativeTick);
+            sPngRender.removeCallbacks(inst.nativeTick);
             sMain.removeCallbacks(inst.webTrackTick);
-            inst.releaseNativeImages();
-            if (inst.outBitmap != null) { inst.outBitmap.recycle(); inst.outBitmap = null; }
-            inst.outRgba = null;
+            synchronized (inst.pngLock) {
+                inst.releaseNativeImages();
+                if (inst.outBitmap != null) { inst.outBitmap.recycle(); inst.outBitmap = null; }
+                inst.outRgba = null;
+            }
             BrowserSourceManager.destroy(-id);
             inst.webView = null;
-            android.app.Activity activity = ObsHost.getActiveActivity();
-            if (activity != null) updateHeadlessFaceTracking(activity);
+            if (sInstances.isEmpty()) {
+                FaceTrackerManager.stopBackgroundFrontCamera();
+                VtsApiServer.stop();
+                MediaPipeVtuberTracker.shutdown();
+            } else {
+                android.app.Activity activity = ObsHost.getActiveActivity();
+                if (activity != null) updateHeadlessFaceTracking(activity);
+            }
         });
     }
 
@@ -1018,13 +1039,13 @@ public final class VtuberSourceManager {
     }
 
     public static void triggerLive2dExpression(String exprKey, boolean active) {
-        final String safeKey = (exprKey == null ? "reset" : exprKey.replace("'", "").replace("\\", ""));
+        final String quotedKey = JSONObject.quote(exprKey == null ? "reset" : exprKey);
         sMain.post(() -> {
             for (VtuberInstance inst : sInstances.values()) {
                 if (inst != null && !inst.destroyed && inst.webView != null && inst.pageReady) {
                     inst.webView.evaluateJavascript(
-                        "if(window.OBS_VTUBER && window.OBS_VTUBER.setManualExpression)window.OBS_VTUBER.setManualExpression('"
-                            + safeKey + "'," + (active ? "true" : "false") + ");",
+                        "if(window.OBS_VTUBER && window.OBS_VTUBER.setManualExpression)window.OBS_VTUBER.setManualExpression("
+                            + quotedKey + "," + (active ? "true" : "false") + ");",
                         null);
                 }
             }

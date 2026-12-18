@@ -44,7 +44,7 @@ final class ScreenController {
     private long lastFpsCheck;
     private long minFrameIntervalNs = FrameCadence.FPS_30;
     private final AtomicInteger inFlightImages = new AtomicInteger();
-    private int readerMaxImages = 8;
+    private int readerMaxImages = 5;
     private long lastBusyDropLogMs;
     ScreenController(Context context, Runnable stoppedCallback) { this.context = context; this.stoppedCallback = stoppedCallback; }
     void start(int resultCode, Intent permission, boolean captureAudio) {
@@ -119,9 +119,21 @@ final class ScreenController {
             float scale = Math.min(1f, floatMaxDim() / Math.max(width, height));
             int outputWidth = Math.max(2, Math.round(width*scale) & ~1), outputHeight = Math.max(2, Math.round(height*scale) & ~1);
             if (reader != null && reader.getWidth() == outputWidth && reader.getHeight() == outputHeight) return;
+            // Release previous ImageReader Gralloc buffers BEFORE allocating the resized reader to avoid 2x RAM spikes.
+            if (display != null) {
+                display.setSurface(null);
+            }
+            if (pump != null) {
+                pump.close();
+                pump = null;
+            }
+            if (reader != null) {
+                reader.close();
+                reader = null;
+            }
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
-                    readerMaxImages = 8;
+                    readerMaxImages = 5;
                     next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, readerMaxImages,
                         android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
                 } catch (Exception ignored) {
@@ -129,7 +141,7 @@ final class ScreenController {
                 }
             }
             if (next == null) {
-                readerMaxImages = 5;
+                readerMaxImages = 4;
                 next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, readerMaxImages);
             }
             next.setOnImageAvailableListener(this::frame, handler);
@@ -138,14 +150,11 @@ final class ScreenController {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.getSurface(), null, handler);
             else { display.resize(outputWidth, outputHeight, density); display.setSurface(next.getSurface()); }
             if (display == null) throw new IllegalStateException("MediaProjection did not create a display");
-            ImageReader previous = reader;
-            if (pump != null) pump.close();
             reader = next;
             pump = new LatestImagePump(handler, this::deliver);
             lastFpsCheck = 0;
             next = null;
             if (!videoEnabled) detachVideo();
-            if (previous != null) previous.close();
             Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + (android.os.Build.VERSION.SDK_INT >= 29));
         } catch (Exception error) {
             Log.e("ObsScreen", "Projection resize failed", error);
@@ -209,11 +218,19 @@ final class ScreenController {
             Image image = lease.image;
             // GPU blit completes asynchronously; the lease retains the input until its release fence signals.
             if (android.os.Build.VERSION.SDK_INT >= 29) {
+                if (!lease.allowAsync()) {
+                    long nowMs = android.os.SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsScreen", "Dropping screen frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
+                    }
+                    return;
+                }
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     boolean deliveredZeroCopy;
                     try {
-                        deliveredZeroCopy = lease.submitted(NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now, lease.allowAsync()));
+                        deliveredZeroCopy = lease.submitted(NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now, true));
                     } finally {
                         hb.close();
                     }

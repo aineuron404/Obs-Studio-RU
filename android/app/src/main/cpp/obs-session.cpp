@@ -1696,7 +1696,7 @@ static void draw_pip_preview(void *opaque, uint32_t cx, uint32_t cy) {
             auto *f = static_cast<FindCam *>(param);
             if (!src || f->found) return false;
             const char *id = obs_source_get_id(src);
-            if (id && (std::strcmp(id, "android_camera") == 0 || std::strcmp(id, "android_uvc_camera") == 0 ||
+            if (id && (std::strcmp(id, "android_camera") == 0 || std::strcmp(id, "android_usb_camera") == 0 ||
                        std::strcmp(id, "android_ptp_camera") == 0) && obs_source_get_width(src) > 0) {
                 f->found = obs_source_get_ref(src);
                 return false;

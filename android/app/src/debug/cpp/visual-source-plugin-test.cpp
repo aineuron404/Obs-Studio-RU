@@ -5,6 +5,8 @@
 #include <cstring>
 #include "../../main/cpp/android-multistream.h"
 #include <obs.h>
+#include <obs.hpp>
+#include <util/platform-android.h>
 #include <util/platform.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -92,6 +94,129 @@ unsigned upper_pixels(obs_source_t *wave) {
 }
 }
 
+// Exercise the same AUX_VIEW -> MAIN_VIEW lifecycle as the Flutter 9:16 editor.
+// Only generated color charts are used. The host verifies the four corners.
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_MediaPreviewReceiver_runMediaProbe(JNIEnv *env, jclass, jstring files)
+{
+    const auto dir = text(env, files);
+    json report = json::object();
+    auto sample = [](obs_source_t *src, uint32_t w, uint32_t h) {
+        json points = json::array();
+        const auto image = pixels(src, w, h);
+        for (auto y : {h / 4, 3 * h / 4}) for (auto x : {w / 4, 3 * w / 4}) {
+            auto i = (y * w + x) * 4;
+            points.push_back({image[i], image[i+1], image[i+2], image[i+3]});
+        }
+        return points;
+    };
+    for (std::string name : {"r0", "r90", "r180", "r270", "async90", "restart90", "cached90", "alpha", "rtmp", "rtsp"}) {
+        const bool network = name == "rtmp" || name == "rtsp", stinger = name == "alpha";
+        const bool cached = name == "cached90";
+        const bool localPreview = !network && !stinger && !cached;
+        OBSDataAutoRelease cfg = obs_data_create();
+        obs_data_set_bool(cfg, "is_local_file", !network);
+        obs_data_set_bool(cfg, "close_when_inactive", localPreview && name != "restart90");
+        obs_data_set_bool(cfg, "restart_on_activate", true);
+        obs_data_set_bool(cfg, "looping", !network);
+        obs_data_set_bool(cfg, "is_stinger", stinger);
+        obs_data_set_bool(cfg, "full_decode", cached);
+        obs_data_set_bool(cfg, "linear_alpha", name == "async90");
+        if (network) {
+            if (!std::ifstream(dir + "/" + name + ".enabled")) continue;
+            if (name == "rtsp") {
+                obs_data_set_string(cfg, "input", "rtsp://127.0.0.1:19864/chart");
+                obs_data_set_string(cfg, "ffmpeg_options", "rtsp_transport=tcp");
+            } else {
+                obs_data_set_string(cfg, "input", "rtmp://127.0.0.1:19863/live/chart");
+            }
+        } else {
+            auto path = dir + "/" + (name == "async90" || name == "restart90" || cached ? "r90" : name)
+                        + (stinger ? ".webm" : ".mp4");
+            obs_data_set_string(cfg, "local_file", path.c_str());
+        }
+        OBSSourceAutoRelease src = obs_source_create("ffmpeg_source", name.c_str(), cfg, nullptr);
+        if (!src) { report[name]["error"] = "missing media source"; continue; }
+        OBSSceneAutoRelease owner = obs_scene_create_private("9:16 media test");
+        auto *scene = obs_scene_get_source(owner);
+        OBSDataAutoRelease dims = obs_source_get_settings(scene);
+        obs_data_set_bool(dims, "custom_size", true);
+        obs_data_set_int(dims, "cx", 180);
+        obs_data_set_int(dims, "cy", 320);
+        obs_source_load2(scene);
+        obs_scene_add(owner, src);
+        auto &result = report[name];
+        if (name == "restart90") os_sleep_ms(250); // preload before opening the editor
+        if (localPreview) obs_source_inc_showing(scene);
+        else obs_source_inc_active(scene);
+        for (int i = 0; i < (network ? 210 : 60) && !obs_source_get_width(src); ++i) os_sleep_ms(50);
+        os_sleep_ms(130);
+        auto w = obs_source_get_width(src), h = obs_source_get_height(src);
+        result["size"] = {w, h};
+        result["active"] = obs_source_active(src);
+        result["showing"] = obs_source_showing(src);
+        if (w && h && w <= 640 && h <= 640) result["frame"] = sample(src, w, h);
+        if (w == 180 && h == 320 && obs_source_get_width(scene) == w && obs_source_get_height(scene) == h)
+            result["portrait_scene"] = sample(scene, w, h);
+        if (localPreview) {
+            obs_source_inc_active(scene);
+            os_sleep_ms(370);
+            result["playing"] = obs_source_media_get_state(src) == OBS_MEDIA_STATE_PLAYING;
+            if (w && h && w <= 640 && h <= 640) result["live"] = sample(src, w, h);
+        }
+        if (name == "r0" && w == 320 && h == 180) {
+            for (auto id : {"color_filter_v2", "chroma_key_filter_v2", "crop_filter"}) {
+                OBSDataAutoRelease settings = obs_data_create();
+                obs_data_set_double(settings, "saturation", -1.0);
+                obs_data_set_int(settings, "left", 32);
+                OBSSourceAutoRelease filter = obs_source_create_private(id, id, settings);
+                if (!filter) continue;
+                obs_source_filter_add(src, filter);
+                os_sleep_ms(130);
+                auto fw = obs_source_get_width(src);
+                result[id]["width"] = fw;
+                if (fw && fw <= w) result[id]["frame"] = sample(src, fw, h);
+                obs_source_filter_remove(src, filter);
+                os_sleep_ms(65);
+            }
+            obs_source_media_play_pause(src, true);
+            os_sleep_ms(130);
+            obs_source_media_set_time(src, 3000);
+            os_sleep_ms(520);
+            result["paused_seek"] = sample(src, w, h);
+            obs_source_media_play_pause(src, false);
+            os_sleep_ms(220);
+            result["resumed"] = sample(src, w, h);
+        }
+        obs_source_dec_active(scene);
+        if (localPreview) {
+            os_sleep_ms(380);
+            if (w && h && w <= 640 && h <= 640) result["after_stop"] = sample(src, w, h);
+            obs_source_dec_showing(scene);
+            os_sleep_ms(220);
+            result["hidden"] = !obs_source_showing(src) && !obs_source_active(src);
+            result["hidden_width"] = obs_source_get_width(src);
+        }
+        if (name == "restart90") {
+            // Change the file during idle playback, then verify a different orientation on resume.
+            obs_source_inc_active(scene);
+            os_sleep_ms(280);
+            obs_android_set_app_foreground(false);
+            os_sleep_ms(180);
+            OBSDataAutoRelease replacement = obs_data_create();
+            obs_data_set_string(replacement, "local_file", (dir + "/r180.mp4").c_str());
+            obs_source_update(src, replacement);
+            os_sleep_ms(480);
+            obs_android_set_app_foreground(true);
+            os_sleep_ms(400);
+            if (obs_source_get_width(src) == 320 && obs_source_get_height(src) == 180)
+                result["background_replace"] = sample(src, 320, 180);
+            obs_source_dec_active(scene);
+        }
+    }
+    return env->NewStringUTF(report.dump().c_str());
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_VisualSourcePluginTestActivity_measureAlpha(JNIEnv *env, jclass, jobject bitmap, jboolean paired)
 {
@@ -123,6 +248,83 @@ Java_org_obsandroid_port_VisualSourcePluginTestActivity_measureAlpha(JNIEnv *env
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_VisualSourcePluginTestActivity_runProbe(JNIEnv *env, jclass cls, jstring jfiles, jstring jurl)
 {
+    const std::string folder = text(env, jfiles) + "/..";
+    if (std::ifstream(folder + "/portrait.list")) {
+        std::ifstream input(folder + "/portrait.list");
+        std::ofstream trace(folder + "/portrait-results.ndjson");
+        const char *id = nullptr, *base = nullptr;
+        for (size_t i=0; obs_enum_input_types2(i, &id, &base); ++i) {
+            const auto flags = obs_get_source_output_flags(id);
+            if (obs_get_latest_input_type_id(base) != std::string(id) ||
+                (flags & (OBS_SOURCE_CAP_DISABLED | OBS_SOURCE_DEPRECATED)) ||
+                !(flags & (OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO))) continue;
+            trace << json{{"available",id},{"visual",!!(flags & OBS_SOURCE_VIDEO)},{"audio",!!(flags & OBS_SOURCE_AUDIO)}}.dump() << std::endl;
+        }
+        auto *root = obs_scene_create("[V] 9x16 Probe");
+        auto *scene = obs_scene_get_source(root);
+        auto *dims = obs_source_get_settings(scene);
+        obs_data_set_bool(dims, "custom_size",true);
+        obs_data_set_int(dims,"cx",720); obs_data_set_int(dims,"cy",1280);
+        obs_source_load2(scene);
+        obs_data_release(dims);
+        auto *seed = obs_data_create();
+        obs_data_set_int(seed,"color",0xff00ff00);
+        auto *green = obs_source_create("color_source_v3","Probe Green",seed,nullptr);
+        obs_data_release(seed);
+        obs_source_info au{};
+        au.id="portrait_probe_tone"; au.type=OBS_SOURCE_TYPE_INPUT; au.output_flags=OBS_SOURCE_AUDIO;
+        au.get_name=[](void *){return "Probe Tone";};
+        au.create=[](obs_data_t *,obs_source_t *)->void*{return new int(0);};
+        au.destroy=[](void *x){delete static_cast<int*>(x);};
+        obs_register_source(&au);
+        auto *sine = obs_source_create(au.id,"Portrait tone",nullptr,nullptr);
+        unsigned sample=0;
+        auto t0=os_gettime_ns();
+        bool rec=obs_android_vertical_start_record((folder+"/portrait.mp4").c_str(),720,1280,3000,"[V] 9x16 Probe",4);
+        auto now=[&](){return (os_gettime_ns()-t0)/1000000ULL;};
+        trace << json{{"recording",rec},{"width",obs_source_get_width(scene)},{"height",obs_source_get_height(scene)}}.dump()<<std::endl;
+        if(!rec) obs_source_inc_active(scene);
+        std::string line;
+        while(std::getline(input,line)) {
+            if(line.empty()) continue;
+            auto spec=json::parse(line);
+            std::string type=spec.at("type");
+            trace << json{{"starting",type},{"ms",now()}}.dump()<<std::endl;
+            auto *cfg=obs_data_create_from_json(spec.at("cfg").dump().c_str());
+            if(type=="browser_source" || type=="android_chat_source") obs_data_set_string(cfg,"url",text(env,jurl).c_str());
+            auto *src=obs_source_create(type.c_str(),("Probe "+type).c_str(),cfg,nullptr);
+            obs_data_release(cfg);
+            auto *item=src ? obs_scene_add(root,src):nullptr;
+            if(item) {
+                obs_transform_info info{};
+                vec2_set(&info.pos,360,640); vec2_set(&info.bounds,720,1280); vec2_set(&info.scale,1,1);
+                info.alignment=OBS_ALIGN_CENTER;info.bounds_alignment=OBS_ALIGN_CENTER;info.bounds_type=OBS_BOUNDS_SCALE_INNER;
+                obs_sceneitem_set_info2(item,&info);
+
+                for(int count=0;count<3;++count) {
+                    if(type=="phandasm_waveform_source") {
+                        for(int t=0;t<55;t++) feed_tone(sine,sample,true);
+                    } else os_sleep_ms(600);
+                    auto pix=pixels(scene,720,1280);
+                    int nz=0,alpha=0;
+                    for(size_t k=0;k<pix.size();k+=4) {
+                        if(pix[k+3]>10) ++alpha;
+                        if(pix[k]>25||pix[k+1]>25||pix[k+2]>25) ++nz;
+                    }
+                    trace << json{{"type",type},{"ms",now()},{"w",obs_source_get_width(src)},{"h",obs_source_get_height(src)},{"active",obs_source_active(src)},{"rgb",nz},{"alpha",alpha}}.dump()<<std::endl;
+                    if(count && nz>30) break;
+                }
+                obs_sceneitem_remove(item);
+            }
+            if(src) {obs_source_remove(src); obs_source_release(src);}
+            trace << json{{"finished",type},{"ms",now()}}.dump()<<std::endl;
+        }
+        if(rec) obs_android_vertical_stop_record(); else obs_source_dec_active(scene);
+        obs_source_release(sine);obs_source_release(green);
+        obs_scene_release(root);
+        trace << "{\"done\":true}" << std::endl;
+        return env->NewStringUTF("{\"finished\":true}");
+    }
     json report;
     obs_source_t *html = nullptr, *wave = nullptr, *tone = nullptr;
     obs_data_t *settings = obs_data_create();

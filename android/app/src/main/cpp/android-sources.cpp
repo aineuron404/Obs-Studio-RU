@@ -116,7 +116,10 @@ struct SourceInstance {
     obs_source_t *source{};
     int kind{};
     bool enabled{true};
+    std::atomic<bool> enabled_atomic{true};
     bool visible{false};
+    bool deactivate_when_hidden{false};
+    uint64_t last_shown_ns{0};
     bool capture_audio{true};
     bool keep_projection{true};
     bool auto_fit{true};
@@ -197,34 +200,115 @@ void set_camera_routes(const nlohmann::json &routes)
     CameraFeeds retired;
     {
         std::lock_guard<std::mutex> lock(source_mutex);
-        retired.swap(camera_feeds);
-        camera_routes.clear();
-        for (const auto &[selector, value] : routes.items()) {
-            if (!value.is_string()) continue;
-            const auto id = value.get<std::string>();
-            if (id.empty()) continue;
-            camera_routes.emplace(selector, id);
-            if (camera_feeds.count(id)) continue;
-            const auto previous = retired.find(id);
-            camera_feeds.emplace(id, previous != retired.end() ? previous->second : create_camera_feed());
+        if (routes.empty()) {
+            retired.swap(camera_feeds);
+            camera_routes.clear();
+        } else {
+            // Merge active camera routes and retain previously rendered camera_feeds
+            // so switching between different camera scenes (e.g. front <-> back) keeps
+            // each camera's last GPU texture visible with zero black flash during handoff.
+            for (const auto &[selector, value] : routes.items()) {
+                if (!value.is_string()) continue;
+                const auto id = value.get<std::string>();
+                if (id.empty()) continue;
+                camera_routes[selector] = id;
+                if (!camera_feeds.count(id)) {
+                    camera_feeds.emplace(id, create_camera_feed());
+                }
+            }
+            for (auto it = camera_feeds.begin(); it != camera_feeds.end(); ) {
+                bool referenced = false;
+                for (const auto &[sel, mapped_id] : camera_routes) {
+                    if (mapped_id == it->first) { referenced = true; break; }
+                }
+                if (!referenced) {
+                    retired.emplace(it->first, std::move(it->second));
+                    it = camera_feeds.erase(it);
+                } else {
+                    ++it;
+                }
+            }
         }
         for (auto *inst : captures[0].active_instances) bind_camera_feed_locked(*inst);
         camera_routing_active.store(true, std::memory_order_release);
     }
 }
 
-std::string camera_requests_locked()
+std::string camera_requests_for_dest_locked(const std::vector<obs_source_t *> *dest_sources)
 {
     auto requests = nlohmann::json::array();
     std::vector<std::string> selectors;
-    for (auto *inst : captures[0].active_instances) {
-        if (!inst || !inst->visible || !inst->enabled) continue;
-        auto selector = camera_selector(inst->device_id);
-        if (std::find(selectors.begin(), selectors.end(), selector) != selectors.end()) continue;
-        selectors.push_back(std::move(selector));
-        requests.push_back({{"spec", inst->device_id}, {"zoom", inst->zoom}, {"exposure", inst->exposure}});
+    auto add_visible = [&](bool filter_dest) {
+        for (auto *inst : captures[0].active_instances) {
+            if (!inst || !inst->visible || !inst->enabled) continue;
+            if (filter_dest && dest_sources) {
+                if (std::find(dest_sources->begin(), dest_sources->end(), inst->source) == dest_sources->end()) {
+                    continue;
+                }
+            }
+            auto selector = camera_selector(inst->device_id);
+            if (std::find(selectors.begin(), selectors.end(), selector) != selectors.end()) continue;
+            selectors.push_back(std::move(selector));
+            requests.push_back({{"spec", inst->device_id}, {"zoom", inst->zoom}, {"exposure", inst->exposure}, {"standby", false}});
+        }
+    };
+    if (dest_sources && !dest_sources->empty()) {
+        add_visible(true);
+    }
+    if (requests.empty()) {
+        add_visible(false);
+    }
+    if (requests.empty()) {
+        // Keep the most recently used (or first) enabled camera warm in low-power standby
+        // so scene transitions into a camera-only scene render from frame 0 with no black flash.
+        SourceInstance *warm = nullptr;
+        for (auto *inst : captures[0].active_instances) {
+            if (!inst || !inst->enabled || inst->deactivate_when_hidden) continue;
+            if (!warm || inst->last_shown_ns > warm->last_shown_ns) {
+                warm = inst;
+            }
+        }
+        if (warm) {
+            requests.push_back({{"spec", warm->device_id}, {"zoom", warm->zoom}, {"exposure", warm->exposure}, {"standby", true}});
+        }
     }
     return requests.dump();
+}
+
+std::string camera_requests_locked()
+{
+    return camera_requests_for_dest_locked(nullptr);
+}
+
+std::string query_camera_requests_with_transition()
+{
+    std::vector<obs_source_t *> dest_cams;
+    if (obs_initialized()) {
+        obs_source_t *out = obs_get_output_source(0);
+        if (out) {
+            if (obs_source_get_type(out) == OBS_SOURCE_TYPE_TRANSITION) {
+                obs_source_t *dest = obs_transition_get_source(out, OBS_TRANSITION_SOURCE_B);
+                if (dest) {
+                    const char *dest_id = obs_source_get_id(dest);
+                    if (dest_id && std::strcmp(dest_id, ids[0]) == 0) {
+                        dest_cams.push_back(dest);
+                    }
+                    obs_source_enum_active_tree(dest, [](obs_source_t *, obs_source_t *child, void *param) {
+                        if (!child || !param) return;
+                        const char *cid = obs_source_get_id(child);
+                        if (cid && std::strcmp(cid, ids[0]) == 0) {
+                            auto *vec = static_cast<std::vector<obs_source_t *> *>(param);
+                            vec->push_back(child);
+                        }
+                    }, &dest_cams);
+                    obs_source_release(dest);
+                }
+            }
+            obs_source_release(out);
+        }
+    }
+    std::lock_guard<std::mutex> guard(source_mutex);
+    return camera_requests_for_dest_locked(dest_cams.empty() ? nullptr : &dest_cams);
 }
 std::atomic<uint64_t> mixed_frames{};
 std::atomic<float> mixed_peak{};
@@ -397,7 +481,10 @@ void source_defaults(void *type_data, obs_data_t *settings)
     obs_data_set_default_string(settings, "device_id", "default");
     obs_data_set_default_bool(settings, "enabled", kind == 0 || kind == 1 || kind == 4);
     obs_data_set_default_bool(settings, "front_camera", false);
-    if (kind == 0) obs_data_set_default_bool(settings, "cam_follow_orientation", true);
+    if (kind == 0) {
+        obs_data_set_default_bool(settings, "cam_follow_orientation", true);
+        obs_data_set_default_bool(settings, "deactivate_when_hidden", false);
+    }
     obs_data_set_default_double(settings, "zoom", 1.0);
     obs_data_set_default_int(settings, "exposure", 0);
     obs_data_set_default_int(settings, "cam_quality", 720);
@@ -453,6 +540,12 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         }
     }
     obs_properties_add_bool(props, "enabled", "Captura activa");
+    if (kind == 0) {
+        obs_property_t *deact = obs_properties_add_bool(props, "deactivate_when_hidden",
+            "Desactivar cámara al cambiar de escena (ahorra batería)");
+        obs_property_set_long_description(deact,
+            "Desactivado: mantiene la cámara lista en bajo consumo para entrar sin pantalla negra en transiciones. Activado: cierra el sensor al ocultarse.");
+    }
     if (kind == 2) {
         obs_property_t *keep = obs_properties_add_bool(props, "keep_projection",
             "Mantener autorización de captura durante la sesión");
@@ -636,6 +729,7 @@ void source_show(void *data)
     if (!inst || (inst->kind != 0 && inst->kind != 2 && inst->kind != 4)) return;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
+        if (inst->kind == 0) inst->last_shown_ns = os_gettime_ns();
         if (inst->visible) return;
         inst->visible = true;
     }
@@ -666,6 +760,7 @@ void source_update(void *data, obs_data_t *settings)
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         inst->enabled = obs_data_get_bool(settings, "enabled");
+        inst->enabled_atomic.store(inst->enabled, std::memory_order_relaxed);
         inst->capture_audio = obs_data_get_bool(settings, "capture_audio");
         inst->keep_projection = obs_data_get_bool(settings, "keep_projection");
         inst->auto_fit = obs_data_get_bool(settings, "auto_fit");
@@ -673,6 +768,7 @@ void source_update(void *data, obs_data_t *settings)
         inst->last_fit_w = 0;
         inst->last_fit_h = 0;
         if (inst->kind == 0) {
+            inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
             inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
             inst->device_id = resolve_camera_device_id(settings);
             bind_camera_feed_locked(*inst);
@@ -721,11 +817,13 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
     inst->source = source;
     inst->kind = kind;
     inst->enabled = obs_data_get_bool(settings, "enabled");
+    inst->enabled_atomic.store(inst->enabled, std::memory_order_relaxed);
     inst->capture_audio = obs_data_get_bool(settings, "capture_audio");
     inst->keep_projection = obs_data_get_bool(settings, "keep_projection");
     inst->auto_fit = obs_data_get_bool(settings, "auto_fit");
     inst->fit_mode = int(obs_data_get_int(settings, "fit_mode"));
     if (kind == 0) {
+        inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
         inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
         inst->device_id = resolve_camera_device_id(settings);
         double z = obs_data_get_double(settings, "zoom");
@@ -757,7 +855,9 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         }
     }
     if (kind == 2) notify_screen_configuration();
-    else if (notify_on_create && notify_en) {
+    else if (kind == 0) {
+        if (inst->enabled && !inst->deactivate_when_hidden) refresh_visible_video_capture(0);
+    } else if (notify_on_create && notify_en) {
         notify_java_capture(kind, notify_en, notify_dev, inst->zoom, inst->exposure);
     }
     return inst;
@@ -770,6 +870,7 @@ void source_destroy(void *data)
     int kind = inst->kind;
     bool any_left = false;
     std::string remaining_mic_specs;
+    CameraFeeds retired_feeds;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &vec = captures[kind].active_sources;
@@ -777,6 +878,10 @@ void source_destroy(void *data)
         auto &ivec = captures[kind].active_instances;
         ivec.erase(std::remove(ivec.begin(), ivec.end(), inst), ivec.end());
         any_left = !vec.empty();
+        if (kind == 0 && !any_left) {
+            retired_feeds.swap(camera_feeds);
+            camera_routes.clear();
+        }
         if (kind == 1) {
             remaining_mic_specs = collect_active_mic_specs_locked();
         }
@@ -814,6 +919,7 @@ uint32_t gpu_source_get_width(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return 0;
+    if (inst->kind == 0 && !inst->enabled_atomic.load(std::memory_order_relaxed)) return 0;
     std::shared_ptr<GpuCaptureState> hold;
     const auto *gpu = source_gpu(*inst, hold);
     if (!gpu) return 0;
@@ -825,6 +931,7 @@ uint32_t gpu_source_get_height(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return 0;
+    if (inst->kind == 0 && !inst->enabled_atomic.load(std::memory_order_relaxed)) return 0;
     std::shared_ptr<GpuCaptureState> hold;
     const auto *gpu = source_gpu(*inst, hold);
     if (!gpu) return 0;
@@ -849,6 +956,7 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return;
+    if (inst->kind == 0 && !inst->enabled_atomic.load(std::memory_order_relaxed)) return;
     std::shared_ptr<GpuCaptureState> hold;
     auto *feed = source_gpu(*inst, hold);
     if (!feed) return;
@@ -1419,27 +1527,28 @@ void android_uvc_deliver_nv12(const uint8_t *y, const uint8_t *uv, uint32_t stri
     }
 }
 
-void android_uvc_deliver_i420(const uint8_t *y, const uint8_t *u, const uint8_t *v,
-                              uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
-                              uint32_t width, uint32_t height, uint64_t timestamp_ns)
+static void android_uvc_deliver_planar_yuv(enum video_format fmt,
+                                           const uint8_t *y, const uint8_t *u, const uint8_t *v,
+                                           uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
+                                           uint32_t width, uint32_t height, uint64_t timestamp_ns)
 {
     if (!y || !u || !v || !width || !height) return;
-    std::vector<obs_source_t *> targets;
+    obs_source_t *stack_targets[8];
+    size_t target_count = 0;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &capture = captures[4];
         if (capture.active_sources.empty()) return;
-        targets.reserve(capture.active_sources.size());
         for (obs_source_t *src : capture.active_sources) {
-            if (src) {
+            if (src && target_count < 8) {
                 obs_source_t *ref = obs_source_get_ref(src);
-                if (ref) targets.push_back(ref);
+                if (ref) stack_targets[target_count++] = ref;
             }
         }
         capture.width = int(width); capture.height = int(height);
         capture.frames++; capture.timestamp = timestamp_ns;
     }
-    if (targets.empty()) return;
+    if (target_count == 0) return;
     obs_source_frame frame{};
     frame.data[0] = const_cast<uint8_t *>(y);
     frame.data[1] = const_cast<uint8_t *>(u);
@@ -1450,14 +1559,28 @@ void android_uvc_deliver_i420(const uint8_t *y, const uint8_t *u, const uint8_t 
     frame.width = width;
     frame.height = height;
     frame.timestamp = timestamp_ns;
-    frame.format = VIDEO_FORMAT_I420;
+    frame.format = fmt;
     frame.full_range = true;
     video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_FULL,
                                 frame.color_matrix, frame.color_range_min, frame.color_range_max);
-    for (obs_source_t *src : targets) {
-        obs_source_output_video(src, &frame);
-        obs_source_release(src);
+    for (size_t i = 0; i < target_count; ++i) {
+        obs_source_output_video(stack_targets[i], &frame);
+        obs_source_release(stack_targets[i]);
     }
+}
+
+void android_uvc_deliver_i420(const uint8_t *y, const uint8_t *u, const uint8_t *v,
+                              uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
+                              uint32_t width, uint32_t height, uint64_t timestamp_ns)
+{
+    android_uvc_deliver_planar_yuv(VIDEO_FORMAT_I420, y, u, v, y_stride, u_stride, v_stride, width, height, timestamp_ns);
+}
+
+void android_uvc_deliver_i422(const uint8_t *y, const uint8_t *u, const uint8_t *v,
+                              uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
+                              uint32_t width, uint32_t height, uint64_t timestamp_ns)
+{
+    android_uvc_deliver_planar_yuv(VIDEO_FORMAT_I422, y, u, v, y_stride, u_stride, v_stride, width, height, timestamp_ns);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1556,6 +1679,15 @@ Java_org_obsandroid_port_NativeBridge_setCameraRoutes(JNIEnv *env, jclass, jstri
     if (!object.is_object()) return;
     set_camera_routes(object);
     if (!routes) camera_routing_active.store(false, std::memory_order_release);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_queryCameraRequests(JNIEnv *env, jclass)
+{
+    AndroidCallbackScope callback;
+    if (!callback) return env->NewStringUTF("[]");
+    const std::string json = query_camera_requests_with_transition();
+    return env->NewStringUTF(json.c_str());
 }
 
 extern "C" JNIEXPORT jint JNICALL

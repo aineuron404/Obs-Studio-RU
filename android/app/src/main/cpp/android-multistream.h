@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <cstddef>
+#include <cstdint>
 
 void android_multistream_shutdown();
 void android_vertical_register();
@@ -36,6 +37,10 @@ bool obs_android_vertical_save_backtrack(const char *output_file_path);
 struct obs_output *obs_android_vertical_get_backtrack_output_ref();
 bool obs_android_vertical_get_stats(char *out_buf, size_t out_cap);
 
+void obs_android_vertical_draw_bugs(uint32_t width, uint32_t height);
+void obs_android_vertical_set_bugs(bool enabled);
+struct obs_source *obs_android_vertical_preview_create(int mode, const char *background);
+void obs_android_vertical_set_transition(const char *scene_name, struct obs_source *transition);
 void obs_android_vertical_set_scene(const char *scene_name, int fit_mode);
 void obs_android_vertical_set_background(const char *background);
 void obs_android_vertical_set_params(int crop_x, int pos_y, int blur_amount);

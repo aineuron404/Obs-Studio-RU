@@ -1,10 +1,22 @@
 # Vertical 9:16
 
+## Flutter
+
+Abre **Vertical** junto a **Gráficos**. En pantallas estrechas, desliza la fila de pestañas hacia la izquierda. El icono de vista previa muestra la salida 9:16 a pantalla completa. El botón **Emisión** permite configurar servidor, clave, resolución y bitrate sin empezar a transmitir.
+
+1. En **Escenas**, elige **Nueva escena** para empezar en blanco o **Copiar Programa** para usar las capas del programa horizontal. **Editar fuentes** abre el lienzo de 720 × 1280. Añade una fuente nueva o usa una existente. Toca una capa y arrástrala o usa dos dedos para cambiar su tamaño. El menú de tres puntos de la escena permite duplicar, cambiar el nombre, ordenar y eliminar. Para editar una escena antigua que comparta el lienzo horizontal, duplícala primero.
+2. **Activar** fija un diseño. **Vincular a Programa** lo asigna a la escena horizontal actual. Para organizar varias escenas abre **Vínculos** y elige el diseño de cada una. **Seguir Programa** muestra el programa recortado. **Mantener la anterior** conserva el último diseño vertical disponible. En modo Estudio el cambio se aplica cuando la escena llega a Programa. Desactivar los vínculos conserva las asignaciones.
+3. En **Salida**, selecciona un diseño fijo, las escenas vinculadas, el recorte de Programa o un fondo de imagen o desenfoque. Puedes ajustar posición, tamaño y gráficos globales, emitir, grabar o activar **Backtrack** para guardar clips de los últimos 15 a 120 segundos.
+
+El tamaño, recorte, posición, visibilidad, bloqueo y orden pertenecen a cada capa. Las propiedades y los filtros de las fuentes reutilizadas son compartidos. **Perspectiva 3D** crea un grupo local para que el efecto solo se aplique a esa capa.
+
+## Qt
+
 En Qt, abre **Herramientas → Producción en Vivo → Vertical 9:16**. El panel abre en **Escenas y fuentes** y la pestaña **Salida** reúne los modos de captura, la configuración, la transmisión, la grabación y Backtrack. Puedes crear una escena vacía o copiar las capas visibles y ocultas de Programa horizontal. Cada escena nueva se guarda en un lienzo de 720 × 1280 de la colección. La salida admite 720 × 1280 y 1080 × 1920.
 
 Selecciona una escena y pulsa **Editar fuentes 9:16**. Arrastra la vista para mover la capa seleccionada o arrastra una esquina azul para cambiar su tamaño proporcionalmente. El control **Tamaño** indica el ancho de la capa como porcentaje del lienzo. Puedes usar el deslizador o los botones **−** y **+**. **Centrar** conserva el tamaño y el recorte. **Encuadre…** permite ajustar por separado el ancho y el alto, cambiar la rotación o aplicar un preajuste. **Más acciones** reúne las propiedades, los gráficos globales, la perspectiva 3D y la opción de quitar la capa.
 
-**Activar** cambia el diseño de la salida vertical. El editor conserva la escena y el orden de capas horizontales. Flutter y Compose ofrecen la selección de escena en los ajustes de **Salida Vertical 9:16**. La edición del diseño se abre desde Qt.
+**Activar** cambia el diseño de la salida vertical. El editor conserva la escena y el orden de capas horizontales. Qt y Flutter comparten el lienzo y los vínculos. Compose ofrece la selección de escena en los ajustes de **Salida Vertical 9:16**.
 
 Al reutilizar una cámara o una fuente de video, cada lienzo guarda su posición, recorte y visibilidad. La señal y su configuración de captura se comparten. Puedes crear una fuente nueva si necesitas ajustes propios. Los gráficos globales conservan su comportamiento compartido.
 
@@ -18,4 +30,5 @@ Se conservan las opciones de seguir Programa, vínculos con escenas horizontales
 - En la copia se probó arrastrar una capa, recortarla, cambiar su orden, ocultarla y desbloquearla. La lista de escenas y los datos de las fuentes horizontales coincidieron con los de antes de la prueba. También pasó la comprobación nativa de aislamiento y serialización.
 - Se comprobó en Qt el tamaño con los botones del control rápido y al arrastrar una esquina. En ambos casos se conservaron la proporción, el recorte y los datos horizontales. La pestaña **Salida** abrió con los tres modos y conservó el modo seleccionado.
 - Desde las propiedades de **Pantalla (Android)** en Qt se abrió el aviso del sistema. Tras autorizarlo, Android inició la captura y la fuente se ajustó nuevamente a la rotación horizontal. Flutter y Compose usan el mismo botón nativo en sus inspectores de propiedades.
-- La compilación ARM64, el análisis de Flutter y la reconstrucción de los 32 parches contra las 123 huellas del manifiesto pasaron. Quedan por comprobar en el teléfono el selector de escenas de Flutter y Compose y una transmisión real con el nuevo lienzo.
+- La prueba aislada de integración nativa del Samsung verificó copia de Programa, recorte y visibilidad independientes, cambio de Programa en modo Estudio, vínculos y conservación de datos al volver a cargar la colección.
+- Con la aplicación de pruebas se editó una capa de color en Flutter y se abrió la misma colección en Qt. La vista previa de Qt mostró el encuadre vertical y el vínculo activo. La prueba se realizó sin una emisión pública.

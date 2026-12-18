@@ -1043,9 +1043,8 @@ float4 PSShapeMask(VertData v_in) : TARGET
     }
 
     if (border_width > 0.0005 && invert_mask < 0.5) {
-        float outerA = 1.0 - smoothstep(-f, f, d);
         float innerA = 1.0 - smoothstep(-f, f, d + border_width);
-        float ring = clamp(outerA - innerA, 0.0, 1.0);
+        float ring = clamp(alpha - innerA, 0.0, 1.0);
         col.rgb = lerp(col.rgb, border_color.rgb * col.a, ring * border_color.a);
     }
 
@@ -1272,26 +1271,38 @@ technique Draw
 struct PerspectiveFilter {
     obs_source_t *context{};
     gs_effect_t *effect{};
+    gs_eparam_t *p_axis_x{};
+    gs_eparam_t *p_axis_y{};
+    gs_eparam_t *p_normal{};
+    gs_eparam_t *p_aspect{};
+    gs_eparam_t *p_zoom{};
     std::mutex mutex;
     vec3 x{}, y{}, normal{};
     float zoom = 1.0f;
+    bool identity = true;
 };
 
 void perspective_update(void *data, obs_data_t *settings)
 {
     auto &f = *static_cast<PerspectiveFilter *>(data);
     constexpr float radians = 0.01745329252f;
-    const float pitch = float(std::clamp(obs_data_get_double(settings, "pitch"), -65.0, 65.0)) * radians;
-    const float yaw = float(std::clamp(obs_data_get_double(settings, "yaw"), -65.0, 65.0)) * radians;
-    const float roll = float(std::clamp(obs_data_get_double(settings, "roll"), -180.0, 180.0)) * radians;
+    const float pitch_deg = float(std::clamp(obs_data_get_double(settings, "pitch"), -65.0, 65.0));
+    const float yaw_deg = float(std::clamp(obs_data_get_double(settings, "yaw"), -65.0, 65.0));
+    const float roll_deg = float(std::clamp(obs_data_get_double(settings, "roll"), -180.0, 180.0));
+    const float pitch = pitch_deg * radians;
+    const float yaw = yaw_deg * radians;
+    const float roll = roll_deg * radians;
     const float cx = std::cos(pitch), sx = std::sin(pitch);
     const float cy = std::cos(yaw), sy = std::sin(yaw);
     const float cz = std::cos(roll), sz = std::sin(roll);
+    const float z = float(std::clamp(obs_data_get_double(settings, "zoom"), 25.0, 175.0)) / 100.0f;
     const std::lock_guard<std::mutex> lock(f.mutex);
     vec3_set(&f.x, cy * cz, cy * sz, -sy);
     vec3_set(&f.y, sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy);
     vec3_cross(&f.normal, &f.x, &f.y);
-    f.zoom = float(std::clamp(obs_data_get_double(settings, "zoom"), 25.0, 175.0)) / 100.0f;
+    f.zoom = z;
+    f.identity = std::abs(pitch_deg) < 1e-3f && std::abs(yaw_deg) < 1e-3f &&
+                 std::abs(roll_deg) < 1e-3f && std::abs(z - 1.0f) < 1e-3f;
 }
 
 void *perspective_create(obs_data_t *settings, obs_source_t *source)
@@ -1301,6 +1312,13 @@ void *perspective_create(obs_data_t *settings, obs_source_t *source)
     obs_enter_graphics();
     char *error = nullptr;
     f->effect = gs_effect_create(kPerspectiveEffect, "android_perspective", &error);
+    if (f->effect) {
+        f->p_axis_x = gs_effect_get_param_by_name(f->effect, "axis_x");
+        f->p_axis_y = gs_effect_get_param_by_name(f->effect, "axis_y");
+        f->p_normal = gs_effect_get_param_by_name(f->effect, "normal");
+        f->p_aspect = gs_effect_get_param_by_name(f->effect, "aspect");
+        f->p_zoom = gs_effect_get_param_by_name(f->effect, "zoom");
+    }
     obs_leave_graphics();
     if (error) {
         blog(LOG_ERROR, "[android-perspective] %s", error);
@@ -1348,17 +1366,31 @@ void perspective_render(void *data, gs_effect_t *)
         obs_source_skip_video_filter(f.context);
         return;
     }
+    vec3 x{}, y{}, normal{};
+    float zoom = 1.0f;
+    bool identity = false;
+    {
+        const std::lock_guard<std::mutex> lock(f.mutex);
+        identity = f.identity;
+        if (!identity) {
+            x = f.x;
+            y = f.y;
+            normal = f.normal;
+            zoom = f.zoom;
+        }
+    }
+    if (identity) {
+        obs_source_skip_video_filter(f.context);
+        return;
+    }
     if (!obs_source_process_filter_begin(f.context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
         return;
 
-    {
-        const std::lock_guard<std::mutex> lock(f.mutex);
-        gs_effect_set_vec3(gs_effect_get_param_by_name(f.effect, "axis_x"), &f.x);
-        gs_effect_set_vec3(gs_effect_get_param_by_name(f.effect, "axis_y"), &f.y);
-        gs_effect_set_vec3(gs_effect_get_param_by_name(f.effect, "normal"), &f.normal);
-        gs_effect_set_float(gs_effect_get_param_by_name(f.effect, "aspect"), float(w) / float(h));
-        gs_effect_set_float(gs_effect_get_param_by_name(f.effect, "zoom"), f.zoom);
-    }
+    gs_effect_set_vec3(f.p_axis_x, &x);
+    gs_effect_set_vec3(f.p_axis_y, &y);
+    gs_effect_set_vec3(f.p_normal, &normal);
+    gs_effect_set_float(f.p_aspect, float(w) / float(h));
+    gs_effect_set_float(f.p_zoom, zoom);
     gs_blend_state_push();
     gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
     obs_source_process_filter_end(f.context, f.effect, 0, 0);
@@ -1520,6 +1552,20 @@ Java_org_obsandroid_port_NativeBridge_pushGraphicsFrame(
     auto it = g_gfx_instances.find(int64_t(id));
     if (it != g_gfx_instances.end() && it->second) {
         return it->second->frame.submit(bytes, uint32_t(width), uint32_t(height), uint32_t(width) * 4, true);
+    }
+    return JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_pushGraphicsBitmap(
+    JNIEnv *env, jclass, jlong id, jobject bitmap)
+{
+    AndroidCallbackScope callback;
+    if (!callback || !bitmap) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_gfx_mutex);
+    auto it = g_gfx_instances.find(int64_t(id));
+    if (it != g_gfx_instances.end() && it->second) {
+        return it->second->frame.submitBitmap(env, bitmap, false, true) ? JNI_TRUE : JNI_FALSE;
     }
     return JNI_FALSE;
 }

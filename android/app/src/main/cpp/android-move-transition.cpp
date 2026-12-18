@@ -685,6 +685,19 @@ void move_destroy(void *data)
 	delete tr;
 }
 
+void move_transition_stop(void *data)
+{
+	auto *tr = static_cast<MoveTransitionData *>(data);
+	if (!tr || !tr->scratch_tr)
+		return;
+	obs_enter_graphics();
+	if (tr->scratch_tr) {
+		gs_texrender_destroy(tr->scratch_tr);
+		tr->scratch_tr = nullptr;
+	}
+	obs_leave_graphics();
+}
+
 void move_video_render(void *data, gs_effect_t *)
 {
 	auto *tr = static_cast<MoveTransitionData *>(data);
@@ -732,6 +745,7 @@ void android_move_transition_register()
 	info.update = move_update;
 	info.video_render = move_video_render;
 	info.audio_render = move_audio_render;
+	info.transition_stop = move_transition_stop;
 	info.video_get_color_space = move_get_color_space;
 	obs_register_source(&info);
 }

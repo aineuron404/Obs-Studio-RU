@@ -1,12 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <application>
+        <receiver android:name=".MediaPreviewReceiver" android:process=":mediaprobe"
+            android:exported="true" android:enabled="@bool/obs_regression_probes"
+            android:permission="android.permission.DUMP" />
         <activity android:name=".MultichatRegressionActivity" android:permission="android.permission.DUMP" android:exported="true" android:label="OBS Multichat verification" />
         <activity android:name=".VisualSourcePluginTestActivity" android:process=":visualplugins" android:exported="true" android:enabled="@bool/obs_regression_probes" android:label="OBS visual source plugin test" />
         <provider android:name=".StorageTestProvider" android:authorities="${applicationId}.testdocuments" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS" android:enabled="@bool/obs_regression_probes" />
         <activity android:name=".PipProbeActivity" android:exported="true" android:enabled="@bool/obs_regression_probes" android:label="OBS storage and PiP test" />
         <receiver android:name=".PgoProfileReceiver" android:exported="true">
             <intent-filter><action android:name="org.obsandroid.port.DUMP_PGO" /></intent-filter>
+        </receiver>
+        <receiver android:name=".ThermalTelemetryReceiver" android:exported="true" android:enabled="@bool/obs_regression_probes" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.obsandroid.port.THERMAL_TELEMETRY" /></intent-filter>
         </receiver>
         <activity android:name=".EgmRegressionActivity" android:process=":egmtest" android:exported="true" android:label="OBS EGM regression" />
         <activity android:name=".PerformanceProbeActivity" android:exported="true"

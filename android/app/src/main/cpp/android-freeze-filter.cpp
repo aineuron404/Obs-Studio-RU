@@ -3,6 +3,7 @@
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 
 namespace {
@@ -12,10 +13,10 @@ struct FreezeFilter {
     gs_texrender_t *frozen_render{nullptr};
     uint32_t frozen_w{0};
     uint32_t frozen_h{0};
-    bool frozen_valid{false};
-    bool freeze_enabled{false};
-    bool capture_next{false};
-    float auto_unfreeze_sec{0.0f};
+    std::atomic<bool> frozen_valid{false};
+    std::atomic<bool> freeze_enabled{false};
+    std::atomic<bool> capture_next{false};
+    std::atomic<float> auto_unfreeze_sec{0.0f};
     float elapsed_frozen_sec{0.0f};
 };
 
@@ -31,22 +32,22 @@ void freeze_defaults(obs_data_t *settings) {
 void freeze_update(void *data, obs_data_t *settings) {
     auto *f = static_cast<FreezeFilter *>(data);
     const bool want_freeze = obs_data_get_bool(settings, "freeze");
-    f->auto_unfreeze_sec = std::clamp(float(obs_data_get_double(settings, "auto_unfreeze_sec")), 0.0f, 3600.0f);
-    if (want_freeze && !f->freeze_enabled) {
-        f->capture_next = true;
+    f->auto_unfreeze_sec.store(std::clamp(float(obs_data_get_double(settings, "auto_unfreeze_sec")), 0.0f, 3600.0f), std::memory_order_relaxed);
+    const bool was_enabled = f->freeze_enabled.exchange(want_freeze, std::memory_order_acq_rel);
+    if (want_freeze && !was_enabled) {
+        f->capture_next.store(true, std::memory_order_release);
         f->elapsed_frozen_sec = 0.0f;
     } else if (!want_freeze) {
-        f->frozen_valid = false;
-        f->capture_next = false;
+        f->frozen_valid.store(false, std::memory_order_release);
+        f->capture_next.store(false, std::memory_order_release);
         f->elapsed_frozen_sec = 0.0f;
     }
-    f->freeze_enabled = want_freeze;
 }
 
 bool on_recapture_clicked(obs_properties_t *, obs_property_t *, void *data) {
     auto *f = static_cast<FreezeFilter *>(data);
     if (f) {
-        f->capture_next = true;
+        f->capture_next.store(true, std::memory_order_release);
         f->elapsed_frozen_sec = 0.0f;
     }
     return false;
@@ -83,11 +84,12 @@ void freeze_destroy(void *data) {
 
 void freeze_tick(void *data, float seconds) {
     auto *f = static_cast<FreezeFilter *>(data);
-    if (!f || !f->freeze_enabled || f->auto_unfreeze_sec <= 0.0f || !f->frozen_valid) return;
+    const float auto_sec = f ? f->auto_unfreeze_sec.load(std::memory_order_relaxed) : 0.0f;
+    if (!f || !f->freeze_enabled.load(std::memory_order_acquire) || auto_sec <= 0.0f || !f->frozen_valid.load(std::memory_order_acquire)) return;
     f->elapsed_frozen_sec += seconds;
-    if (f->elapsed_frozen_sec >= f->auto_unfreeze_sec) {
-        f->freeze_enabled = false;
-        f->frozen_valid = false;
+    if (f->elapsed_frozen_sec >= auto_sec) {
+        f->freeze_enabled.store(false, std::memory_order_release);
+        f->frozen_valid.store(false, std::memory_order_release);
         f->elapsed_frozen_sec = 0.0f;
         obs_data_t *s = obs_source_get_settings(f->context);
         if (s) {
@@ -107,7 +109,14 @@ void freeze_render(void *data, gs_effect_t *effect) {
         return;
     }
 
-    if (!f->freeze_enabled) {
+    if (!f->freeze_enabled.load(std::memory_order_acquire)) {
+        if (f->frozen_render) {
+            gs_texrender_destroy(f->frozen_render);
+            f->frozen_render = nullptr;
+            f->frozen_w = 0;
+            f->frozen_h = 0;
+            f->frozen_valid.store(false, std::memory_order_release);
+        }
         obs_source_skip_video_filter(f->context);
         return;
     }
@@ -119,7 +128,7 @@ void freeze_render(void *data, gs_effect_t *effect) {
         return;
     }
 
-    if (f->capture_next || !f->frozen_valid || f->frozen_w != w || f->frozen_h != h) {
+    if (f->capture_next.load(std::memory_order_acquire) || !f->frozen_valid.load(std::memory_order_acquire) || f->frozen_w != w || f->frozen_h != h) {
         if (!f->frozen_render) {
             f->frozen_render = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
         }
@@ -134,14 +143,14 @@ void freeze_render(void *data, gs_effect_t *effect) {
                 gs_texrender_end(f->frozen_render);
                 f->frozen_w = w;
                 f->frozen_h = h;
-                f->frozen_valid = true;
-                f->capture_next = false;
+                f->frozen_valid.store(true, std::memory_order_release);
+                f->capture_next.store(false, std::memory_order_release);
             }
         }
     }
 
     gs_texture_t *tex = f->frozen_render ? gs_texrender_get_texture(f->frozen_render) : nullptr;
-    if (!f->frozen_valid || !tex) {
+    if (!f->frozen_valid.load(std::memory_order_acquire) || !tex) {
         obs_source_skip_video_filter(f->context);
         return;
     }

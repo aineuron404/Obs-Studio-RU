@@ -15,22 +15,45 @@ add_library(obs SHARED IMPORTED)
 set_target_properties(obs PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/libobs-arm64/libobs/libobs.so")
 add_library(obs-frontend-api SHARED IMPORTED)
 set_target_properties(obs-frontend-api PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/libobs-arm64/frontend/api/libobs-frontend-api.so")
-add_library(obs-android-jni SHARED obs-jni.cpp obs-session.cpp obs-flutter-engine.cpp obs-flutter-studio-ops.cpp android-ahb-sink.cpp android-rgba-frame.cpp android-sources.cpp android-encoders.cpp android-hw-video.cpp android-uvc.cpp android-browser.cpp android-browser-docks.cpp android-ndi.cpp android-multistream.cpp android-iso-replay.cpp android-vtuber.cpp android-graphics.cpp android-srt.cpp android-move-transition.cpp android-frame-style-filter.cpp android-bg-removal-filter.cpp android-vmix-color-filter.cpp android-vst2-filter.cpp android-voice-modulator-filter.cpp android-freeze-filter.cpp android-shader-filter.cpp android-audio-monitor.cpp mobile-media-contract.h)
+add_library(obs-android-jni SHARED obs-jni.cpp obs-session.cpp obs-flutter-engine.cpp obs-flutter-studio-ops.cpp obs-flutter-vertical.cpp android-ahb-sink.cpp android-rgba-frame.cpp android-sources.cpp android-encoders.cpp android-hw-video.cpp android-uvc.cpp android-browser.cpp android-browser-docks.cpp android-ndi.cpp android-multistream.cpp android-iso-replay.cpp android-vtuber.cpp android-graphics.cpp android-srt.cpp android-move-transition.cpp android-frame-style-filter.cpp android-bg-removal-filter.cpp android-vmix-color-filter.cpp android-vst2-filter.cpp android-voice-modulator-filter.cpp android-freeze-filter.cpp android-shader-filter.cpp android-audio-monitor.cpp mobile-media-contract.h)
 target_compile_features(obs-android-jni PRIVATE cxx_std_17)
 target_sources(obs-android-jni PRIVATE android-localvocal.cpp)
 target_sources(obs-android-jni PRIVATE android-alpha.cpp android-audio-simd.cpp)
 set_source_files_properties(android-alpha.cpp android-audio-simd.cpp PROPERTIES COMPILE_OPTIONS "-O3")
-option(OBS_RUST_LEVELS "Experimental Rust/NEON PCM16 levels on Android ARM64" OFF)
-option(OBS_RUST_MEDIA "Enable ARM64 Rust audio and CPU camera kernels" OFF)
-if(OBS_RUST_MEDIA)
+option(OBS_RUST_LEVELS "Rust/NEON PCM16 levels on Android ARM64" OFF)
+set(OBS_RUST_MEDIA "AUTO" CACHE STRING "Enable ARM64 Rust audio, CPU camera and core kernels (ON/OFF/AUTO)")
+find_program(OBS_RUSTC rustc HINTS "${PORT_ROOT}/out/rust-ab/tool/bin" NO_CMAKE_FIND_ROOT_PATH)
+set(_obs_rust_media_on OFF)
+if(OBS_RUST_MEDIA STREQUAL "AUTO")
+    if(ANDROID_ABI STREQUAL "arm64-v8a" AND OBS_RUSTC)
+        execute_process(
+            COMMAND "${OBS_RUSTC}" --print target-libdir --target=aarch64-linux-android
+            OUTPUT_VARIABLE _obs_rust_target_libdir
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _obs_rust_probe_rc
+        )
+        file(GLOB _obs_rust_core_rlibs "${_obs_rust_target_libdir}/libcore-*.rlib")
+        if(_obs_rust_probe_rc EQUAL 0 AND _obs_rust_core_rlibs)
+            set(_obs_rust_media_on ON)
+        else()
+            message(STATUS "OBS_RUST_MEDIA=AUTO: rustc lacks aarch64-linux-android std/core target; disabling Rust core")
+        endif()
+    endif()
+elseif(OBS_RUST_MEDIA)
+    set(_obs_rust_media_on ON)
+endif()
+if(_obs_rust_media_on)
     set(rust_flags --cfg media)
     set_property(SOURCE android-audio-simd.cpp APPEND PROPERTY COMPILE_DEFINITIONS OBS_RUST_MEDIA)
 endif()
-if(OBS_RUST_LEVELS OR OBS_RUST_MEDIA)
+if(OBS_RUST_LEVELS OR _obs_rust_media_on)
     if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
-        message(FATAL_ERROR "OBS_RUST_LEVELS requires arm64-v8a")
+        message(FATAL_ERROR "OBS_RUST_LEVELS/OBS_RUST_MEDIA requires arm64-v8a")
     endif()
-    find_program(OBS_RUSTC rustc HINTS "${PORT_ROOT}/out/rust-ab/tool/bin" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    if(NOT OBS_RUSTC)
+        message(FATAL_ERROR "OBS_RUSTC (rustc) not found for ARM64 Rust build")
+    endif()
     set(levels_obj "${CMAKE_CURRENT_BINARY_DIR}/audio-levels.o")
     add_custom_command(OUTPUT "${levels_obj}"
         COMMAND "${OBS_RUSTC}" --target=aarch64-linux-android --crate-type=lib
@@ -40,6 +63,26 @@ if(OBS_RUST_LEVELS OR OBS_RUST_MEDIA)
     set_source_files_properties("${levels_obj}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
     target_sources(obs-android-jni PRIVATE "${levels_obj}")
     set_property(SOURCE android-audio-simd.cpp APPEND PROPERTY COMPILE_DEFINITIONS OBS_RUST_LEVELS)
+
+    if(_obs_rust_media_on)
+        set(rust_core_lib "${CMAKE_CURRENT_BINARY_DIR}/libobs_rust_core.a")
+        add_custom_command(OUTPUT "${rust_core_lib}"
+            COMMAND "${OBS_RUSTC}" --target=aarch64-linux-android --crate-type=staticlib
+                -Cpanic=abort -Copt-level=3 -Crelocation-model=pic -Clto=fat -Ccodegen-units=1
+                "${CMAKE_CURRENT_SOURCE_DIR}/rust/obs_rust_core.rs" -o "${rust_core_lib}"
+            DEPENDS
+                rust/obs_rust_core.rs
+                rust/voice_modulator.rs
+                rust/ringbuf.rs
+                rust/ws_codec.rs
+                rust/usb_proto.rs
+                rust/srtla_native.rs
+                "${OBS_RUSTC}" VERBATIM)
+        add_custom_target(obs_rust_core_build DEPENDS "${rust_core_lib}")
+        add_dependencies(obs-android-jni obs_rust_core_build)
+        target_compile_definitions(obs-android-jni PRIVATE OBS_RUST_CORE=1)
+        target_link_libraries(obs-android-jni PRIVATE "${rust_core_lib}")
+    endif()
 endif()
 if(OBS_ALPHA_SCALAR)
     set_property(SOURCE android-alpha.cpp APPEND PROPERTY COMPILE_DEFINITIONS OBS_ALPHA_SCALAR)

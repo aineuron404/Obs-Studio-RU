@@ -17,7 +17,13 @@
 #include <vector>
 
 #include "android-multistream.h"
+#include "android-iso-replay.h"
+#include "android-srt.h"
+#include "android-ndi.h"
 #include "obs-flutter-engine.h"
+#include "obs-flutter-vertical.h"
+
+using namespace flutter_vertical;
 #include "android-output-keepalive.h"
 
 extern "C" void obs_android_set_broadcast_keepalive(bool active);
@@ -178,95 +184,6 @@ std::string j2s(JNIEnv *env, jstring s)
     return out;
 }
 
-std::string multi_config_path()
-{
-    return obs_flutter_config_root() + "/android-multistream.json";
-}
-
-json load_multi_config()
-{
-    json cfg = {
-        {"targets", json::array()},
-        {"vertical", {
-            {"server", ""}, {"key", ""}, {"res", 0}, {"bitrate", 3500},
-            {"scene", ""}, {"fit", 1}, {"background", ""},
-            {"cropX", 0}, {"posX", 0}, {"posY", 0}, {"scale", 100},
-            {"blur", 40}, {"backtrackSecs", 30}, {"scenes", json::array()}, {"links", json::object()}
-        }}
-    };
-    std::ifstream f(multi_config_path());
-    if (!f.is_open()) return cfg;
-    try {
-        json parsed = json::parse(f);
-        if (parsed.is_object()) {
-            if (parsed.contains("targets") && parsed["targets"].is_array()) {
-                cfg["targets"] = parsed["targets"];
-            }
-            if (parsed.contains("vertical") && parsed["vertical"].is_object()) {
-                for (auto it = parsed["vertical"].begin(); it != parsed["vertical"].end(); ++it) {
-                    cfg["vertical"][it.key()] = it.value();
-                }
-            }
-        }
-    } catch (...) {}
-    return cfg;
-}
-
-bool save_multi_config(const json &cfg)
-{
-    std::string path = multi_config_path();
-    std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) return false;
-    out << cfg.dump(2);
-    out.flush();
-    bool ok = out.good();
-    out.close();
-    if (!ok) return false;
-    return rename(tmp.c_str(), path.c_str()) == 0;
-}
-
-std::vector<std::string> vertical_layout_choices(const json &config)
-{
-    std::vector<std::string> choices;
-    if (auto *canvas = obs_get_canvas_by_name("OBS Android 9:16")) {
-        obs_canvas_enum_scenes(canvas, [](void *data, obs_source_t *source) {
-            if (obs_source_is_scene(source))
-                static_cast<std::vector<std::string> *>(data)->push_back(obs_source_get_name(source));
-            return true;
-        }, &choices);
-        obs_canvas_release(canvas);
-    }
-    std::vector<std::string> ordered;
-    if (config.contains("scenes") && config["scenes"].is_array()) {
-        for (const auto &value : config["scenes"]) {
-            if (!value.is_string()) continue;
-            const auto name = value.get<std::string>();
-            if (std::find(ordered.begin(), ordered.end(), name) != ordered.end()) continue;
-            if (std::find(choices.begin(), choices.end(), name) != choices.end()) ordered.push_back(name);
-            else if (auto *source = obs_get_source_by_name(name.c_str())) {
-                if (obs_source_is_scene(source)) ordered.push_back(name);
-                obs_source_release(source);
-            }
-        }
-    }
-    for (const auto &name : choices)
-        if (std::find(ordered.begin(), ordered.end(), name) == ordered.end()) ordered.push_back(name);
-    return ordered;
-}
-
-void push_vertical_params_from_cfg(const json &vc)
-{
-    std::string bg = vc.value("background", "");
-    if (!bg.empty()) obs_android_vertical_set_background(bg.c_str());
-    int cropX = vc.value("cropX", 0);
-    int posX = vc.value("posX", 0);
-    int posY = vc.value("posY", 0);
-    int scale = vc.value("scale", 100);
-    int blur = vc.value("blur", 40);
-    obs_android_vertical_set_transform(cropX, posX, posY, scale, blur);
-}
-
 std::string build_multistream_state_json()
 {
     json cfg = load_multi_config();
@@ -292,25 +209,13 @@ std::string build_multistream_state_json()
     const auto &vc = cfg["vertical"];
     bool vertActive = obs_android_vertical_is_streaming();
     bool vertReconn = obs_android_vertical_is_reconnecting();
-    if (vertActive) ++extraActive;
-    std::string vServer = vc.value("server", "");
-    std::string vKey = vc.value("key", "");
-    json resp = {
-        {"targets", outTargets},
-        {"vertical", {
-            {"configured", !vServer.empty()},
-            {"server", vServer},
-            {"key", vKey},
-            {"bitrate", vc.value("bitrate", 3500)},
-            {"res", vc.value("res", 0)},
-            {"fit", vc.value("fit", 1)},
-            {"scene", vc.value("scene", "")},
-            {"sceneChoices", vertical_layout_choices(vc)},
-            {"active", vertActive},
-            {"reconnecting", vertReconn}
-        }},
-        {"extraActiveCount", extraActive}
-    };
+    if (vertActive || vertReconn) ++extraActive;
+    if (obs_android_vertical_is_recording()) ++extraActive;
+    if (obs_android_vertical_is_backtrack_active()) ++extraActive;
+    auto vertical = flutter_vertical::state(vc);
+    vertical["active"] = vertActive;
+    vertical["reconnecting"] = vertReconn;
+    json resp = {{"targets", outTargets}, {"vertical", vertical}, {"extraActiveCount", extraActive}};
     return resp.dump();
 }
 
@@ -558,7 +463,7 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
                 int vh = vc.value("res", 0) == 1 ? 1920 : 1280;
                 int fit = vc.value("fit", 1);
                 push_vertical_params_from_cfg(vc);
-                std::string curScene = obs_flutter_active_scene();
+                std::string curScene = resolve_scene(vc);
                 ok = obs_android_multistream_start_target_ex(
                     id.c_str(),
                     t.value("server", "").c_str(),
@@ -578,23 +483,29 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
             ok = true;
             android_sync_broadcast_keepalive();
         }
-    } else if (act == "save_vertical") {
-        cfg["vertical"]["server"] = req.value("server", "");
-        cfg["vertical"]["key"] = req.value("key", "");
-        cfg["vertical"]["bitrate"] = std::clamp(req.value("bitrate", 3500), 500, 15000);
-        cfg["vertical"]["res"] = req.value("res", 0);
-        if (req.contains("scene")) {
-            const std::string scene = req.value("scene", "");
-            const auto choices = vertical_layout_choices(cfg["vertical"]);
-            if (!scene.empty() && std::find(choices.begin(), choices.end(), scene) == choices.end()) {
-                err = "La escena vertical no está en esta colección.";
-            } else {
-                cfg["vertical"]["scene"] = scene;
-                cfg["vertical"]["autoLinks"] = scene.empty();
-                if (!scene.empty()) cfg["vertical"]["fit"] = 1;
-            }
+    } else if (act == "save_vertical" || act.rfind("layout_", 0) == 0) {
+        ok = flutter_vertical::configure(cfg, req, err);
+    } else if (act == "record_vertical" || act == "backtrack_vertical" || act == "clip_vertical" ||
+               act == "stop_record_vertical" || act == "stop_backtrack_vertical") {
+        const auto &vc = cfg["vertical"];
+        const int w = vc.value("res", 0) == 1 ? 1080 : 720;
+        const int h = w == 1080 ? 1920 : 1280;
+        const auto scene = resolve_scene(vc);
+        const int br = vc.value("bitrate", 3500), fit = vc.value("fit", 1);
+        push_vertical_params_from_cfg(vc);
+        if (act == "stop_record_vertical") ok = obs_android_vertical_stop_record();
+        else if (act == "stop_backtrack_vertical") ok = obs_android_vertical_stop_backtrack();
+        else if (act == "backtrack_vertical") {
+            ok = obs_android_vertical_start_backtrack(w, h, br, scene.c_str(), fit, vc.value("backtrackSecs", 30));
+        } else {
+            const bool clip = act == "clip_vertical";
+            const auto path = obs_flutter_vertical_path(clip);
+            if (path.empty()) err = "Espacio insuficiente para guardar el video.";
+            else ok = clip ? obs_android_vertical_save_backtrack(path.c_str())
+                           : obs_android_vertical_start_record(path.c_str(), w, h, br, scene.c_str(), fit);
         }
-        if (err.empty()) ok = save_multi_config(cfg);
+        if (!ok && err.empty()) err = "No se pudo completar la operación de video vertical.";
+        android_sync_broadcast_keepalive();
     } else if (act == "start_vertical") {
         const auto &vc = cfg["vertical"];
         std::string srv = vc.value("server", "");
@@ -609,8 +520,7 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
             int br = vc.value("bitrate", 3500);
             int fit = vc.value("fit", 1);
             push_vertical_params_from_cfg(vc);
-            std::string sc = vc.value("scene", "");
-            if (sc.empty()) sc = obs_flutter_active_scene();
+            std::string sc = resolve_scene(vc);
             ok = obs_android_vertical_start_stream(srv.c_str(), key.c_str(), vw, vh, br, sc.c_str(), fit);
             if (!ok) err = "No se pudo iniciar la transmisión Vertical 9:16.";
             android_sync_broadcast_keepalive();
@@ -630,6 +540,14 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
         if (obs_android_vertical_is_streaming()) {
             obs_android_vertical_stop_stream();
         }
+        if (obs_android_vertical_is_recording()) obs_android_vertical_stop_record();
+        if (obs_android_vertical_is_backtrack_active()) {
+            obs_android_vertical_stop_backtrack();
+        }
+        obs_android_replay_stop();
+        obs_android_iso_stop();
+        obs_android_srt_output_stop();
+        obs_android_ndi_output_stop();
         android_sync_broadcast_keepalive();
         ok = true;
     }
@@ -808,7 +726,22 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
 #endif
 
     const bool editAction = act == "transform_set" || act == "transform_delta" || act == "transform_preset";
-    auto beforeEdit = editAction ? capture_editor_item(req) : std::optional<EditorEdit>{};
+    const bool portrait = req.contains("verticalScene");
+    const auto verticalScene = req.value("verticalScene", "");
+    if (act == "vertical_perspective") return env->NewStringUTF(perspective(req).dump().c_str());
+    if (act == "vertical_details") return env->NewStringUTF(details(verticalScene).dump().c_str());
+    auto targetSource = [&](std::string target = {}) {
+        if (portrait) return find_layout(verticalScene);
+        if (target.empty()) target = obs_flutter_target_scene();
+        return obs_get_source_by_name(target.c_str());
+    };
+    auto canvasSize = [&](obs_video_info *info) {
+        if (!portrait) return obs_get_video_info(info);
+        info->base_width = 720;
+        info->base_height = 1280;
+        return true;
+    };
+    auto beforeEdit = editAction && !portrait ? capture_editor_item(req) : std::optional<EditorEdit>{};
 
     if (act == "undo_transform" || act == "redo_transform") {
         ok = restore_editor_history(act == "redo_transform");
@@ -908,6 +841,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
                     obs_source_set_name(src, newNm.c_str());
                     obs_source_release(src);
                     obs_flutter_notify_scene_renamed(oldNm, newNm);
+                    update_main_link(oldNm, newNm);
                     obs_flutter_save_collection_merged();
                     ok = true;
                 }
@@ -938,6 +872,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             obs_source_t *target = obs_get_source_by_name(nm.c_str());
             if (target) {
                 obs_source_remove(target);
+                update_main_link(nm, "");
                 obs_source_release(target);
                 obs_flutter_save_collection_merged();
                 ok = true;
@@ -946,21 +881,22 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     } else if (act == "add_source") {
         std::string typeId = req.value("typeId", "");
         std::string baseName = req.value("name", "");
-        if (baseName.empty()) {
+        const auto existing = portrait ? req.value("existing", "") : std::string{};
+        if (baseName.empty() && existing.empty()) {
             const char *dn = obs_source_get_display_name(typeId.c_str());
             baseName = (dn && *dn) ? dn : typeId;
         }
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
-        if (scSrc && !typeId.empty()) {
+        obs_source_t *scSrc = targetSource();
+        if (scSrc && (!typeId.empty() || !existing.empty())) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            std::string nm = unique_source_name(baseName);
-            obs_source_t *newSrc = obs_source_create(typeId.c_str(), nm.c_str(), nullptr, nullptr);
-            if (scene && newSrc) {
+            std::string nm = existing.empty() ? unique_source_name(baseName) : existing;
+            obs_source_t *newSrc = existing.empty() ? obs_source_create(typeId.c_str(), nm.c_str(), nullptr, nullptr)
+                                                    : obs_get_source_by_name(nm.c_str());
+            if (scene && newSrc && (!portrait || (!obs_source_is_scene(newSrc) && !obs_source_is_group(newSrc)))) {
                 obs_sceneitem_t *item = obs_scene_add(scene, newSrc);
                 if (item) {
                     obs_video_info ovi{};
-                    if (obs_get_video_info(&ovi) && (obs_source_get_output_flags(newSrc) & OBS_SOURCE_VIDEO)) {
+                    if (canvasSize(&ovi) && (obs_source_get_output_flags(newSrc) & OBS_SOURCE_VIDEO)) {
                         obs_transform_info tf{};
                         vec2_set(&tf.pos, 0.0f, 0.0f);
                         vec2_set(&tf.scale, 1.0f, 1.0f);
@@ -986,8 +922,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "remove_source") {
         int64_t itemId = req.value("id", int64_t(-1));
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
@@ -1001,8 +936,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     } else if (act == "move_source_order") {
         int64_t itemId = req.value("id", int64_t(-1));
         std::string dir = req.value("direction", "up");
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
@@ -1019,13 +953,12 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "fit_source") {
         int64_t itemId = req.value("id", int64_t(-1));
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
             obs_video_info ovi{};
-            if (it && obs_get_video_info(&ovi)) {
+            if (it && canvasSize(&ovi)) {
                 obs_transform_info tf{};
                 vec2_set(&tf.pos, 0.0f, 0.0f);
                 vec2_set(&tf.scale, 1.0f, 1.0f);
@@ -1039,16 +972,16 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             }
             obs_source_release(scSrc);
         }
-    } else if (act == "set_source_locked") {
+    } else if (act == "set_source_locked" || act == "set_source_visible") {
         int64_t itemId = req.value("id", int64_t(-1));
         bool locked = req.value("locked", false);
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
             if (it) {
-                obs_sceneitem_set_locked(it, locked);
+                if (act == "set_source_visible") obs_sceneitem_set_visible(it, req.value("visible", true));
+                else obs_sceneitem_set_locked(it, locked);
                 obs_flutter_save_collection_merged();
                 ok = true;
             }
@@ -1060,8 +993,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         float dy = float(req.value("dy", 0.0));
         float scaleFactor = float(req.value("scaleFactor", 1.0));
         bool shouldSave = req.value("save", false);
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
@@ -1111,13 +1043,33 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             }
             obs_source_release(scSrc);
         }
+    } else if (act == "camera_zoom") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        double zoomVal = std::clamp(req.value("zoom", 1.0), 0.6, 10.0);
+        bool shouldSave = req.value("save", false);
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_source_t *src = it ? obs_sceneitem_get_source(it) : nullptr;
+            const char *kindId = src ? obs_source_get_id(src) : nullptr;
+            if (src && kindId && std::strcmp(kindId, "android_camera") == 0) {
+                obs_data_t *s = obs_source_get_settings(src);
+                if (s) {
+                    obs_data_set_double(s, "zoom", zoomVal);
+                    obs_source_update(src, s);
+                    obs_data_release(s);
+                    if (shouldSave) obs_flutter_save_collection_merged();
+                    ok = true;
+                }
+            }
+            obs_source_release(scSrc);
+        }
     } else if (act == "transform_set") {
         int64_t itemId = req.value("id", int64_t(-1));
         bool shouldSave = req.value("save", true);
         // A touch editor stays bound to the scene it opened, even if Preview changes.
-        std::string targetScene = req.value("scene", obs_flutter_target_scene());
-        if (targetScene.empty()) targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource(req.value("scene", ""));
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
@@ -1131,13 +1083,12 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     } else if (act == "transform_preset") {
         int64_t itemId = req.value("id", int64_t(-1));
         std::string preset = req.value("preset", "");
-        std::string targetScene = obs_flutter_target_scene();
-        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
             obs_video_info ovi{};
-            if (it && !obs_sceneitem_locked(it) && obs_get_video_info(&ovi)) {
+            if (it && !obs_sceneitem_locked(it) && canvasSize(&ovi)) {
                 obs_transform_info tf{};
                 obs_sceneitem_get_info2(it, &tf);
                 obs_source_t *src = obs_sceneitem_get_source(it);

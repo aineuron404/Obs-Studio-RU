@@ -261,7 +261,7 @@ Future<void> showMultistreamGoLiveSheet({
                     badge: '9:16',
                     onCheck: (v) => setSheet(() => checkVertical = v),
                     onEdit: () async {
-                      await _showEditVerticalDialog(
+                      await showEditVerticalDialog(
                         context: ctx,
                         bridge: bridge,
                         palette: palette,
@@ -636,8 +636,18 @@ Future<void> _showEditMainStreamDialog({
                 platformId: plat,
               );
               cfg.key = keyCtrl.text.trim();
-              await bridge.saveSettings(cfg);
-              if (ctx.mounted) Navigator.pop(ctx);
+              final ok = await bridge.saveSettings(cfg);
+              if (!ctx.mounted) return;
+              if (!ok) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('No se pudo guardar la configuración.'),
+                    backgroundColor: Color(0xFFB91C1C),
+                  ),
+                );
+                return;
+              }
+              Navigator.pop(ctx);
             },
             child: const Text('Guardar'),
           ),
@@ -654,7 +664,9 @@ Future<void> _showEditTargetDialog({
   required ObsThemePalette palette,
   required ObsMultistreamTarget? existing,
 }) async {
-  final nameCtrl = TextEditingController(text: existing?.name ?? 'YouTube Live');
+  final nameCtrl = TextEditingController(
+    text: existing?.name ?? 'YouTube Live',
+  );
   final srvCtrl = TextEditingController(
     text: existing != null
         ? normalizeStreamServer(existing.server)
@@ -772,7 +784,7 @@ Future<void> _showEditTargetDialog({
           ),
           FilledButton(
             onPressed: () async {
-              await bridge.multistreamAction({
+              final res = await bridge.multistreamAction({
                 'action': 'save_target',
                 if (existing != null) 'id': existing.id,
                 'name': nameCtrl.text.trim().isEmpty
@@ -783,7 +795,21 @@ Future<void> _showEditTargetDialog({
                 'bitrate': bitrate.round(),
                 'vertical': vertical,
               });
-              if (ctx.mounted) Navigator.pop(ctx);
+              if (!ctx.mounted) return;
+              if (!res.ok) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      res.error.isNotEmpty
+                          ? res.error
+                          : 'No se pudo guardar el destino.',
+                    ),
+                    backgroundColor: const Color(0xFFB91C1C),
+                  ),
+                );
+                return;
+              }
+              Navigator.pop(ctx);
             },
             child: const Text('Guardar'),
           ),
@@ -794,7 +820,7 @@ Future<void> _showEditTargetDialog({
   _disposeAfterRoute([nameCtrl, srvCtrl, keyCtrl]);
 }
 
-Future<void> _showEditVerticalDialog({
+Future<void> showEditVerticalDialog({
   required BuildContext context,
   required ObsBridge bridge,
   required ObsThemePalette palette,
@@ -804,7 +830,7 @@ Future<void> _showEditVerticalDialog({
     text: normalizeStreamServer(vert.server),
   );
   final keyCtrl = TextEditingController(text: vert.key);
-  double bitrate = vert.bitrate.toDouble().clamp(1000, 10000);
+  double bitrate = vert.bitrate.toDouble().clamp(500, 15000);
   int res = vert.res;
   bool obscure = true;
   String scene = vert.scene;
@@ -855,6 +881,8 @@ Future<void> _showEditVerticalDialog({
             TextField(
               controller: keyCtrl,
               obscureText: obscure,
+              autocorrect: false,
+              enableSuggestions: false,
               decoration: InputDecoration(
                 labelText: 'Clave de emisión',
                 suffixIcon: IconButton(
@@ -880,7 +908,11 @@ Future<void> _showEditVerticalDialog({
                   DropdownMenuItem(
                     value: name,
                     child: Text(
-                      name.isEmpty ? 'Seguir Programa' : name,
+                      name.isEmpty
+                          ? (vert.linked
+                                ? 'Escenas vinculadas'
+                                : 'Seguir Programa')
+                          : name,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -905,9 +937,9 @@ Future<void> _showEditVerticalDialog({
             ),
             Slider(
               value: bitrate,
-              min: 1000,
-              max: 10000,
-              divisions: 18,
+              min: 500,
+              max: 15000,
+              divisions: 29,
               onChanged: (v) => setD(() => bitrate = v),
             ),
           ],
@@ -951,6 +983,7 @@ Future<void> _showEditVerticalDialog({
 // 2. ADD SOURCE CATALOG SHEET
 // ============================================================================
 Future<String?> showAddSourceSheet({
+  String? verticalScene,
   required BuildContext context,
   required ObsBridge bridge,
   required ObsThemePalette palette,
@@ -973,6 +1006,7 @@ Future<String?> showAddSourceSheet({
       return StatefulBuilder(
         builder: (ctx, setSheet) {
           final filtered = catalog.sources.where((s) {
+            if (verticalScene != null && !s.video) return false;
             if (filterText.isEmpty) return true;
             final q = filterText.toLowerCase();
             return s.name.toLowerCase().contains(q) ||
@@ -985,6 +1019,7 @@ Future<String?> showAddSourceSheet({
               onTap: () async {
                 final res = await bridge.sceneSourceAction({
                   'action': 'add_source',
+                  'verticalScene': ?verticalScene,
                   'typeId': item.id,
                   'name': item.name,
                 });
@@ -1694,9 +1729,11 @@ Future<void> showSourceFiltersSheet({
         (filter) => audioOnly ? filter.audio : filter.video && !filter.audio,
       )
       .toList();
-  var canPaste = (await bridge.filterAction({
-    'action': 'filter_clipboard_status',
-  }))['ok'] == true;
+  var canPaste =
+      (await bridge.filterAction({
+        'action': 'filter_clipboard_status',
+      }))['ok'] ==
+      true;
   String? feedback;
   if (!context.mounted) return;
 
@@ -1729,7 +1766,8 @@ Future<void> showSourceFiltersSheet({
             setSheet(() {
               if (ok && action == 'copy_filter') canPaste = true;
               feedback = !ok
-                  ? (result['error'] as String? ?? 'No se pudo aplicar el cambio')
+                  ? (result['error'] as String? ??
+                        'No se pudo aplicar el cambio')
                   : action == 'copy_filter'
                   ? 'Filtro copiado'
                   : null;
@@ -1767,7 +1805,9 @@ Future<void> showSourceFiltersSheet({
                       ),
                       IconButton(
                         tooltip: 'Pegar filtro',
-                        onPressed: canPaste ? () => filterCommand('paste_filter') : null,
+                        onPressed: canPaste
+                            ? () => filterCommand('paste_filter')
+                            : null,
                         icon: const Icon(Icons.content_paste_rounded, size: 18),
                       ),
                       OutlinedButton.icon(
@@ -1927,12 +1967,30 @@ Future<void> showSourceFiltersSheet({
                                       onSelected: (action) =>
                                           filterCommand(action, flt.name),
                                       itemBuilder: (_) => const [
-                                        PopupMenuItem(value: 'move_filter_up', child: Text('Subir')),
-                                        PopupMenuItem(value: 'move_filter_down', child: Text('Bajar')),
-                                        PopupMenuItem(value: 'copy_filter', child: Text('Copiar')),
-                                        PopupMenuItem(value: 'duplicate_filter', child: Text('Duplicar')),
-                                        PopupMenuItem(value: 'reset_filter', child: Text('Restablecer valores')),
-                                        PopupMenuItem(value: 'remove_filter', child: Text('Eliminar')),
+                                        PopupMenuItem(
+                                          value: 'move_filter_up',
+                                          child: Text('Subir'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'move_filter_down',
+                                          child: Text('Bajar'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'copy_filter',
+                                          child: Text('Copiar'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'duplicate_filter',
+                                          child: Text('Duplicar'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'reset_filter',
+                                          child: Text('Restablecer valores'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'remove_filter',
+                                          child: Text('Eliminar'),
+                                        ),
                                       ],
                                     ),
                                   ],

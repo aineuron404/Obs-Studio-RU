@@ -970,6 +970,10 @@ public final class ObsHost {
         return NdiDiscoveryManager.listOmtMdnsSources();
     }
 
+    public static String listLocalNetworkAddresses(int port, int latencyMs) {
+        return QtObsActivity.listLocalNetworkAddresses(port, latencyMs);
+    }
+
     public static void pickNdiLibrary() {
         Activity activity = getActiveActivity();
         if (activity == null) return;

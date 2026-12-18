@@ -1,0 +1,159 @@
+diff --git a/shared/media-playback/media-playback/decode.c b/shared/media-playback/media-playback/decode.c
+--- a/shared/media-playback/media-playback/decode.c
++++ b/shared/media-playback/media-playback/decode.c
+@@ -28,6 +28,8 @@
+ #include <android/native_window.h>
+ #include <libavcodec/bsf.h>
+ #include <libavutil/display.h>
++#include <libavutil/intreadwrite.h>
++#include <limits.h>
+ #include <math.h>
+ #include <util/platform.h>
+ #include <stdatomic.h>
+@@ -107,6 +109,10 @@
+ 		c->thread_count = 0;
+ #endif
+ 
++#ifdef __ANDROID__
++	if (d->android_alpha_decoder)
++		c->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
++#endif
+ 	ret = avcodec_open2(c, d->codec, NULL);
+ 	if (ret < 0)
+ 		goto fail;
+@@ -891,6 +897,70 @@
+ 	}
+ 	return 0;
+ }
++
++/* Without libvpx, FFmpeg's native VP8/VP9 decoders return only the color
++ * planes. WebM stores a separate bitstream in BlockAdditional (ID 1).
++ * Associate the compressed matte with its color frame across decoder delay. */
++static void android_alpha_init(struct mp_decode *d, enum AVCodecID id)
++{
++	const AVCodec *codec = avcodec_find_decoder(id);
++	if (!codec)
++		return;
++	AVCodecContext *ctx = avcodec_alloc_context3(codec);
++	if (!ctx)
++		return;
++	ctx->thread_count = 1;
++	ctx->width = d->stream->codecpar->width;
++	ctx->height = d->stream->codecpar->height;
++	if (avcodec_open2(ctx, codec, NULL) < 0 || !(d->android_alpha_frame = av_frame_alloc())) {
++		avcodec_free_context(&ctx);
++		return;
++	}
++	d->android_alpha_decoder = ctx;
++}
++
++static void android_alpha_packet(AVPacket *pkt)
++{
++	size_t size = 0;
++	const uint8_t *extra = av_packet_get_side_data(pkt, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, &size);
++	if (!extra || size <= 8 || size > INT_MAX || AV_RB64(extra) != 1 || pkt->opaque_ref)
++		return;
++	size -= 8;
++	pkt->opaque_ref = av_buffer_allocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
++	if (pkt->opaque_ref)
++		memcpy(pkt->opaque_ref->data, extra + 8, size);
++}
++
++static void android_alpha_attach(struct mp_decode *d)
++{
++	AVFrame *color = d->sw_frame;
++	AVFrame *alpha = d->android_alpha_frame;
++	AVBufferRef *ref = color->opaque_ref;
++	if (!ref || ref->size <= AV_INPUT_BUFFER_PADDING_SIZE || ref->size > INT_MAX ||
++	    color->format != AV_PIX_FMT_YUV420P || color->data[3])
++		return;
++	AVPacket pkt = {.buf = ref, .data = ref->data, .size = (int)(ref->size - AV_INPUT_BUFFER_PADDING_SIZE),
++			.pts = color->pts, .dts = AV_NOPTS_VALUE};
++	if (avcodec_send_packet(d->android_alpha_decoder, &pkt) < 0 ||
++	    avcodec_receive_frame(d->android_alpha_decoder, alpha) < 0)
++		return;
++	if (alpha->format != AV_PIX_FMT_YUV420P || alpha->width != color->width ||
++	    alpha->height != color->height || alpha->linesize[0] < color->width)
++		return;
++	AVBufferRef *plane = av_frame_get_plane_buffer(alpha, 0);
++	if (!plane)
++		return;
++	for (int i = 0; i < AV_NUM_DATA_POINTERS; ++i) {
++		if (color->buf[i])
++			continue;
++		if (!(color->buf[i] = av_buffer_ref(plane)))
++			return;
++		color->data[3] = alpha->data[0];
++		color->linesize[3] = alpha->linesize[0];
++		color->format = AV_PIX_FMT_YUVA420P;
++		return;
++	}
++}
+ #endif
+ 
+ bool mp_decode_init(mp_media_t *m, enum AVMediaType type, bool hw)
+@@ -924,6 +994,10 @@
+ 		if (tag && strcmp(tag->value, "1") == 0) {
+ 			char *codec = (id == AV_CODEC_ID_VP8) ? "libvpx" : "libvpx-vp9";
+ 			d->codec = avcodec_find_decoder_by_name(codec);
++#ifdef __ANDROID__
++			if (!d->codec)
++				android_alpha_init(d, id);
++#endif
+ 		}
+ 	}
+ 
+@@ -995,6 +1069,8 @@
+ 	deque_free(&d->packets);
+ 
+ #ifdef __ANDROID__
++	av_frame_free(&d->android_alpha_frame);
++	avcodec_free_context(&d->android_alpha_decoder);
+ 	android_mc_free(d);
+ #endif
+ 	av_packet_free(&d->pkt);
+@@ -1072,6 +1148,10 @@
+ 	}
+ 
+ 	if (ret != 0) {
++#ifdef __ANDROID__
++		if (d->android_alpha_decoder && d->pkt->size)
++			android_alpha_packet(d->pkt);
++#endif
+ 		ret = avcodec_send_packet(d->decoder, d->pkt);
+ 		if (ret != 0 && ret != AVERROR(EAGAIN)) {
+ 			if (ret == AVERROR_EOF)
+@@ -1111,6 +1191,10 @@
+ 		}
+ 	}
+ 
++#ifdef __ANDROID__
++	if (*got_frame && d->android_alpha_decoder)
++		android_alpha_attach(d);
++#endif
+ 	d->frame = d->sw_frame;
+ 	return ret;
+ }
+@@ -1208,6 +1292,10 @@
+ void mp_decode_flush(struct mp_decode *d)
+ {
+ #ifdef __ANDROID__
++	if (d->android_alpha_decoder) {
++		avcodec_flush_buffers(d->android_alpha_decoder);
++		av_frame_unref(d->android_alpha_frame);
++	}
+ 	d->android_bsf_ready = false;
+ 	if (d->android_mc_active && d->android_mc_used) {
+ 		/* Cleanly recreate MediaCodec + BSF on loop/seek so Qualcomm C2
+diff --git a/shared/media-playback/media-playback/decode.h b/shared/media-playback/media-playback/decode.h
+--- a/shared/media-playback/media-playback/decode.h
++++ b/shared/media-playback/media-playback/decode.h
+@@ -66,6 +66,8 @@
+ 	bool packet_pending;
+ 	struct deque packets;
+ #ifdef __ANDROID__
++	AVCodecContext *android_alpha_decoder;
++	AVFrame *android_alpha_frame;
+ 	void *android_mc;
+ 	void *android_bsf;
+ 	void *android_reader;
