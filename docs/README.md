@@ -7,7 +7,10 @@
 - [Licencias y distribución](LICENCIAS.md) — Licenciamiento `GPL-3.0-or-later` de la obra combinada, inventario completo y exclusiones Release.
 - [Base común Android/iOS](PLATAFORMAS-MOVILES.md) — Contrato de medios (`mobile-media-contract.h`) y hoja de ruta multiplataforma.
 
-## 2. Guías de Funciones
+## 2. Guías de Funciones e Informes Recientes
+- [Zero-Copy OES, rotación, WebM alfa y prueba térmica de 10 min (18/12/2026)](HANDOFF-GEMINI-2026-12-18.md) — Resumen de parches `0048`–`0051`, perfil de hilos y resultados térmicos en doble salida.
+- [Verificación multimedia 56/56 (18/12/2026)](VERIFICACION-MULTIMEDIA-2026-12-18.md) — Rotación `0°/90°/180°/270°`, vista previa 9:16 antes de emitir, alfa WebM VP8/VP9, RTMP/RTSP, teclado Flutter y Qt.
+- [Handoff técnico OES y lienzo vertical Flutter (18/12/2026)](HANDOFF-CODEX-2026-12-18.md) y [Plan térmico inicial (18/12/2026)](PLAN-GEMINI-NEON-2026-12-18.md).
 - [Plugins móviles y automatización](PLUGINS-MOVILES-2026-12-17.md) — Director, subtítulos locales, MIDI, shader, monitor de audio, OMT, SRTLA y pantalla negra.
 - [Captura web y consumo en Samsung](OPTIMIZACION-WEB-2026-12-16.md) — Medición conjunta de procesos y comprobación del movimiento recibido por RTMP.
 - [Perfiles móviles y pruebas de rendimiento](PERFILES-MOVILES-2026-12-16.md) — Vista previa, diagnóstico por fuente, controles de una mano y pruebas aisladas.
