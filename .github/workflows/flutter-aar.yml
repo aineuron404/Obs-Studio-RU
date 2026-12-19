@@ -1,0 +1,50 @@
+name: Flutter AAR only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter-aar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.4'
+          channel: stable
+      - name: Show how the project builds its AAR
+        run: grep -n -i "aar" scripts/build-apk.ps1 scripts/common.ps1 || true
+      - name: Build Flutter AAR (arm64 release)
+        working-directory: flutter_ui
+        run: |
+          flutter pub get
+          flutter build aar --release --no-debug --no-profile --target-platform android-arm64
+      - name: Collect libapp.so and assets
+        run: |
+          mkdir -p result/aar
+          flutter --version > result/flutter-version.txt
+          find flutter_ui/build -name '*.aar' | tee result/aar-list.txt
+          for a in $(find flutter_ui/build -name '*.aar'); do
+            if unzip -l "$a" | grep -q 'libapp.so'; then
+              echo "App AAR: $a"
+              unzip -q -o "$a" -d result/aar
+            fi
+          done
+          ls -l result/aar/jni/arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-aar-arm64
+          retention-days: 1
+          path: |
+            result/aar/jni/arm64-v8a/libapp.so
+            result/aar/assets/flutter_assets
+            result/aar-list.txt
+            result/flutter-version.txt
