@@ -526,7 +526,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
             children: [
               Text(
                 isoActive
-                    ? 'ISO-ЗАПИСЬ · ${isoElapsed} с'
+                    ? 'ISO-ЗАПИСЬ · $isoElapsed с'
                     : 'Выберите до 4 источников текущей сцены:',
                 style: TextStyle(
                   color: isoActive ? _p.liveRed : _p.textMuted,
