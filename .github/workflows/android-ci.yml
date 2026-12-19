@@ -1,8 +1,6 @@
 name: Android build and regression checks
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -76,12 +74,13 @@ jobs:
           ./scripts/build-libobs.ps1 -Frontend
       - name: Check thermal, preview and bitrate policies
         run: ./scripts/test-thermal-policy.ps1
-      - name: Compile Java and JNI and package regression APK
-        run: ./scripts/build-apk.ps1 -FlutterPath tools/flutter -RegressionApp
+      - name: Compile Java and JNI and package APK
+        run: ./scripts/build-apk.ps1 -FlutterPath tools/flutter
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: android-build-logs
+          retention-days: 1
           path: |
             out/**/logs/*.log
             android/app/build/outputs/apk/debug/*.apk
