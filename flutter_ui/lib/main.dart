@@ -47,8 +47,8 @@ class ObsTransitionPreset {
 }
 
 const List<ObsTransitionPreset> kObsTransitions = [
-  ObsTransitionPreset('fade_transition', 'Fundido', Icons.gradient_rounded),
-  ObsTransitionPreset('cut_transition', 'Corte', Icons.content_cut_rounded),
+  ObsTransitionPreset('fade_transition', 'Затухание', Icons.gradient_rounded),
+  ObsTransitionPreset('cut_transition', 'Резкая смена', Icons.content_cut_rounded),
   ObsTransitionPreset(
     'android_move_transition',
     'Move Transition',
@@ -56,18 +56,18 @@ const List<ObsTransitionPreset> kObsTransitions = [
   ),
   ObsTransitionPreset(
     'obs_stinger_transition',
-    'Stinger (Video)',
+    'Stinger (видео)',
     Icons.movie_filter_rounded,
   ),
-  ObsTransitionPreset('swipe_transition', 'Deslizamiento', Icons.swipe_rounded),
+  ObsTransitionPreset('swipe_transition', 'Свайп', Icons.swipe_rounded),
   ObsTransitionPreset(
     'slide_transition',
-    'Diapositiva',
+    'Слайд',
     Icons.slideshow_rounded,
   ),
   ObsTransitionPreset(
     'fade_to_color_transition',
-    'Desvanecer a color',
+    'Затухание через цвет',
     Icons.invert_colors_rounded,
   ),
   ObsTransitionPreset(
@@ -222,11 +222,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
         for (final item in <(String,IconData,VoidCallback)>[
-          ('Escenas', Icons.layers_outlined, () => _tabController.animateTo(0)),
-          ('Audio', Icons.graphic_eq, () => _tabController.animateTo(2)),
-          ('Director', Icons.grid_view_rounded, _openDirectorDeck),
-          ('Rendimiento', Icons.speed, _openMobilePerformance),
-          ('Bloquear', Icons.lock_outline, _enterSafeLock),
+          ('Сцены', Icons.layers_outlined, () => _tabController.animateTo(0)),
+          ('Аудио', Icons.graphic_eq, () => _tabController.animateTo(2)),
+          ('Режиссёр', Icons.grid_view_rounded, _openDirectorDeck),
+          ('Производительность', Icons.speed, _openMobilePerformance),
+          ('Блокировка', Icons.lock_outline, _enterSafeLock),
         ])
           IconButton(tooltip: item.$1, onPressed: item.$3, color: _p.text,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -291,7 +291,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       unawaited(_ensureStudioPreviewAttached());
     }
     _syncVuMeterTimer();
-    _showSnack('Pantalla desbloqueada');
+    _showSnack('Экран разблокирован');
   }
 
   Future<void> _updateSafeLockOptions({
@@ -886,7 +886,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _confirmAndSwitchToDesktop() =>
-      _confirmAndSwitchToMode('qt', 'Escritorio (Qt)');
+      _confirmAndSwitchToMode('qt', 'Десктоп (Qt)');
 
   Future<void> _confirmAndSwitchToMode(String targetMode, String label) async {
     final outputs = await _bridge.getMultistream();
@@ -904,23 +904,23 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             vertical: 12,
           ),
           backgroundColor: const Color(0xFF111827),
-          title: const Text('Transmisión o grabación activa'),
+          title: const Text('Идёт трансляция или запись'),
           content: Text(
-            'La interfaz $label corre en un proceso independiente sin Flutter. '
-            'Si cambiás ahora, se detendrá la transmisión/grabación actual.\n\n'
-            '¿Deseás detenerla y abrir $label?',
+            'Интерфейс $label работает в отдельном процессе без Flutter. '
+            'Если переключиться сейчас, текущая трансляция/запись будет остановлена.\n\n'
+            'Остановить её и открыть $label?',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
+              child: const Text('Отмена'),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
                 backgroundColor: const Color(0xFFDC2626),
               ),
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text('Detener e ir a $label'),
+              child: Text('Остановить и перейти к $label'),
             ),
           ],
         ),
@@ -942,7 +942,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       }
       await _bridge.switchToDesktop();
     } catch (error) {
-      _showSnack('No se pudo abrir $label: $error', isError: true);
+      _showSnack('Не удалось открыть $label: $error', isError: true);
       await _ensurePreviewAttached();
     }
   }
@@ -992,19 +992,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         final profile = await showDialog<String>(
           context: context,
           builder: (ctx) => SimpleDialog(
-            title: const Text('Preparar escena'),
+            title: const Text('Подготовить сцену'),
             children: [
               const Padding(
                 padding: EdgeInsets.all(16),
                 child: Text(
-                  '1. Prepara las fuentes. 2. Configura el destino en Emisión. 3. Comprueba el video y el audio antes de iniciar. La cámara usa 720p30; se conserva el lienzo actual.',
+                  '1. Подготовьте источники. 2. Настройте назначение в разделе «Трансляция». 3. Перед запуском проверьте видео и звук. Камера работает в 720p30; текущий холст сохраняется.',
                 ),
               ),
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(ctx, 'camera'),
                 child: const SizedBox(
                   height: 48,
-                  child: Center(child: Text('Crear Cámara + Micrófono')),
+                  child: Center(child: Text('Создать: камера + микрофон')),
                 ),
               ),
               SimpleDialogOption(
@@ -1012,7 +1012,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 child: const SizedBox(
                   height: 48,
                   child: Center(
-                    child: Text('Crear Pantalla + Cámara + Micrófono'),
+                    child: Text('Создать: экран + камера + микрофон'),
                   ),
                 ),
               ),
@@ -1020,12 +1020,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 onPressed: () => Navigator.pop(ctx, 'empty'),
                 child: const SizedBox(
                   height: 48,
-                  child: Center(child: Text('Crear escena vacía')),
+                  child: Center(child: Text('Создать пустую сцену')),
                 ),
               ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancelar'),
+                child: const Text('Отмена'),
               ),
             ],
           ),
@@ -1039,18 +1039,18 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           await _refreshState();
           _showSnack(
             result['ok'] == true
-                ? 'Escena preparada. Revisa los permisos y configura el destino en Emisión.'
-                : (result['error'] as String? ?? 'No se pudo preparar la escena'),
+                ? 'Сцена подготовлена. Проверьте разрешения и настройте назначение в разделе «Трансляция».'
+                : (result['error'] as String? ?? 'Не удалось подготовить сцену'),
             isError: result['ok'] != true,
           );
           return;
         }
       }
       final name = await _showTextPromptDialog(
-        title: 'Nueva escena',
-        labelText: 'Nombre de la escena',
-        initialValue: 'Escena ${_state.scenes.length + 1}',
-        confirmLabel: 'Crear',
+        title: 'Новая сцена',
+        labelText: 'Название сцены',
+        initialValue: 'Сцена ${_state.scenes.length + 1}',
+        confirmLabel: 'Создать',
       );
       if (name != null && name.isNotEmpty) {
         final res = await _bridge.sceneSourceAction({
@@ -1059,7 +1059,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         await _refreshState();
         if (res['ok'] == true) {
-          _showSnack('Escena "${res['name'] ?? name}" creada');
+          _showSnack('Сцена «${res['name'] ?? name}» создана');
         } else if (res['error'] is String) {
           _showSnack(res['error'] as String, isError: true);
         }
@@ -1071,10 +1071,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (currentName.isEmpty) return;
     await _withDockSuspended(() async {
       final next = await _showTextPromptDialog(
-        title: 'Renombrar escena',
-        labelText: 'Nuevo nombre',
+        title: 'Переименовать сцену',
+        labelText: 'Новое название',
         initialValue: currentName,
-        confirmLabel: 'Renombrar',
+        confirmLabel: 'Переименовать',
       );
       if (next != null && next.isNotEmpty && next != currentName) {
         final res = await _bridge.sceneSourceAction({
@@ -1084,7 +1084,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         await _refreshState();
         if (res['ok'] == true) {
-          _showSnack('Escena renombrada a "$next"');
+          _showSnack('Сцена переименована в «$next»');
         } else if (res['error'] is String) {
           _showSnack(res['error'] as String, isError: true);
         }
@@ -1104,19 +1104,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             vertical: 12,
           ),
           title: const Text(
-            'Eliminar escena',
+            'Удалить сцену',
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
-          content: Text('¿Seguro que querés eliminar la escena "$sceneName"?'),
+          content: Text('Точно удалить сцену «$sceneName»?'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
+              child: const Text('Отмена'),
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: _p.liveRed),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Eliminar'),
+              child: const Text('Удалить'),
             ),
           ],
         ),
@@ -1128,7 +1128,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         await _refreshState();
         if (res['ok'] == true) {
-          _showSnack('Escena "$sceneName" eliminada');
+          _showSnack('Сцена «$sceneName» удалена');
         } else if (res['error'] is String) {
           _showSnack(res['error'] as String, isError: true);
         }
@@ -1145,7 +1145,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       );
       await _refreshState();
       if (created != null && created.isNotEmpty && mounted) {
-        _showSnack('Fuente "$created" agregada');
+        _showSnack('Источник «$created» добавлен');
         await showDynamicPropertiesSheet(
           context: context,
           bridge: _bridge,
@@ -1229,7 +1229,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       ? _pcPreviewShot
                       : _pcProgramShot,
                   builder: (_, bytes, _) => (bytes == null || bytes.isEmpty)
-                      ? const Center(child: Text('Vista previa OBS PC...'))
+                      ? const Center(child: Text('Предпросмотр OBS на ПК...'))
                       : Center(
                           child: AspectRatio(
                             aspectRatio: _state.baseH > 0
@@ -1247,7 +1247,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               : ValueListenableBuilder<int?>(
                   valueListenable: _cropPreviewTexture,
                   builder: (_, id, _) => id == null
-                      ? const Center(child: Text('Vista previa no disponible'))
+                      ? const Center(child: Text('Предпросмотр недоступен'))
                       : Center(
                           child: AspectRatio(
                             aspectRatio: _state.baseH > 0
@@ -1468,7 +1468,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     child: ListTile(
       dense: true,
       leading: const Icon(Icons.screen_share),
-      title: const Text('La fuente Pantalla necesita autorización'),
+      title: const Text('Источнику «Экран» нужно разрешение'),
       trailing: TextButton(
         onPressed: _state.screenCaptureStatus == 'requesting'
             ? null
@@ -1477,8 +1477,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               },
         child: Text(
           _state.screenCaptureStatus == 'requesting'
-              ? 'Esperando permiso'
-              : 'Activar pantalla',
+              ? 'Ожидание разрешения'
+              : 'Включить экран',
         ),
       ),
     ),
@@ -1525,7 +1525,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             _statusPill(
               _state.reconnecting
                   ? 'RECON.'
-                  : 'EN VIVO ${_state.streamSec > 0 ? formatDurationHms(_state.streamSec) : ""}'
+                  : 'В ЭФИРЕ ${_state.streamSec > 0 ? formatDurationHms(_state.streamSec) : ""}'
                         .trim(),
               _p.liveRed,
             ),
@@ -1577,7 +1577,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           '${_state.fps.toStringAsFixed(0)} FPS'
                           '${_state.streaming && _state.streamBitrateKbps > 0 ? " · ${_state.streamBitrateKbps.toStringAsFixed(0)}k" : ""}'
                           '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}'
-                          '${_state.ramMb > 0 ? " · OBS ${_state.ramMb} MB RAM" : ""}',
+                          '${_state.ramMb > 0 ? " · OBS ${_state.ramMb} МБ ОЗУ" : ""}',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: _p.textMuted, fontSize: 11.5),
                         ),
@@ -1590,7 +1590,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           else
             const Expanded(
               child: Text(
-                'Iniciando libobs...',
+                'Запуск libobs...',
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: Color(0xFFE5AF24), fontSize: 11.5),
               ),
@@ -1631,7 +1631,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         label: Text(
                           MediaQuery.sizeOf(context).width < 420
                               ? 'Qt'
-                              : 'Escritorio',
+                              : 'Десктоп',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
@@ -1646,7 +1646,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         minWidth: 32,
                         minHeight: 32,
                       ),
-                      tooltip: 'Modo Directo Seguro (Bloquear pantalla)',
+                      tooltip: 'Безопасный режим эфира (блокировка экрана)',
                       onPressed: _enterSafeLock,
                       icon: Icon(
                         Icons.lock_outline_rounded,
@@ -1661,12 +1661,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         minWidth: 32,
                         minHeight: 32,
                       ),
-                      tooltip: 'Rendimiento y modo de una mano',
+                      tooltip: 'Производительность и режим одной руки',
                       onPressed: _openMobilePerformance,
                       icon: Icon(Icons.speed, size: 19, color: _p.primaryLight),
                     ),
                     IconButton(
-                      tooltip: 'Director Deck en Vivo',
+                      tooltip: 'Director Deck (эфир)',
                       onPressed: _openDirectorDeck,
                       icon: Icon(
                         Icons.grid_view_rounded,
@@ -1682,8 +1682,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         minHeight: 32,
                       ),
                       tooltip: _state.pcRemoteMode
-                          ? 'Conectado a OBS de PC (${_state.pcRemoteHost})'
-                          : 'Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)',
+                          ? 'Подключено к OBS на ПК (${_state.pcRemoteHost})'
+                          : 'Подключиться к OBS Studio на ПК (сцены, аудио, фильтры и настройки)',
                       onPressed: _openPcRemoteStudio,
                       icon: Icon(
                         Icons.desktop_windows_rounded,
@@ -1698,7 +1698,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         minWidth: 32,
                         minHeight: 32,
                       ),
-                      tooltip: 'Plugins y automatización',
+                      tooltip: 'Плагины и автоматизация',
                       onPressed: () => _withDockSuspended(() => showMobilePlugins(context,
                         _state.scenes.toList(), _state.audio.map((a) => a.name).toList())),
                       icon: Icon(Icons.extension_outlined, size: 18, color: _p.text),
@@ -1708,7 +1708,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       padding: const EdgeInsets.all(4),
                       constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                       tooltip:
-                          'Herramientas de Producción (Diagnóstico, Replay, ISO, SRT, NDI, HDMI, PTZ)',
+                          'Инструменты производства (диагностика, повтор, ISO, SRT, NDI, HDMI, PTZ)',
                       onPressed: _openProductionTools,
                       icon: Icon(
                         Icons.handyman_rounded,
@@ -1723,7 +1723,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         minWidth: 32,
                         minHeight: 32,
                       ),
-                      tooltip: 'Control Remoto Web / WS v5 (QR)',
+                      tooltip: 'Веб-пульт / WS v5 (QR)',
                       onPressed: _bridge.openWebRemoteQr,
                       icon: Icon(
                         Icons.qr_code_2_rounded,
@@ -1738,7 +1738,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         minWidth: 32,
                         minHeight: 32,
                       ),
-                      tooltip: 'Ajustes',
+                      tooltip: 'Настройки',
                       onPressed: _openFullSettingsDialog,
                       icon: Icon(
                         Icons.settings_rounded,
@@ -1779,14 +1779,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (res == true) {
         await _refreshState();
         _syncPcShotLoop();
-        _showSnack('Conectado a OBS Studio de PC');
+        _showSnack('Подключено к OBS Studio на ПК');
       } else if (res == false) {
         _pcShotLoopActive = false;
         _pcProgramShot.value = null;
         _pcPreviewShot.value = null;
         await _refreshState();
         unawaited(_ensurePreviewAttached());
-        _showSnack('Desconectado de OBS PC · Volviste al celular');
+        _showSnack('Отключено от OBS на ПК · вы вернулись к телефону');
       }
     });
   }
@@ -1870,10 +1870,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           const SizedBox(height: 8),
           Text(
             _state.pcRemoteMode
-                ? 'Recibiendo vista previa HD de OBS PC...'
+                ? 'Получение HD-предпросмотра из OBS на ПК...'
                 : (_state.connected
-                      ? 'Conectando vista previa GPU...'
-                      : 'Cargando motor libobs directo...'),
+                      ? 'Подключение GPU-предпросмотра...'
+                      : 'Загрузка движка libobs...'),
             style: TextStyle(color: _p.textMuted, fontSize: 11.5),
           ),
         ],
@@ -2000,7 +2000,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               textureId: _studioPreviewTextureId ?? _previewTextureId,
               remoteNotifier: _pcPreviewShot,
               label:
-                  'PREVIA · ${_state.previewScene.isNotEmpty ? _state.previewScene : _state.activeScene}',
+                  'ПРЕДПР. · ${_state.previewScene.isNotEmpty ? _state.previewScene : _state.activeScene}',
               badgeColor: _p.primaryLight,
               borderColor: _p.primaryLight,
               borderWidth: 1.5,
@@ -2052,7 +2052,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               textureId: _previewTextureId,
               remoteNotifier: _pcProgramShot,
               label:
-                  'PROGRAMA · ${_state.activeScene.isNotEmpty ? _state.activeScene : "Live"}',
+                  'ПРОГРАММА · ${_state.activeScene.isNotEmpty ? _state.activeScene : "Live"}',
               badgeColor: _p.liveRed,
               borderColor: _state.streaming ? _p.liveRed : _p.borderStrong,
               borderWidth: _state.streaming ? 2 : 1,
@@ -2066,7 +2066,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     return _buildSingleCanvasBox(
       textureId: _previewTextureId,
       remoteNotifier: _pcProgramShot,
-      label: _state.activeScene.isNotEmpty ? _state.activeScene : 'Programa',
+      label: _state.activeScene.isNotEmpty ? _state.activeScene : 'Программа',
       badgeColor: _p.primaryLight,
       borderColor: _state.streaming ? _p.liveRed : _p.borderStrong,
       borderWidth: _state.streaming ? 2 : 1,
@@ -2083,7 +2083,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               index: i,
               assigned: false,
               visible: false,
-              label: 'Sin asignar',
+              label: 'Не назначено',
               uuid: '',
               sourceName: '',
               filePath: '',
@@ -2104,7 +2104,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       child: Row(
         children: [
           Text(
-            'Moscas',
+            'Логотипы',
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
@@ -2239,7 +2239,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             builder: (ctx, setSheet) {
               final stingerName = stingerPath.isNotEmpty
                   ? stingerPath.split('/').last
-                  : 'Sin video Stinger seleccionado';
+                  : 'Видео Stinger не выбрано';
               final mq = MediaQuery.of(ctx);
               final kb = mq.viewInsets.bottom;
               final maxH = (mq.size.height - kb - mq.viewPadding.top - 16)
@@ -2265,7 +2265,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                'Transiciones de escena',
+                                'Переходы между сценами',
                                 style: TextStyle(
                                   fontSize: 15.5,
                                   fontWeight: FontWeight.w800,
@@ -2339,7 +2339,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           if (selectedId == 'obs_stinger_transition') ...[
                             const SizedBox(height: 14),
                             Text(
-                              'Archivo de video Stinger (MP4 / WebM / MOV)',
+                              'Видеофайл Stinger (MP4 / WebM / MOV)',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
@@ -2359,8 +2359,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 icon: const Icon(Icons.movie_rounded, size: 17),
                                 label: Text(
                                   stingerPath.isNotEmpty
-                                      ? 'Video: $stingerName (Cambiar…)'
-                                      : 'Seleccionar video Stinger…',
+                                      ? 'Видео: $stingerName (изменить…)'
+                                      : 'Выбрать видео Stinger…',
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -2369,7 +2369,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             Row(
                               children: [
                                 Text(
-                                  'Punto de transición: ${stingerPoint.round()} ms',
+                                  'Точка перехода: ${stingerPoint.round()} мс',
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: _p.text,
@@ -2392,7 +2392,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             Row(
                               children: [
                                 Text(
-                                  'Duración: ${duration.round()} ms',
+                                  'Длительность: ${duration.round()} мс',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
@@ -2469,14 +2469,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 await _refreshState();
                                 if (res.ok) {
                                   _showSnack(
-                                    'Transición activa: ${_state.transitionName}',
+                                    'Активный переход: ${_state.transitionName}',
                                   );
                                 } else if (res.error.isNotEmpty) {
                                   _showSnack(res.error, isError: true);
                                 }
                               },
                               icon: const Icon(Icons.check_rounded, size: 18),
-                              label: const Text('Aplicar transición'),
+                              label: const Text('Применить переход'),
                             ),
                           ),
                         ],
@@ -2523,7 +2523,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           builder: (ctx, setSheet) {
             final fileLabel = selectedFilePath.isNotEmpty
                 ? selectedFilePath.split('/').last
-                : 'Ningún archivo seleccionado';
+                : 'Файл не выбран';
             final mq = MediaQuery.of(ctx);
             final kb = mq.viewInsets.bottom;
             final maxH = (mq.size.height - kb - mq.viewPadding.top - 16).clamp(
@@ -2550,7 +2550,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              'Mosca global ${slot.index + 1}',
+                              'Общий логотип ${slot.index + 1}',
                               style: const TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w800,
@@ -2568,7 +2568,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   if (ctx.mounted) Navigator.pop(ctx);
                                   await _refreshState();
                                   _showSnack(
-                                    'Mosca ${slot.index + 1} limpiada',
+                                    'Логотип ${slot.index + 1} очищен',
                                   );
                                 },
                                 icon: const Icon(
@@ -2577,7 +2577,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   color: Color(0xFFEF4444),
                                 ),
                                 label: const Text(
-                                  'Quitar',
+                                  'Убрать',
                                   style: TextStyle(color: Color(0xFFEF4444)),
                                 ),
                               ),
@@ -2589,7 +2589,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          'Fuente OBS existente',
+                          'Существующий источник OBS',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -2638,8 +2638,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           icon: const Icon(Icons.image_rounded, size: 18),
                           label: Text(
                             selectedFilePath.isNotEmpty
-                                ? 'Archivo: $fileLabel (Cambiar…)'
-                                : 'Cargar imagen o video (PNG / MP4)…',
+                                ? 'Файл: $fileLabel (изменить…)'
+                                : 'Загрузить изображение или видео (PNG / MP4)…',
                           ),
                         ),
                         const SizedBox(height: 12),
@@ -2647,35 +2647,35 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           title: const Text(
-                            'Visible en Programa',
+                            'Виден в программе',
                             style: TextStyle(fontSize: 13),
                           ),
                           value: visible,
                           onChanged: (v) => setSheet(() => visible = v),
                         ),
                         _bugSlider(
-                          'Centro X',
+                          'Центр X',
                           x,
                           0,
                           100,
                           (v) => setSheet(() => x = v),
                         ),
                         _bugSlider(
-                          'Centro Y',
+                          'Центр Y',
                           y,
                           0,
                           100,
                           (v) => setSheet(() => y = v),
                         ),
                         _bugSlider(
-                          'Ancho',
+                          'Ширина',
                           w,
                           1,
                           100,
                           (v) => setSheet(() => w = v),
                         ),
                         _bugSlider(
-                          'Alto',
+                          'Высота',
                           h,
                           1,
                           100,
@@ -2708,14 +2708,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               await _refreshState();
                               if (res.ok) {
                                 _showSnack(
-                                  'Mosca ${slot.index + 1} guardada (sincronizada con Escritorio)',
+                                  'Логотип ${slot.index + 1} сохранён (синхронизирован с десктопом)',
                                 );
                               } else if (res.error.isNotEmpty) {
                                 _showSnack(res.error, isError: true);
                               }
                             },
                             icon: const Icon(Icons.check_rounded),
-                            label: const Text('Guardar Mosca'),
+                            label: const Text('Сохранить логотип'),
                           ),
                         ),
                       ],
@@ -2785,8 +2785,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             ),
             label: Text(
               anyLive
-                  ? (totalLive > 1 ? 'EN VIVO ($totalLive)' : 'EN VIVO')
-                  : 'Iniciar emisión',
+                  ? (totalLive > 1 ? 'В ЭФИРЕ ($totalLive)' : 'В ЭФИРЕ')
+                  : 'Начать трансляцию',
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
           ),
@@ -2826,7 +2826,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               color: _state.recording ? Colors.white : _p.liveRed,
             ),
             label: Text(
-              _state.recording ? 'Detener grab.' : 'Iniciar grab.',
+              _state.recording ? 'Стоп запись' : 'Начать запись',
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
           ),
@@ -2847,8 +2847,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             ),
           ),
           tooltip: _state.replayActive
-              ? 'Detener Búfer Repetición'
-              : 'Iniciar Búfer Repetición (30s)',
+              ? 'Остановить буфер повтора'
+              : 'Запустить буфер повтора (30 с)',
           onPressed: _state.connected
               ? () async {
                   final res = await _bridge.executeAction({
@@ -2860,8 +2860,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   } else {
                     _showSnack(
                       _state.replayActive
-                          ? 'Búfer de repetición (30s) activo'
-                          : 'Búfer detenido',
+                          ? 'Буфер повтора (30 с) активен'
+                          : 'Буфер остановлен',
                     );
                   }
                 }
@@ -2880,16 +2880,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 borderRadius: BorderRadius.circular(5),
               ),
             ),
-            tooltip: 'Guardar clip instantáneo (30s)',
+            tooltip: 'Сохранить мгновенный клип (30 с)',
             onPressed: () async {
               final res = await _bridge.executeAction({
                 'action': 'save_replay',
               });
               if (res.ok) {
-                _showSnack('Clip de repetición guardado en MP4');
+                _showSnack('Клип повтора сохранён в MP4');
               } else {
                 _showSnack(
-                  res.error.isNotEmpty ? res.error : 'No se pudo guardar clip',
+                  res.error.isNotEmpty ? res.error : 'Не удалось сохранить клип',
                   isError: true,
                 );
               }
@@ -2910,7 +2910,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               borderRadius: BorderRadius.circular(5),
             ),
           ),
-          tooltip: 'Modo Estudio (Doble vista)',
+          tooltip: 'Студийный режим (двойной просмотр)',
           onPressed: _state.connected
               ? () async {
                   await _bridge.executeAction({'action': 'toggle_studio'});
@@ -2953,17 +2953,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 Tab(
                   height: 44,
                   icon: Icon(Icons.grid_view_rounded, size: 16),
-                  text: 'Escenas',
+                  text: 'Сцены',
                 ),
                 Tab(
                   height: 44,
                   icon: Icon(Icons.layers_rounded, size: 16),
-                  text: 'Fuentes',
+                  text: 'Источники',
                 ),
                 Tab(
                   height: 44,
                   icon: Icon(Icons.graphic_eq_rounded, size: 16),
-                  text: 'Audio',
+                  text: 'Аудио',
                 ),
                 Tab(
                   height: 44,
@@ -2973,17 +2973,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 Tab(
                   height: 44,
                   icon: Icon(Icons.language_rounded, size: 16),
-                  text: 'Paneles',
+                  text: 'Панели',
                 ),
                 Tab(
                   height: 44,
                   icon: Icon(Icons.auto_awesome_motion_rounded, size: 16),
-                  text: 'Gráficos',
+                  text: 'Графика',
                 ),
                 Tab(
                   height: 44,
                   icon: Icon(Icons.stay_current_portrait_rounded, size: 16),
-                  text: 'Vertical',
+                  text: 'Вертикаль',
                 ),
               ],
             ),
@@ -3025,7 +3025,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           child: _state.scenes.isEmpty
               ? Center(
                   child: Text(
-                    'Cargando colección de escenas...',
+                    'Загрузка коллекции сцен...',
                     style: TextStyle(color: _p.textMuted),
                   ),
                 )
@@ -3120,12 +3120,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 ),
                 onPressed: _state.connected ? _promptCreateScene : null,
                 icon: Icon(Icons.add_rounded, size: 16, color: _p.primaryLight),
-                label: const Text('Escena', style: TextStyle(fontSize: 11.5)),
+                label: const Text('Сцена', style: TextStyle(fontSize: 11.5)),
               ),
               const SizedBox(width: 6),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: 'Renombrar escena actual',
+                tooltip: 'Переименовать текущую сцену',
                 onPressed: _state.connected && currentTarget.isNotEmpty
                     ? () => _promptRenameScene(currentTarget)
                     : null,
@@ -3137,7 +3137,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: 'Eliminar escena actual',
+                tooltip: 'Удалить текущую сцену',
                 onPressed:
                     _state.connected &&
                         _state.scenes.length > 1 &&
@@ -3180,7 +3180,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   child: Text(
                     _state.sceneCollection.isNotEmpty
                         ? _state.sceneCollection
-                        : 'Colección',
+                        : 'Коллекция',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11),
@@ -3201,7 +3201,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           child: _state.sources.isEmpty
               ? Center(
                   child: Text(
-                    'No hay fuentes en esta escena',
+                    'В этой сцене нет источников',
                     style: TextStyle(color: _p.textMuted),
                   ),
                 )
@@ -3235,7 +3235,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         children: [
                           IconButton(
                             visualDensity: VisualDensity.compact,
-                            tooltip: src.visible ? 'Ocultar' : 'Mostrar',
+                            tooltip: src.visible ? 'Скрыть' : 'Показать',
                             onPressed: () async {
                               await _bridge.executeAction({
                                 'action': 'set_source_visible',
@@ -3294,8 +3294,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           IconButton(
                             visualDensity: VisualDensity.compact,
                             tooltip: src.locked
-                                ? 'Desbloquear posición'
-                                : 'Bloquear posición',
+                                ? 'Разблокировать позицию'
+                                : 'Заблокировать позицию',
                             onPressed: () async {
                               await _bridge.sceneSourceAction({
                                 'action': 'set_source_locked',
@@ -3316,7 +3316,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           ),
                           IconButton(
                             visualDensity: VisualDensity.compact,
-                            tooltip: 'Propiedades',
+                            tooltip: 'Свойства',
                             onPressed: () => _withDockSuspended(() async {
                               await showDynamicPropertiesSheet(
                                 context: context,
@@ -3334,7 +3334,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           ),
                           IconButton(
                             visualDensity: VisualDensity.compact,
-                            tooltip: 'Filtros',
+                            tooltip: 'Фильтры',
                             onPressed: () => _withDockSuspended(() async {
                               await showSourceFiltersSheet(
                                 context: context,
@@ -3380,19 +3380,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             itemBuilder: (_) => const [
                               PopupMenuItem(
                                 value: 'up',
-                                child: Text('Subir capa'),
+                                child: Text('Поднять слой'),
                               ),
                               PopupMenuItem(
                                 value: 'down',
-                                child: Text('Bajar capa'),
+                                child: Text('Опустить слой'),
                               ),
                               PopupMenuItem(
                                 value: 'fit',
-                                child: Text('Ajustar a la pantalla'),
+                                child: Text('По размеру экрана'),
                               ),
                               PopupMenuItem(
                                 value: 'remove',
-                                child: Text('Quitar de la escena'),
+                                child: Text('Убрать из сцены'),
                               ),
                             ],
                           ),
@@ -3426,7 +3426,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     color: _p.primaryLight,
                   ),
                   label: const Text(
-                    'Agregar fuente',
+                    'Добавить источник',
                     style: TextStyle(fontSize: 12),
                   ),
                 ),
@@ -3442,7 +3442,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (_state.audio.isEmpty) {
       return const Center(
         child: Text(
-          'No hay pistas de audio activas',
+          'Нет активных аудиодорожек',
           style: TextStyle(color: Color(0xFF94A3B8)),
         ),
       );
@@ -3496,7 +3496,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: 'Audio avanzado (Monitor / Sync / Balance)',
+                    tooltip: 'Расширенный звук (монитор / синхронизация / баланс)',
                     onPressed: () => _withDockSuspended(() async {
                       await showAdvancedAudioSheet(
                         context: context,
@@ -3514,7 +3514,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: 'Filtros de audio',
+                    tooltip: 'Аудиофильтры',
                     onPressed: () => _withDockSuspended(() async {
                       await showSourceFiltersSheet(
                         context: context,
@@ -3532,7 +3532,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: ch.muted ? 'Activar audio' : 'Silenciar',
+                    tooltip: ch.muted ? 'Включить звук' : 'Отключить звук',
                     onPressed: () async {
                       await _bridge.executeAction({
                         'action': 'set_mute',
@@ -3608,31 +3608,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Widget _buildVtuberTab() {
     const gestures = [
-      ('wave', 'Saludar', Icons.waving_hand_rounded),
-      ('happy', 'Feliz', Icons.sentiment_very_satisfied_rounded),
-      ('peace', 'Victoria', Icons.emoji_emotions_rounded),
-      ('clap', 'Aplaudir', Icons.celebration_rounded),
-      ('think', 'Pensar', Icons.psychology_rounded),
-      ('dance', 'Bailar', Icons.music_note_rounded),
+      ('wave', 'Приветствие', Icons.waving_hand_rounded),
+      ('happy', 'Радость', Icons.sentiment_very_satisfied_rounded),
+      ('peace', 'Победа', Icons.emoji_emotions_rounded),
+      ('clap', 'Аплодисменты', Icons.celebration_rounded),
+      ('think', 'Задумчивость', Icons.psychology_rounded),
+      ('dance', 'Танец', Icons.music_note_rounded),
     ];
     const exprs = [
-      ('happy', 'Brillos'),
-      ('star', 'Estrellas'),
-      ('gloom', 'Gloom'),
-      ('cry', 'Lágrimas'),
-      ('coat', 'Capa'),
+      ('happy', 'Блики'),
+      ('star', 'Звёзды'),
+      ('gloom', 'Мрак'),
+      ('cry', 'Слёзы'),
+      ('coat', 'Накидка'),
     ];
     const framings = [
-      ('full', 'Completo'),
-      ('bust', 'Busto'),
-      ('closeup', 'Primer Plano'),
+      ('full', 'Полный рост'),
+      ('bust', 'По грудь'),
+      ('closeup', 'Крупный план'),
     ];
 
     return ListView(
       padding: const EdgeInsets.all(10),
       children: [
         const Text(
-          'Gestos rápidos (1 toque)',
+          'Быстрые жесты (1 касание)',
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w700,
@@ -3670,7 +3670,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         ),
         const SizedBox(height: 12),
         const Text(
-          'Expresiones Live2D (Toggle)',
+          'Выражения Live2D (переключатель)',
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w700,
@@ -3703,7 +3703,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             }),
             ActionChip(
               avatar: const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Neutral', style: TextStyle(fontSize: 12)),
+              label: const Text('Нейтральное', style: TextStyle(fontSize: 12)),
               backgroundColor: const Color(0xFF334155),
               onPressed: () async {
                 setState(() {
@@ -3719,7 +3719,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         ),
         const SizedBox(height: 12),
         const Text(
-          'Encuadre de cámara VTuber',
+          'Кадрирование камеры VTuber',
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w700,
@@ -3741,7 +3741,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   onPressed: () async {
                     await _bridge.setVtuberFraming(f.$1);
-                    _showSnack('Encuadre: ${f.$2}');
+                    _showSnack('Кадр: ${f.$2}');
                   },
                   child: Text(f.$2, style: const TextStyle(fontSize: 11.5)),
                 ),
@@ -3789,7 +3789,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     color: _p.primaryLight,
                   ),
                   label: const Text(
-                    'Volver',
+                    'Назад',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
@@ -3836,7 +3836,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           color: _p.primaryLight,
                         ),
                         label: Text(
-                          'Nuevo',
+                          'Новый',
                           style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
@@ -3865,21 +3865,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               children: [
                 IconButton(
                   visualDensity: VisualDensity.compact,
-                  tooltip: 'Atrás',
+                  tooltip: 'Назад',
                   onPressed: () =>
                       _bridge.browserDockNavigate(active.nativeId, 1),
                   icon: const Icon(Icons.arrow_back_rounded, size: 18),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
-                  tooltip: 'Adelante',
+                  tooltip: 'Вперёд',
                   onPressed: () =>
                       _bridge.browserDockNavigate(active.nativeId, 2),
                   icon: const Icon(Icons.arrow_forward_rounded, size: 18),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
-                  tooltip: 'Recargar',
+                  tooltip: 'Обновить',
                   onPressed: () =>
                       _bridge.browserDockNavigate(active.nativeId, 0),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -3895,12 +3895,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       await _bridge.browserDockNavigate(active.nativeId, 3);
                     } else if (mounted) {
                       setState(() => active.desktop = !active.desktop);
-                      _showSnack('No se pudo guardar el modo del panel.',
+                      _showSnack('Не удалось сохранить режим панели.',
                           isError: true);
                     }
                   },
                   child: Text(
-                    active.desktop ? 'PC' : 'Móvil',
+                    active.desktop ? 'PC' : 'Мобильный',
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w800,
@@ -3911,13 +3911,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 const Spacer(),
                 IconButton(
                   visualDensity: VisualDensity.compact,
-                  tooltip: 'Editar panel',
+                  tooltip: 'Изменить панель',
                   onPressed: () => _openBrowserDockEditor(_selectedDockIndex),
                   icon: const Icon(Icons.edit_rounded, size: 17),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
-                  tooltip: _dockExpanded ? 'Reducir' : 'Pantalla completa',
+                  tooltip: _dockExpanded ? 'Свернуть' : 'Во весь экран',
                   onPressed: () => _setDockExpanded(!_dockExpanded),
                   icon: Icon(
                     _dockExpanded
@@ -3939,7 +3939,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               // The native view covers this slot. An indeterminate progress
               // indicator here keeps Flutter rasterizing behind it forever.
               child: const Text(
-                'Panel de navegador',
+                'Панель браузера',
                 style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
               ),
             ),
@@ -3959,7 +3959,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ),
                     const SizedBox(height: 10),
                     const Text(
-                      'No tenés paneles de navegador guardados',
+                      'Нет сохранённых панелей браузера',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
@@ -3967,7 +3967,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Agregá YouTube Studio, Facebook, Twitch o tu chat (sincronizados con Escritorio y con motor Firefox GeckoView).',
+                      'Добавьте YouTube Studio, Facebook, Twitch или свой чат (синхронизируются с десктопом и работают на движке Firefox GeckoView).',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                     ),
@@ -3975,7 +3975,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     FilledButton.icon(
                       onPressed: () => _openBrowserDockEditor(null),
                       icon: const Icon(Icons.add_rounded),
-                      label: const Text('Agregar panel navegador'),
+                      label: const Text('Добавить панель браузера'),
                     ),
                   ],
                 ),
@@ -4035,8 +4035,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               const SizedBox(width: 8),
                               Text(
                                 existing == null
-                                    ? 'Nuevo panel navegador'
-                                    : 'Editar panel navegador',
+                                    ? 'Новая панель браузера'
+                                    : 'Изменить панель браузера',
                                 style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w800,
@@ -4055,7 +4055,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       if (ctx.mounted) {
                                         setSheet(() {
                                           saving = false;
-                                          saveError = 'No se pudo eliminar el panel.';
+                                          saveError = 'Не удалось удалить панель.';
                                         });
                                       }
                                       return;
@@ -4074,7 +4074,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                     });
                                     await _bridge.browserDockDestroy(delId);
                                     if (ctx.mounted) Navigator.pop(ctx);
-                                    _showSnack('Panel eliminado');
+                                    _showSnack('Панель удалена');
                                   },
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,
@@ -4082,7 +4082,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                     color: Color(0xFFEF4444),
                                   ),
                                   label: const Text(
-                                    'Eliminar',
+                                    'Удалить',
                                     style: TextStyle(color: Color(0xFFEF4444)),
                                   ),
                                 ),
@@ -4097,7 +4097,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             controller: titleCtrl,
                             decoration: InputDecoration(
                               labelText:
-                                  'Nombre del panel (ej. YouTube, Chat, Facebook)',
+                                  'Название панели (напр. YouTube, Чат, Facebook)',
                               filled: true,
                               fillColor: const Color(0xFF0B1220),
                               border: OutlineInputBorder(
@@ -4111,7 +4111,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             controller: urlCtrl,
                             keyboardType: TextInputType.url,
                             decoration: InputDecoration(
-                              labelText: 'URL (ej. https://studio.youtube.com)',
+                              labelText: 'URL (напр. https://studio.youtube.com)',
                               filled: true,
                               fillColor: const Color(0xFF0B1220),
                               border: OutlineInputBorder(
@@ -4125,11 +4125,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             title: const Text(
-                              'Modo Escritorio (PC)',
+                              'Версия для ПК',
                               style: TextStyle(fontSize: 13),
                             ),
                             subtitle: const Text(
-                              'Recomendado para YouTube Studio y paneles web',
+                              'Рекомендуется для YouTube Studio и веб-панелей',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: Color(0xFF94A3B8),
@@ -4149,7 +4149,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 final u = urlCtrl.text.trim();
                                 if (t.isEmpty || u.isEmpty) {
                                   _showSnack(
-                                    'Completa nombre y URL',
+                                    'Укажите название и URL',
                                     isError: true,
                                   );
                                   return;
@@ -4175,7 +4175,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   if (ctx.mounted) {
                                     setSheet(() {
                                       saving = false;
-                                      saveError = 'No se pudo guardar el panel.';
+                                      saveError = 'Не удалось сохранить панель.';
                                     });
                                   }
                                   return;
@@ -4190,10 +4190,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   );
                                 }
                                 if (ctx.mounted) Navigator.pop(ctx);
-                                _showSnack('Panel guardado para Flutter y Qt');
+                                _showSnack('Панель сохранена для Flutter и Qt');
                               },
                               icon: const Icon(Icons.check_rounded),
-                              label: const Text('Guardar panel'),
+                              label: const Text('Сохранить панель'),
                             ),
                           ),
                         ],
@@ -4298,8 +4298,8 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
       SnackBar(
         content: Text(
           ok
-              ? 'Ajustes guardados en el perfil OBS'
-              : 'Error al guardar ajustes',
+              ? 'Настройки сохранены в профиле OBS'
+              : 'Ошибка сохранения настроек',
         ),
         backgroundColor: ok ? const Color(0xFF065F46) : const Color(0xFF991B1B),
       ),
@@ -4342,8 +4342,8 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             Expanded(
               child: Text(
                 widget.state.pcRemoteMode
-                    ? 'Ajustes OBS PC (${widget.state.pcRemoteHost})'
-                    : 'Ajustes de OBS Studio',
+                    ? 'Настройки OBS на ПК (${widget.state.pcRemoteHost})'
+                    : 'Настройки OBS Studio',
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               ),
@@ -4356,7 +4356,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             child: FilledButton.icon(
               onPressed: _saving ? null : _saveAll,
               icon: const Icon(Icons.save_rounded, size: 16),
-              label: Text(_saving ? 'Guardando...' : 'Aplicar'),
+              label: Text(_saving ? 'Сохранение...' : 'Применить'),
             ),
           ),
         ],
@@ -4366,15 +4366,15 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           labelColor: const Color(0xFF38BDF8),
           unselectedLabelColor: const Color(0xFF94A3B8),
           tabs: const [
-            Tab(icon: Icon(Icons.sensors_rounded, size: 18), text: 'Emisión'),
-            Tab(icon: Icon(Icons.tune_rounded, size: 18), text: 'Salida'),
+            Tab(icon: Icon(Icons.sensors_rounded, size: 18), text: 'Трансляция'),
+            Tab(icon: Icon(Icons.tune_rounded, size: 18), text: 'Вывод'),
             Tab(
               icon: Icon(Icons.aspect_ratio_rounded, size: 18),
-              text: 'Video',
+              text: 'Видео',
             ),
             Tab(
               icon: Icon(Icons.settings_applications_rounded, size: 18),
-              text: 'Audio / App',
+              text: 'Аудио / Приложение',
             ),
           ],
         ),
@@ -4396,7 +4396,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
       padding: const EdgeInsets.all(16),
       children: [
         const Text(
-          'Plataforma de transmisión',
+          'Платформа трансляции',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4444,7 +4444,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         TextField(
           controller: _serverCtrl,
           decoration: InputDecoration(
-            labelText: 'Servidor (RTMP / RTMPS / SRT / RIST / WHIP)',
+            labelText: 'Сервер (RTMP / RTMPS / SRT / RIST / WHIP)',
             hintText: presetForId(_cfg.platform).serverHint,
             filled: true,
             fillColor: const Color(0xFF131B2B),
@@ -4456,7 +4456,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           controller: _keyCtrl,
           obscureText: _obscureKey,
           decoration: InputDecoration(
-            labelText: 'Clave de transmisión (Stream Key)',
+            labelText: 'Ключ трансляции (Stream Key)',
             filled: true,
             fillColor: const Color(0xFF131B2B),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -4473,8 +4473,8 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         const SizedBox(height: 12),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Reconexión automática'),
-          subtitle: const Text('Reintenta automáticamente si cae la red'),
+          title: const Text('Автопереподключение'),
+          subtitle: const Text('Повторяет попытку автоматически при потере сети'),
           value: _cfg.reconnect,
           onChanged: (v) => setState(() => _cfg.reconnect = v),
         ),
@@ -4487,7 +4487,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
       padding: const EdgeInsets.all(16),
       children: [
         const Text(
-          'Codificador de video por hardware',
+          'Аппаратный видеокодер',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4517,7 +4517,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         Row(
           children: [
             const Text(
-              'Bitrate de video',
+              'Битрейт видео',
               style: TextStyle(fontWeight: FontWeight.w700),
             ),
             const Spacer(),
@@ -4540,7 +4540,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const SizedBox(height: 12),
         const Text(
-          'Bitrate de audio (AAC)',
+          'Битрейт аудио (AAC)',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4560,7 +4560,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const SizedBox(height: 18),
         const Text(
-          'Formato de grabación',
+          'Формат записи',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4570,7 +4570,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         const SizedBox(height: 8),
         SegmentedButton<String>(
           segments: const [
-            ButtonSegment(value: 'mp4', label: Text('MP4 Híbrido')),
+            ButtonSegment(value: 'mp4', label: Text('Гибридный MP4')),
             ButtonSegment(value: 'mov', label: Text('MOV')),
             ButtonSegment(value: 'flv', label: Text('FLV')),
             ButtonSegment(value: 'mkv', label: Text('MKV')),
@@ -4585,7 +4585,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const SizedBox(height: 14),
         const Text(
-          'Pistas de audio de la grabación',
+          'Аудиодорожки записи',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4601,7 +4601,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
               FilterChip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  'Pista ${i + 1}',
+                  'Дорожка ${i + 1}',
                   style: const TextStyle(fontSize: 11),
                 ),
                 selected: (_cfg.recTracks & (1 << i)) != 0,
@@ -4621,17 +4621,17 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         const SizedBox(height: 4),
         Text(
           _cfg.recFormat == 'flv'
-              ? 'FLV solo admite la Pista 1.'
-              : 'Activa varias pistas para grabar mezclas independientes. Asigna las fuentes desde Audio > Audio avanzado.',
+              ? 'FLV поддерживает только дорожку 1.'
+              : 'Включите несколько дорожек для записи независимых миксов. Назначайте источники в разделе «Аудио» → «Расширенный звук».',
           style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
         ),
         const SizedBox(height: 14),
         TextField(
           controller: _recPathCtrl,
           decoration: InputDecoration(
-            labelText: 'Carpeta de grabaciones',
+            labelText: 'Папка записей',
             suffixIcon: IconButton(
-              tooltip: 'Elegir carpeta',
+              tooltip: 'Выбрать папку',
               icon: const Icon(Icons.folder_open),
               onPressed: () async {
                 final path = await widget.bridge.pickRecordingDirectory();
@@ -4651,10 +4651,10 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
 
   Widget _buildVideoTab() {
     const resolutions = [
-      (1920, 1080, '1080p Horizontal (1920×1080)'),
-      (1280, 720, '720p Horizontal (1280×720)'),
-      (1080, 1920, '1080p Vertical (1080×1920)'),
-      (720, 1280, '720p Vertical (720×1280)'),
+      (1920, 1080, '1080p горизонтально (1920×1080)'),
+      (1280, 720, '720p горизонтально (1280×720)'),
+      (1080, 1920, '1080p вертикально (1080×1920)'),
+      (720, 1280, '720p вертикально (720×1280)'),
     ];
     final locked = widget.state.streaming || widget.state.recording;
     final renderer = _cfg.graphicsRenderer.trim();
@@ -4664,7 +4664,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
       children: [
         if (Theme.of(context).platform == TargetPlatform.android) ...[
           const Text(
-            'Controlador gráfico activo',
+            'Активный графический драйвер',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w700,
@@ -4672,7 +4672,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             ),
           ),
           const SizedBox(height: 4),
-          Text(renderer.isEmpty ? 'Sin datos del motor gráfico' : renderer),
+          Text(renderer.isEmpty ? 'Нет данных графического движка' : renderer),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
@@ -4685,17 +4685,17 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text(
-                            'No se pudo abrir el selector de controlador gráfico.',
+                            'Не удалось открыть выбор графического драйвера.',
                           ),
                         ),
                       );
                     },
               icon: const Icon(Icons.settings_rounded, size: 17),
-              label: const Text('Cambiar controlador gráfico'),
+              label: const Text('Сменить графический драйвер'),
             ),
           ),
           const Text(
-            'OBS se reinicia para aplicar el controlador seleccionado.',
+            'OBS перезапустится, чтобы применить выбранный драйвер.',
             style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
           ),
           const Divider(height: 24),
@@ -4710,12 +4710,12 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
               border: Border.all(color: const Color(0xFFF59E0B)),
             ),
             child: const Text(
-              'Detené la transmisión/grabación para aplicar cambios de resolución o FPS en vivo.',
+              'Остановите трансляцию/запись, чтобы применить изменения разрешения или FPS.',
               style: TextStyle(fontSize: 12, color: Color(0xFFFDE68A)),
             ),
           ),
         const Text(
-          'Resolución de lienzo (Base)',
+          'Разрешение холста (базовое)',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4741,7 +4741,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         }),
         const Divider(height: 24),
         const Text(
-          'Resolución de salida (Stream / Grabación)',
+          'Разрешение вывода (трансляция / запись)',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4767,7 +4767,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         }),
         const Divider(height: 24),
         const Text(
-          'Fotogramas por segundo (FPS)',
+          'Кадров в секунду (FPS)',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4793,7 +4793,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
       children: [
         if (widget.state.pcRemoteMode && _cfg.profiles.isNotEmpty) ...[
           const Text(
-            'Perfil activo en OBS Studio de PC',
+            'Активный профиль в OBS Studio на ПК',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w700,
@@ -4816,7 +4816,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           const Divider(height: 28),
         ],
         const Text(
-          'Frecuencia de muestreo de audio',
+          'Частота дискретизации звука',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4834,7 +4834,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const SizedBox(height: 16),
         const Text(
-          'Canales de audio',
+          'Аудиоканалы',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4844,7 +4844,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         const SizedBox(height: 8),
         SegmentedButton<String>(
           segments: const [
-            ButtonSegment(value: 'Stereo', label: Text('Estéreo')),
+            ButtonSegment(value: 'Stereo', label: Text('Стерео')),
             ButtonSegment(value: 'Mono', label: Text('Mono')),
           ],
           selected: {_cfg.channels == 'Mono' ? 'Mono' : 'Stereo'},
@@ -4861,7 +4861,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const SizedBox(height: 4),
         const Text(
-          'Instala el runtime ARM64 para recibir fuentes NDI por red. Selecciona libndi.so o un ZIP, AAR o APK que la incluya.',
+          'Установите среду ARM64 для приёма NDI-источников по сети. Выберите libndi.so либо ZIP, AAR или APK, в которых она есть.',
           style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
         ),
         const SizedBox(height: 8),
@@ -4874,11 +4874,11 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.install_mobile_rounded),
-          label: Text(_ndiBusy ? 'Instalando NDI…' : 'Instalar runtime NDI'),
+          label: Text(_ndiBusy ? 'Установка NDI…' : 'Установить среду NDI'),
         ),
         const Divider(height: 28),
         Text(
-          'Tema de OBS Studio (sincronizado con Escritorio)',
+          'Тема OBS Studio (синхронизируется с десктопом)',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4948,7 +4948,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         ),
         const Divider(height: 28),
         const Text(
-          'Interfaz predeterminada al abrir OBS',
+          'Интерфейс по умолчанию при запуске OBS',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -4979,7 +4979,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             await widget.onOpenSafeLock();
           },
           icon: const Icon(Icons.lock_outline_rounded),
-          label: const Text('Modo Directo Seguro (Bloquear pantalla)'),
+          label: const Text('Безопасный режим эфира (блокировка экрана)'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
@@ -4990,33 +4990,33 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           icon: const Icon(Icons.desktop_windows_rounded),
           label: Text(
             widget.state.pcRemoteMode
-                ? 'Conexión OBS Studio de PC (${widget.state.pcRemoteHost})'
-                : 'Conectar a OBS Studio de PC (Wi-Fi)',
+                ? 'Подключение к OBS Studio на ПК (${widget.state.pcRemoteHost})'
+                : 'Подключиться к OBS Studio на ПК (Wi-Fi)',
           ),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: widget.bridge.openWebRemoteQr,
           icon: const Icon(Icons.qr_code_2_rounded),
-          label: const Text('Control Remoto Web (QR Wi-Fi)'),
+          label: const Text('Веб-пульт (QR, Wi-Fi)'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: widget.bridge.toggleFloatingOverlay,
           icon: const Icon(Icons.picture_in_picture_alt_rounded),
-          label: const Text('Mostrar / ocultar Overlay Flotante'),
+          label: const Text('Показать / скрыть плавающий оверлей'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: widget.bridge.openFloatingChat,
           icon: const Icon(Icons.chat_bubble_outline_rounded),
-          label: const Text('Chat Flotante (Modo Gaming)'),
+          label: const Text('Плавающий чат (игровой режим)'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: () => widget.bridge.openPictureInPicture(mode: 0),
           icon: const Icon(Icons.picture_in_picture_rounded),
-          label: const Text('Vista Flotante PiP (Programa / Cámara)'),
+          label: const Text('Плавающее окно PiP (программа / камера)'),
         ),
         const SizedBox(height: 12),
         if (widget.hasDesktopFallback)
@@ -5027,7 +5027,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             },
             icon: const Icon(Icons.desktop_windows_rounded),
             label: const Text(
-              'Cambiar ahora a modo Escritorio (Qt independiente)',
+              'Переключиться на десктопный режим (отдельный Qt)',
             ),
           ),
         const SizedBox(height: 18),
@@ -5042,7 +5042,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Estado del motor (Proceso independiente)',
+                'Состояние движка (отдельный процесс)',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 12.5,
@@ -5051,16 +5051,16 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
               ),
               const SizedBox(height: 6),
               Text(
-                'Arquitectura: libobs directo (Qt6 apagado · 0 MB Qt)',
+                'Архитектура: прямой libobs (Qt6 выключен · 0 МБ Qt)',
                 style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
               ),
               Text(
-                'FPS activos: ${widget.state.fps.toStringAsFixed(1)} · Render: ${widget.state.renderMs.toStringAsFixed(1)} ms',
+                'Активные FPS: ${widget.state.fps.toStringAsFixed(1)} · Рендер: ${widget.state.renderMs.toStringAsFixed(1)} мс',
                 style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
               ),
               if (widget.state.tempC > 0 || widget.state.ramMb > 0)
                 Text(
-                  'Temp: ${widget.state.tempC.toStringAsFixed(1)} °C · Batería: ${widget.state.battery}% · RAM: ${widget.state.ramMb} MB',
+                  'Темп.: ${widget.state.tempC.toStringAsFixed(1)} °C · Батарея: ${widget.state.battery}% · ОЗУ: ${widget.state.ramMb} МБ',
                   style: const TextStyle(
                     fontSize: 12,
                     color: Color(0xFFFBBF24),
@@ -5199,25 +5199,25 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
     final Color badgeColor;
     if (anyLive && rec) {
       badgeText = totalLive > 1
-          ? '● EN VIVO ×$totalLive  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA'
-          : '● EN VIVO  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA';
+          ? '● В ЭФИРЕ ×$totalLive  ·  ● ЗАПИСЬ  ·  ЭКРАН ЗАБЛОКИРОВАН'
+          : '● В ЭФИРЕ  ·  ● ЗАПИСЬ  ·  ЭКРАН ЗАБЛОКИРОВАН';
       badgeColor = const Color(0xFFF87171);
     } else if (anyLive) {
       badgeText = totalLive > 1
-          ? '● EN VIVO ×$totalLive  ·  PANTALLA BLOQUEADA'
-          : '● EN VIVO  ·  PANTALLA BLOQUEADA';
+          ? '● В ЭФИРЕ ×$totalLive  ·  ЭКРАН ЗАБЛОКИРОВАН'
+          : '● В ЭФИРЕ  ·  ЭКРАН ЗАБЛОКИРОВАН';
       badgeColor = const Color(0xFFF87171);
     } else if (rec) {
-      badgeText = '● GRABANDO  ·  PANTALLA BLOQUEADA';
+      badgeText = '● ЗАПИСЬ  ·  ЭКРАН ЗАБЛОКИРОВАН';
       badgeColor = const Color(0xFFFBBF24);
     } else {
-      badgeText = 'MODO DIRECTO SEGURO  ·  TOQUES BLOQUEADOS';
+      badgeText = 'БЕЗОПАСНЫЙ РЕЖИМ ЭФИРА  ·  КАСАНИЯ ЗАБЛОКИРОВАНЫ';
       badgeColor = const Color(0xFF60A5FA);
     }
 
     if (_blackout) {
       return Semantics(
-        label: 'Toca para mostrar los controles de bloqueo',
+        label: 'Коснитесь, чтобы показать элементы блокировки',
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
@@ -5234,10 +5234,10 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
 
     final healthParts = <String>[if (st.appVersion.isNotEmpty) st.appVersion];
     if (st.battery >= 0) {
-      healthParts.add('Batería: ${st.battery}%${st.charging ? "+" : ""}');
+      healthParts.add('Батарея: ${st.battery}%${st.charging ? "+" : ""}');
     }
     if (st.tempC > 0) {
-      healthParts.add('Temp: ${st.tempC.toStringAsFixed(1)} °C');
+      healthParts.add('Темп.: ${st.tempC.toStringAsFixed(1)} °C');
     }
     if (st.fps > 0) {
       healthParts.add('${st.fps.round()} FPS');
@@ -5306,7 +5306,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                           children: [
                             if (st.streaming)
                               _lockTimerChip(
-                                'EN VIVO ${formatDurationHms(st.streamSec)}',
+                                'В ЭФИРЕ ${formatDurationHms(st.streamSec)}',
                                 const Color(0xFFF87171),
                                 textAlpha,
                               ),
@@ -5322,7 +5322,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                       if (st.activeScene.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         Text(
-                          'Escena activa: ${st.activeScene}',
+                          'Активная сцена: ${st.activeScene}',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: const Color(
@@ -5375,7 +5375,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                               onChanged: (v) =>
                                   widget.onPausePreviewChanged(v ?? true),
                               title: Text(
-                                'Pausar vista previa principal',
+                                'Приостановить основной предпросмотр',
                                 style: TextStyle(
                                   color: const Color(
                                     0xFFE2E8F0,
@@ -5385,7 +5385,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                 ),
                               ),
                               subtitle: Text(
-                                'Ahorra GPU, batería y calor (emisión y grabación siguen activas)',
+                                'Экономит GPU, батарею и снижает нагрев (трансляция и запись продолжаются)',
                                 style: TextStyle(
                                   color: const Color(
                                     0xFF94A3B8,
@@ -5402,7 +5402,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                 setState(() => _blackout = true);
                               },
                               icon: const Icon(Icons.brightness_1),
-                              label: const Text('Pantalla negra · toca para volver'),
+                              label: const Text('Чёрный экран · коснитесь, чтобы вернуться'),
                             ),
                             CheckboxListTile(
                               dense: true,
@@ -5414,7 +5414,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                               onChanged: (v) =>
                                   widget.onDimScreenChanged(v ?? true),
                               title: Text(
-                                'Atenuar brillo al mínimo (OLED negro)',
+                                'Снизить яркость до минимума (чёрный OLED)',
                                 style: TextStyle(
                                   color: const Color(
                                     0xFFE2E8F0,
@@ -5424,7 +5424,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                 ),
                               ),
                               subtitle: Text(
-                                'Ideal para eventos largos en trípode o bolsillo',
+                                'Подходит для долгих событий на штативе или в кармане',
                                 style: TextStyle(
                                   color: const Color(
                                     0xFF94A3B8,
@@ -5499,8 +5499,8 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                       Flexible(
                                         child: Text(
                                           _holding
-                                              ? 'Manteniendo... soltá para cancelar'
-                                              : 'Mantener pulsado 1.2 s para desbloquear',
+                                              ? 'Удерживайте... отпустите, чтобы отменить'
+                                              : 'Удерживайте 1,2 с для разблокировки',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
