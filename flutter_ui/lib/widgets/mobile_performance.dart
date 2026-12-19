@@ -23,9 +23,9 @@ class MobilePerformanceSheet extends StatefulWidget {
 class _MobilePerformanceState extends State<MobilePerformanceSheet>
     with WidgetsBindingObserver {
   static const names = {
-    'AUTO': 'Automático',
-    'ECO': 'Eco',
-    'BALANCED': 'Equilibrado',
+    'AUTO': 'Авто',
+    'ECO': 'Эко',
+    'BALANCED': 'Сбалансированный',
     'PRO': 'Pro',
   };
   late bool oneHand = widget.oneHand;
@@ -68,7 +68,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
       });
     } catch (_) {
       if (mounted && generation == id) {
-        setState(() => error = 'No se pudo leer el motor local.');
+        setState(() => error = 'Не удалось прочитать локальный движок.');
       }
     } finally {
       busy = false;
@@ -92,7 +92,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
       }
       error = null;
     } catch (_) {
-      error = 'No se pudo guardar el ajuste.';
+      error = 'Не удалось сохранить настройку.';
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -161,9 +161,9 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
           children: [
             Row(
               children: [
-                Expanded(child: Text('Rendimiento del celular', style: title)),
+                Expanded(child: Text('Производительность телефона', style: title)),
                 IconButton(
-                  tooltip: 'Cerrar',
+                  tooltip: 'Закрыть',
                   onPressed: () => Navigator.pop(context),
                   icon: Icon(Icons.close, color: p.text),
                 ),
@@ -175,7 +175,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
               const LinearProgressIndicator(),
             if (policy.isNotEmpty) ...[
               Text(
-                "${policy['soc']} · ${policy['cores']} núcleos · ${((policy['ram'] as num) / 1024).toStringAsFixed(1)} GB",
+                "${policy['soc']} · ${policy['cores']} ядер · ${((policy['ram'] as num) / 1024).toStringAsFixed(1)} ГБ",
                 style: hints,
               ),
               const SizedBox(height: 10),
@@ -195,20 +195,20 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
               ),
               const SizedBox(height: 10),
               Text(
-                "${names[effective]} · Vista previa hasta ${policy['preview']} FPS · Web hasta ${policy['browser']} FPS",
+                "${names[effective]} · предпросмотр до ${policy['preview']} FPS · веб до ${policy['browser']} FPS",
                 style: TextStyle(color: p.text, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 5),
               Text(switch (effective) {
                 'ECO' =>
-                  'Reduce el trabajo de cámara, pantalla, gráficos y fuentes web. La cámara puede requerir una reapertura al terminar el directo.',
+                  'Снижает нагрузку от камеры, экрана, графики и веб-источников. После эфира камеру, возможно, придётся открыть заново.',
                 'PRO' =>
-                  'Permite hasta 60 FPS en fuentes web si hay margen térmico.',
+                  'Допускает до 60 FPS в веб-источниках, если позволяет нагрев.',
                 _ =>
-                  'Limita la vista previa a 24 FPS y las fuentes web a 30 FPS.',
+                  'Ограничивает предпросмотр до 24 FPS, а веб-источники до 30 FPS.',
               }, style: hints),
               Text(
-                'Se conservan los FPS configurados de salida. USB mantiene su propio límite de vista previa.',
+                'Заданные выходные FPS сохраняются. У USB свой лимит предпросмотра.',
                 style: hints,
               ),
               const SizedBox(height: 14),
@@ -223,8 +223,8 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                   children: [
                     Text(
                       policy['guard'] == true
-                          ? 'Protección anticipada activa'
-                          : "Nivel térmico Android ${policy['thermal']}/6",
+                          ? 'Упреждающая защита включена'
+                          : "Тепловой уровень Android ${policy['thermal']}/6",
                       style: TextStyle(
                         color: policy['guard'] == true ? p.recAmber : p.text,
                         fontWeight: FontWeight.w600,
@@ -232,8 +232,8 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                     ),
                     Text(
                       forecast == null
-                          ? 'Pronóstico térmico no disponible'
-                          : 'Pronóstico a 10 s · ${forecast.toStringAsFixed(2)} del umbral severo',
+                          ? 'Тепловой прогноз недоступен'
+                          : 'Прогноз на 10 с · ${forecast.toStringAsFixed(2)} от критического порога',
                       style: hints,
                     ),
                   ],
@@ -243,17 +243,17 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               value: oneHand,
-              title: Text('Modo de una mano', style: TextStyle(color: p.text)),
+              title: Text('Режим одной руки', style: TextStyle(color: p.text)),
               subtitle: Text(
-                'Accesos inferiores y controles de emisión al alcance del pulgar en vertical.',
+                'Нижние кнопки и управление трансляцией — в зоне большого пальца в вертикальной ориентации.',
                 style: hints,
               ),
               onChanged: saving ? null : (value) => save(layout: value),
             ),
             Divider(color: p.border),
-            Text('Fuentes y filtros', style: title),
+            Text('Источники и фильтры', style: title),
             Text(
-              'Tiempo medio de actualización y dibujo por cuadro en OBS local. Las mediciones pueden solaparse. No indican el porcentaje de GPU.',
+              'Среднее время обновления и отрисовки кадра в локальном OBS. Измерения могут перекрываться. Это не процент загрузки GPU.',
               style: hints,
             ),
             const SizedBox(height: 10),
@@ -261,11 +261,11 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
               onPressed: toggle,
               icon: Icon(measuring ? Icons.stop : Icons.speed),
               label: Text(
-                measuring ? 'Detener medición' : 'Medir durante 20 segundos',
+                measuring ? 'Остановить замер' : 'Замерять 20 секунд',
               ),
             ),
             if (measuring && rows.isEmpty)
-              Text('Esperando muestras de las fuentes…', style: hints),
+              Text('Ожидание данных от источников…', style: hints),
             for (final r in rows)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -279,7 +279,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  "Actualización ${(r['tickMs'] as num).toStringAsFixed(2)} · Dibujo ${(r['renderMs'] as num).toStringAsFixed(2)} ms",
+                  "Обновление ${(r['tickMs'] as num).toStringAsFixed(2)} · Отрисовка ${(r['renderMs'] as num).toStringAsFixed(2)} мс",
                   style: hints,
                 ),
                 trailing: Text(

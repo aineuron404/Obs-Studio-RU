@@ -111,7 +111,7 @@ Future<void> showMultistreamGoLiveSheet({
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        'Transmitir / Multistreaming',
+                        'Трансляция / мультистриминг',
                         style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w800,
@@ -140,7 +140,7 @@ Future<void> showMultistreamGoLiveSheet({
                               },
                         icon: const Icon(Icons.add_rounded, size: 15),
                         label: const Text(
-                          'Destino',
+                          'Назначение',
                           style: TextStyle(fontSize: 11.5),
                         ),
                       ),
@@ -156,7 +156,7 @@ Future<void> showMultistreamGoLiveSheet({
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Seleccioná una o varias plataformas para transmitir en simultáneo (sincronizado con Escritorio):',
+                    'Выберите одну или несколько платформ для одновременной трансляции (синхронизируется с десктопом):',
                     style: TextStyle(fontSize: 11.5, color: palette.textMuted),
                   ),
                   const SizedBox(height: 10),
@@ -167,10 +167,10 @@ Future<void> showMultistreamGoLiveSheet({
                     checked: checkMain,
                     active: liveState.streaming,
                     reconnecting: liveState.reconnecting,
-                    title: 'Principal · ${_friendlyPlatform(cfg.platform)}',
+                    title: 'Основной · ${_friendlyPlatform(cfg.platform)}',
                     subtitle: cfg.server.isNotEmpty
                         ? '${cfg.server} · ${cfg.vBitrate} kbps'
-                        : 'Sin servidor configurado (toca editar)',
+                        : 'Сервер не настроен (нажмите «Изменить»)',
                     badge: '16:9',
                     onCheck: (v) => setSheet(() => checkMain = v),
                     onEdit: () async {
@@ -254,10 +254,10 @@ Future<void> showMultistreamGoLiveSheet({
                     checked: checkVertical,
                     active: ms.vertical.active,
                     reconnecting: ms.vertical.reconnecting,
-                    title: 'Salida Vertical (Reels / TikTok / Shorts)',
+                    title: 'Вертикальный вывод (Reels / TikTok / Shorts)',
                     subtitle: ms.vertical.configured
                         ? '${ms.vertical.server} · ${ms.vertical.bitrate} kbps'
-                        : 'No configurada (toca editar para configurar)',
+                        : 'Не настроено (нажмите «Изменить»)',
                     badge: '9:16',
                     onCheck: (v) => setSheet(() => checkVertical = v),
                     onEdit: () async {
@@ -307,7 +307,7 @@ Future<void> showMultistreamGoLiveSheet({
                                     await onStateChanged();
                                     if (ctx.mounted) Navigator.pop(ctx);
                                     onSnack(
-                                      'Todas las transmisiones detenidas',
+                                      'Все трансляции остановлены',
                                     );
                                   },
                             icon: const Icon(
@@ -315,7 +315,7 @@ Future<void> showMultistreamGoLiveSheet({
                               size: 17,
                             ),
                             label: const Text(
-                              'Detener todo',
+                              'Остановить всё',
                               style: TextStyle(fontSize: 12),
                             ),
                           ),
@@ -349,7 +349,7 @@ Future<void> showMultistreamGoLiveSheet({
                                     if (r.ok) {
                                       started++;
                                     } else {
-                                      errors.add('Principal: ${r.error}');
+                                      errors.add('Основной: ${r.error}');
                                     }
                                   }
                                   for (final t in ms.targets) {
@@ -373,7 +373,7 @@ Future<void> showMultistreamGoLiveSheet({
                                     if (r.ok) {
                                       started++;
                                     } else {
-                                      errors.add('Vertical: ${r.error}');
+                                      errors.add('Вертикаль: ${r.error}');
                                     }
                                   }
 
@@ -385,11 +385,11 @@ Future<void> showMultistreamGoLiveSheet({
                                   } else if (started > 0) {
                                     if (ctx.mounted) Navigator.pop(ctx);
                                     onSnack(
-                                      'Transmitiendo en $started destino(s)',
+                                      'Трансляция идёт на назначений: $started',
                                     );
                                   } else {
                                     onSnack(
-                                      'Selecciona al menos un destino inactivo',
+                                      'Выберите хотя бы одно неактивное назначение',
                                     );
                                   }
                                 },
@@ -404,7 +404,7 @@ Future<void> showMultistreamGoLiveSheet({
                                 )
                               : const Icon(Icons.sensors_rounded, size: 17),
                           label: Text(
-                            busy ? 'Conectando...' : 'INICIAR SELECCIONADOS',
+                            busy ? 'Подключение...' : 'ЗАПУСТИТЬ ВЫБРАННЫЕ',
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w800,
@@ -507,7 +507,7 @@ Widget _destinationCard({
                         borderRadius: BorderRadius.circular(3),
                       ),
                       child: Text(
-                        reconnecting ? 'RECON...' : 'EN VIVO',
+                        reconnecting ? 'RECON...' : 'В ЭФИРЕ',
                         style: const TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.w800,
@@ -530,13 +530,13 @@ Widget _destinationCard({
         ),
         IconButton(
           visualDensity: VisualDensity.compact,
-          tooltip: 'Editar',
+          tooltip: 'Изменить',
           onPressed: onEdit,
           icon: Icon(Icons.edit_rounded, size: 17, color: palette.textMuted),
         ),
         IconButton(
           visualDensity: VisualDensity.compact,
-          tooltip: active ? 'Detener' : 'Iniciar solo este',
+          tooltip: active ? 'Остановить' : 'Запустить только это',
           onPressed: onToggleSingle,
           icon: Icon(
             active ? Icons.stop_circle_rounded : Icons.play_arrow_rounded,
@@ -568,7 +568,7 @@ Future<void> _showEditMainStreamDialog({
         scrollable: true,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         title: const Text(
-          'Emisión principal',
+          'Основная трансляция',
           style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),
         content: Column(
@@ -600,7 +600,7 @@ Future<void> _showEditMainStreamDialog({
             TextField(
               controller: srvCtrl,
               decoration: InputDecoration(
-                labelText: 'Servidor RTMP / RTMPS / SRT',
+                labelText: 'Сервер RTMP / RTMPS / SRT',
                 hintText: presetForId(plat).serverHint,
               ),
             ),
@@ -609,7 +609,7 @@ Future<void> _showEditMainStreamDialog({
               controller: keyCtrl,
               obscureText: obscure,
               decoration: InputDecoration(
-                labelText: 'Clave de emisión',
+                labelText: 'Ключ трансляции',
                 suffixIcon: IconButton(
                   icon: Icon(
                     obscure
@@ -626,7 +626,7 @@ Future<void> _showEditMainStreamDialog({
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: const Text('Отмена'),
           ),
           FilledButton(
             onPressed: () async {
@@ -641,7 +641,7 @@ Future<void> _showEditMainStreamDialog({
               if (!ok) {
                 ScaffoldMessenger.of(ctx).showSnackBar(
                   const SnackBar(
-                    content: Text('No se pudo guardar la configuración.'),
+                    content: Text('Не удалось сохранить настройки.'),
                     backgroundColor: Color(0xFFB91C1C),
                   ),
                 );
@@ -649,7 +649,7 @@ Future<void> _showEditMainStreamDialog({
               }
               Navigator.pop(ctx);
             },
-            child: const Text('Guardar'),
+            child: const Text('Сохранить'),
           ),
         ],
       ),
@@ -684,7 +684,7 @@ Future<void> _showEditTargetDialog({
         scrollable: true,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         title: Text(
-          existing == null ? 'Agregar destino Multistream' : 'Editar destino',
+          existing == null ? 'Добавить назначение мультистрима' : 'Изменить назначение',
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),
         content: Column(
@@ -715,14 +715,14 @@ Future<void> _showEditTargetDialog({
             TextField(
               controller: nameCtrl,
               decoration: const InputDecoration(
-                labelText: 'Nombre (ej. YouTube, Kick)',
+                labelText: 'Название (напр. YouTube, Kick)',
               ),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: srvCtrl,
               decoration: const InputDecoration(
-                labelText: 'Servidor RTMP / RTMPS',
+                labelText: 'Сервер RTMP / RTMPS',
               ),
             ),
             const SizedBox(height: 8),
@@ -730,7 +730,7 @@ Future<void> _showEditTargetDialog({
               controller: keyCtrl,
               obscureText: obscure,
               decoration: InputDecoration(
-                labelText: 'Clave de emisión',
+                labelText: 'Ключ трансляции',
                 suffixIcon: IconButton(
                   icon: Icon(
                     obscure
@@ -744,7 +744,7 @@ Future<void> _showEditTargetDialog({
             ),
             const SizedBox(height: 8),
             Text(
-              'Bitrate: ${bitrate.round()} kbps',
+              'Битрейт: ${bitrate.round()} кбит/с',
               style: TextStyle(fontSize: 12, color: palette.text),
             ),
             Slider(
@@ -758,7 +758,7 @@ Future<void> _showEditTargetDialog({
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: const Text(
-                'Formato Vertical 9:16',
+                'Вертикальный формат 9:16',
                 style: TextStyle(fontSize: 12.5),
               ),
               value: vertical,
@@ -776,11 +776,11 @@ Future<void> _showEditTargetDialog({
                 });
                 if (ctx.mounted) Navigator.pop(ctx);
               },
-              child: Text('Eliminar', style: TextStyle(color: palette.liveRed)),
+              child: Text('Удалить', style: TextStyle(color: palette.liveRed)),
             ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: const Text('Отмена'),
           ),
           FilledButton(
             onPressed: () async {
@@ -788,7 +788,7 @@ Future<void> _showEditTargetDialog({
                 'action': 'save_target',
                 if (existing != null) 'id': existing.id,
                 'name': nameCtrl.text.trim().isEmpty
-                    ? 'Destino'
+                    ? 'Назначение'
                     : nameCtrl.text.trim(),
                 'server': normalizeStreamServer(srvCtrl.text),
                 'key': keyCtrl.text.trim(),
@@ -802,7 +802,7 @@ Future<void> _showEditTargetDialog({
                     content: Text(
                       res.error.isNotEmpty
                           ? res.error
-                          : 'No se pudo guardar el destino.',
+                          : 'Не удалось сохранить назначение.',
                     ),
                     backgroundColor: const Color(0xFFB91C1C),
                   ),
@@ -811,7 +811,7 @@ Future<void> _showEditTargetDialog({
               }
               Navigator.pop(ctx);
             },
-            child: const Text('Guardar'),
+            child: const Text('Сохранить'),
           ),
         ],
       ),
@@ -844,7 +844,7 @@ Future<void> showEditVerticalDialog({
         scrollable: true,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         title: const Text(
-          'Salida Vertical 9:16',
+          'Вертикальный вывод 9:16',
           style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),
         content: Column(
@@ -874,7 +874,7 @@ Future<void> showEditVerticalDialog({
             TextField(
               controller: srvCtrl,
               decoration: const InputDecoration(
-                labelText: 'Servidor RTMP / RTMPS',
+                labelText: 'Сервер RTMP / RTMPS',
               ),
             ),
             const SizedBox(height: 8),
@@ -884,7 +884,7 @@ Future<void> showEditVerticalDialog({
               autocorrect: false,
               enableSuggestions: false,
               decoration: InputDecoration(
-                labelText: 'Clave de emisión',
+                labelText: 'Ключ трансляции',
                 suffixIcon: IconButton(
                   icon: Icon(
                     obscure
@@ -901,7 +901,7 @@ Future<void> showEditVerticalDialog({
               initialValue: scene,
               isExpanded: true,
               decoration: const InputDecoration(
-                labelText: 'Escena de la salida vertical',
+                labelText: 'Сцена вертикального вывода',
               ),
               items: [
                 for (final name in sceneChoices)
@@ -910,8 +910,8 @@ Future<void> showEditVerticalDialog({
                     child: Text(
                       name.isEmpty
                           ? (vert.linked
-                                ? 'Escenas vinculadas'
-                                : 'Seguir Programa')
+                                ? 'Связанные сцены'
+                                : 'Следовать за программой')
                           : name,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -932,7 +932,7 @@ Future<void> showEditVerticalDialog({
             ),
             const SizedBox(height: 8),
             Text(
-              'Bitrate: ${bitrate.round()} kbps',
+              'Битрейт: ${bitrate.round()} кбит/с',
               style: TextStyle(fontSize: 12, color: palette.text),
             ),
             Slider(
@@ -947,7 +947,7 @@ Future<void> showEditVerticalDialog({
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: const Text('Отмена'),
           ),
           FilledButton(
             onPressed: () async {
@@ -965,12 +965,12 @@ Future<void> showEditVerticalDialog({
               } else {
                 setD(
                   () => error = result.error.isEmpty
-                      ? 'No se pudo guardar la salida vertical.'
+                      ? 'Не удалось сохранить вертикальный вывод.'
                       : result.error,
                 );
               }
             },
-            child: const Text('Guardar'),
+            child: const Text('Сохранить'),
           ),
         ],
       ),
@@ -1077,7 +1077,7 @@ Future<String?> showAddSourceSheet({
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Agregar fuente a la escena',
+                  'Добавить источник в сцену',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1097,7 +1097,7 @@ Future<String?> showAddSourceSheet({
 
           final searchField = TextField(
             decoration: const InputDecoration(
-              hintText: 'Buscar fuente (Cámara, Imagen, Video, Navegador...)',
+              hintText: 'Поиск источника (камера, изображение, видео, браузер...)',
               prefixIcon: Icon(Icons.search_rounded, size: 18),
             ),
             onChanged: (v) => setSheet(() => filterText = v),
@@ -1373,7 +1373,7 @@ Future<void> showDynamicPropertiesSheet({
                     const Padding(
                       padding: EdgeInsets.only(top: 3),
                       child: Text(
-                        'Usa un VST2 compilado para Android ARM64 (.so). Los plugins VST3 y DLL de escritorio no se pueden cargar en Android.',
+                        'Используйте VST2, скомпилированный для Android ARM64 (.so). Плагины VST3 и настольные DLL в Android загрузить нельзя.',
                         style: TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF94A3B8),
@@ -1384,7 +1384,7 @@ Future<void> showDynamicPropertiesSheet({
                     const Padding(
                       padding: EdgeInsets.only(top: 3),
                       child: Text(
-                        'Elige el ZIP completo del modelo para conservar texturas y archivos relacionados.',
+                        'Выберите ZIP-архив модели целиком, чтобы сохранились текстуры и связанные файлы.',
                         style: TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF94A3B8),
@@ -1395,7 +1395,7 @@ Future<void> showDynamicPropertiesSheet({
                     const Padding(
                       padding: EdgeInsets.only(top: 3),
                       child: Text(
-                        'Luego tocá "Importar versión de Biblia" para agregarla a la lista de versiones.',
+                        'Затем нажмите «Импортировать версию Библии», чтобы добавить её в список версий.',
                         style: TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF94A3B8),
@@ -1428,7 +1428,7 @@ Future<void> showDynamicPropertiesSheet({
                             : null,
                         icon: const Icon(Icons.folder_open_rounded, size: 16),
                         label: const Text(
-                          'Elegir',
+                          'Выбрать',
                           style: TextStyle(fontSize: 11.5),
                         ),
                       ),
@@ -1581,8 +1581,8 @@ Future<void> showDynamicPropertiesSheet({
               Expanded(
                 child: Text(
                   filterName.isEmpty
-                      ? 'Propiedades · $sourceName'
-                      : 'Filtro · $filterName',
+                      ? 'Свойства · $sourceName'
+                      : 'Фильтр · $filterName',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1617,7 +1617,7 @@ Future<void> showDynamicPropertiesSheet({
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
               },
-              child: const Text('Listo'),
+              child: const Text('Готово'),
             ),
           );
 
@@ -1643,7 +1643,7 @@ Future<void> showDynamicPropertiesSheet({
                               padding: const EdgeInsets.symmetric(vertical: 16),
                               child: Center(
                                 child: Text(
-                                  'Esta fuente/filtro no tiene propiedades editables.',
+                                  'У этого источника/фильтра нет изменяемых свойств.',
                                   style: TextStyle(
                                     color: palette.textMuted,
                                     fontSize: 12.5,
@@ -1677,7 +1677,7 @@ Future<void> showDynamicPropertiesSheet({
                         child: props.isEmpty
                             ? Center(
                                 child: Text(
-                                  'Esta fuente/filtro no tiene propiedades editables.',
+                                  'У этого источника/фильтра нет изменяемых свойств.',
                                   style: TextStyle(
                                     color: palette.textMuted,
                                     fontSize: 12.5,
@@ -1767,9 +1767,9 @@ Future<void> showSourceFiltersSheet({
               if (ok && action == 'copy_filter') canPaste = true;
               feedback = !ok
                   ? (result['error'] as String? ??
-                        'No se pudo aplicar el cambio')
+                        'Не удалось применить изменение')
                   : action == 'copy_filter'
-                  ? 'Filtro copiado'
+                  ? 'Фильтр скопирован'
                   : null;
             });
             if (ok && action != 'copy_filter') await reload();
@@ -1793,7 +1793,7 @@ Future<void> showSourceFiltersSheet({
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Filtros · $sourceName',
+                          'Фильтры · $sourceName',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1804,7 +1804,7 @@ Future<void> showSourceFiltersSheet({
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Pegar filtro',
+                        tooltip: 'Вставить фильтр',
                         onPressed: canPaste
                             ? () => filterCommand('paste_filter')
                             : null,
@@ -1830,7 +1830,7 @@ Future<void> showSourceFiltersSheet({
                                   vertical: 12,
                                 ),
                                 title: const Text(
-                                  'Agregar filtro',
+                                  'Добавить фильтр',
                                   style: TextStyle(fontSize: 15),
                                 ),
                                 content: SizedBox(
@@ -1871,7 +1871,7 @@ Future<void> showSourceFiltersSheet({
                         },
                         icon: const Icon(Icons.add_rounded, size: 15),
                         label: const Text(
-                          'Filtro',
+                          'Фильтр',
                           style: TextStyle(fontSize: 11.5),
                         ),
                       ),
@@ -1892,7 +1892,7 @@ Future<void> showSourceFiltersSheet({
                     child: filters.isEmpty
                         ? Center(
                             child: Text(
-                              'Esta fuente aún no tiene filtros.',
+                              'У этого источника пока нет фильтров.',
                               style: TextStyle(
                                 color: palette.textMuted,
                                 fontSize: 12.5,
@@ -1946,7 +1946,7 @@ Future<void> showSourceFiltersSheet({
                                     ),
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
-                                      tooltip: 'Ajustar filtro',
+                                      tooltip: 'Настроить фильтр',
                                       onPressed: () async {
                                         await showDynamicPropertiesSheet(
                                           context: ctx,
@@ -1963,33 +1963,33 @@ Future<void> showSourceFiltersSheet({
                                       ),
                                     ),
                                     PopupMenuButton<String>(
-                                      tooltip: 'Acciones del filtro',
+                                      tooltip: 'Действия с фильтром',
                                       onSelected: (action) =>
                                           filterCommand(action, flt.name),
                                       itemBuilder: (_) => const [
                                         PopupMenuItem(
                                           value: 'move_filter_up',
-                                          child: Text('Subir'),
+                                          child: Text('Вверх'),
                                         ),
                                         PopupMenuItem(
                                           value: 'move_filter_down',
-                                          child: Text('Bajar'),
+                                          child: Text('Вниз'),
                                         ),
                                         PopupMenuItem(
                                           value: 'copy_filter',
-                                          child: Text('Copiar'),
+                                          child: Text('Копировать'),
                                         ),
                                         PopupMenuItem(
                                           value: 'duplicate_filter',
-                                          child: Text('Duplicar'),
+                                          child: Text('Дублировать'),
                                         ),
                                         PopupMenuItem(
                                           value: 'reset_filter',
-                                          child: Text('Restablecer valores'),
+                                          child: Text('Сбросить значения'),
                                         ),
                                         PopupMenuItem(
                                           value: 'remove_filter',
-                                          child: Text('Eliminar'),
+                                          child: Text('Удалить'),
                                         ),
                                       ],
                                     ),

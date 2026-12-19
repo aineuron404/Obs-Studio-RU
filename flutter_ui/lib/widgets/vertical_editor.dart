@@ -90,7 +90,7 @@ class _VerticalEditorState extends State<VerticalEditor>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            result['error'] ?? 'No se pudo editar la capa vertical.',
+            result['error'] ?? 'Не удалось изменить вертикальный слой.',
           ),
         ),
       );
@@ -149,7 +149,7 @@ class _VerticalEditorState extends State<VerticalEditor>
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('Usar fuente existente'),
+        title: const Text('Использовать существующий источник'),
         children: [
           for (final name in _inputs)
             SimpleDialogOption(
@@ -168,15 +168,15 @@ class _VerticalEditorState extends State<VerticalEditor>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('¿Quitar ${item.name} de este diseño?'),
+        title: Text('Убрать «${item.name}» из этого макета?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: const Text('Отмена'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Quitar'),
+            child: const Text('Убрать'),
           ),
         ],
       ),
@@ -194,10 +194,10 @@ class _VerticalEditorState extends State<VerticalEditor>
       final data = await _call('vertical_perspective', {'id': item.id});
       if (!mounted || data['ok'] != true) return;
       fields.addAll({
-        'pitch': ('Inclinación X', -65, 65),
-        'yaw': ('Giro Y', -65, 65),
-        'roll': ('Rotación Z', -180, 180),
-        'zoom': ('Escala %', 25, 175),
+        'pitch': ('Наклон X', -65, 65),
+        'yaw': ('Поворот Y', -65, 65),
+        'roll': ('Вращение Z', -180, 180),
+        'zoom': ('Масштаб %', 25, 175),
       });
       for (final key in fields.keys) {
         values[key] = (data[key] as num).toDouble();
@@ -205,21 +205,21 @@ class _VerticalEditorState extends State<VerticalEditor>
       enabled = data['enabled'] == true;
     } else {
       fields.addAll({
-        'posX': ('Posición X', -3840, 3840),
-        'posY': ('Posición Y', -4320, 4320),
-        'rot': ('Rotación', -360, 360),
+        'posX': ('Позиция X', -3840, 3840),
+        'posY': ('Позиция Y', -4320, 4320),
+        'rot': ('Поворот', -360, 360),
       });
       values.addAll({'posX': item.posX, 'posY': item.posY, 'rot': item.rot});
       if (item.boundsType != 0) {
         fields.addAll({
-          'boundsW': ('Ancho', 16, 7680),
-          'boundsH': ('Alto', 16, 4320),
+          'boundsW': ('Ширина', 16, 7680),
+          'boundsH': ('Высота', 16, 4320),
         });
         values.addAll({'boundsW': item.boundsW, 'boundsH': item.boundsH});
       } else {
         fields.addAll({
-          'scaleX': ('Escala X', -20, 20),
-          'scaleY': ('Escala Y', -20, 20),
+          'scaleX': ('Масштаб X', -20, 20),
+          'scaleY': ('Масштаб Y', -20, 20),
         });
         values.addAll({'scaleX': item.scaleX, 'scaleY': item.scaleY});
       }
@@ -229,14 +229,14 @@ class _VerticalEditorState extends State<VerticalEditor>
       builder: (ctx) => StatefulBuilder(
         builder: (_, update) => AlertDialog(
           scrollable: true,
-          title: Text(perspective ? 'Perspectiva 3D' : 'Encuadre'),
+          title: Text(perspective ? '3D-перспектива' : 'Кадрирование'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (perspective)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Activar'),
+                  title: const Text('Включить'),
                   value: enabled,
                   onChanged: (v) => update(() => enabled = v),
                 ),
@@ -266,11 +266,11 @@ class _VerticalEditorState extends State<VerticalEditor>
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
+              child: const Text('Отмена'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Aplicar'),
+              child: const Text('Применить'),
             ),
           ],
         ),
@@ -302,7 +302,7 @@ class _VerticalEditorState extends State<VerticalEditor>
                 Center(
                   child: TextButton(
                     onPressed: _attach,
-                    child: const Text('Reintentar vista previa'),
+                    child: const Text('Повторить предпросмотр'),
                   ),
                 ),
               if (_guides)
@@ -347,7 +347,7 @@ class _VerticalEditorState extends State<VerticalEditor>
       children: [
         if (!item.locked) ...[
           ActionChip(
-            label: const Text('Recortar'),
+            label: const Text('Обрезать'),
             onPressed: () => showTouchCropEditor(
               context: context,
               bridge: widget.bridge,
@@ -360,17 +360,17 @@ class _VerticalEditorState extends State<VerticalEditor>
             ),
           ),
           ActionChip(
-            label: const Text('Encuadre'),
+            label: const Text('Кадрирование'),
             onPressed: () => _numbers(item, false),
           ),
           for (final preset in [
-            ('center', 'Centrar'),
-            ('fit', 'Ajustar'),
-            ('stretch', 'Estirar'),
-            ('rot90', 'Girar 90°'),
-            ('flip_h', 'Espejo H'),
-            ('flip_v', 'Espejo V'),
-            ('reset', 'Restablecer'),
+            ('center', 'По центру'),
+            ('fit', 'По размеру'),
+            ('stretch', 'Растянуть'),
+            ('rot90', 'Повернуть 90°'),
+            ('flip_h', 'Зеркало Г'),
+            ('flip_v', 'Зеркало В'),
+            ('reset', 'Сбросить'),
           ])
             ActionChip(
               label: Text(preset.$2),
@@ -378,22 +378,22 @@ class _VerticalEditorState extends State<VerticalEditor>
                   _change('transform_preset', {'id': id, 'preset': preset.$1}),
             ),
           ActionChip(
-            label: const Text('Perspectiva 3D'),
+            label: const Text('3D-перспектива'),
             onPressed: () => _numbers(item, true),
           ),
         ],
-        for (final dir in [('up', 'Subir'), ('down', 'Bajar')])
+        for (final dir in [('up', 'Вверх'), ('down', 'Вниз')])
           ActionChip(
             label: Text(dir.$2),
             onPressed: () =>
                 _change('move_source_order', {'id': id, 'direction': dir.$1}),
           ),
         ActionChip(
-          label: const Text('Propiedades'),
+          label: const Text('Свойства'),
           onPressed: () => _properties(item.name),
         ),
         ActionChip(
-          label: const Text('Filtros'),
+          label: const Text('Фильтры'),
           onPressed: () => showSourceFiltersSheet(
             context: context,
             bridge: widget.bridge,
@@ -401,7 +401,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             sourceName: item.name,
           ),
         ),
-        ActionChip(label: const Text('Quitar'), onPressed: () => _remove(item)),
+        ActionChip(label: const Text('Убрать'), onPressed: () => _remove(item)),
       ],
     );
   }
@@ -417,18 +417,18 @@ class _VerticalEditorState extends State<VerticalEditor>
             FilledButton.icon(
               onPressed: _add,
               icon: const Icon(Icons.add, size: 16),
-              label: const Text('Nueva fuente'),
+              label: const Text('Новый источник'),
             ),
             OutlinedButton(
               onPressed: _inputs.isEmpty ? null : _reuse,
-              child: const Text('Usar existente'),
+              child: const Text('Использовать существующий'),
             ),
           ],
         ),
         if (_layers.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text('Agregá una fuente para empezar.'),
+            child: Text('Добавьте источник, чтобы начать.'),
           ),
         for (final layer in _layers.reversed)
           ListTile(
@@ -441,7 +441,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             onTap: () => setState(() => _selected = layer.id),
             title: Text(layer.name, overflow: TextOverflow.ellipsis),
             leading: IconButton(
-              tooltip: layer.visible ? 'Ocultar' : 'Mostrar',
+              tooltip: layer.visible ? 'Скрыть' : 'Показать',
               onPressed: () => _change('set_source_visible', {
                 'id': layer.id,
                 'visible': !layer.visible,
@@ -452,7 +452,7 @@ class _VerticalEditorState extends State<VerticalEditor>
               ),
             ),
             trailing: IconButton(
-              tooltip: layer.locked ? 'Desbloquear' : 'Bloquear',
+              tooltip: layer.locked ? 'Разблокировать' : 'Блокировка',
               onPressed: () => _change('set_source_locked', {
                 'id': layer.id,
                 'locked': !layer.locked,
@@ -465,7 +465,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             Row(
               children: [
                 IconButton(
-                  tooltip: 'Reducir',
+                  tooltip: 'Свернуть',
                   onPressed: () => _change('transform_delta', {
                     'id': item.id,
                     'scaleFactor': .9,
@@ -475,12 +475,12 @@ class _VerticalEditorState extends State<VerticalEditor>
                 ),
                 Expanded(
                   child: Text(
-                    'Ancho ${(item.w / 7.2).round()} %',
+                    'Ширина ${(item.w / 7.2).round()} %',
                     textAlign: TextAlign.center,
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Ampliar',
+                  tooltip: 'Увеличить',
                   onPressed: () => _change('transform_delta', {
                     'id': item.id,
                     'scaleFactor': 1.1,
@@ -495,7 +495,7 @@ class _VerticalEditorState extends State<VerticalEditor>
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Text(
-            'El encuadre y la visibilidad son independientes. Las propiedades y los filtros de una fuente reutilizada se comparten.',
+            'Кадрирование и видимость независимы. Свойства и фильтры повторно используемого источника общие.',
             style: TextStyle(fontSize: 12, color: widget.palette.textMuted),
           ),
         ),
@@ -508,12 +508,12 @@ class _VerticalEditorState extends State<VerticalEditor>
     backgroundColor: widget.palette.bgBase,
     appBar: AppBar(
       title: Text(
-        _edit ? widget.scene : 'Salida vertical 9:16',
+        _edit ? widget.scene : 'Вертикальный вывод 9:16',
         style: const TextStyle(fontSize: 16),
       ),
       actions: [
         IconButton(
-          tooltip: 'Guías de seguridad',
+          tooltip: 'Безопасные зоны',
           onPressed: () => setState(() => _guides = !_guides),
           icon: Icon(_guides ? Icons.grid_on : Icons.grid_off),
         ),

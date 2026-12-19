@@ -591,7 +591,7 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                         ),
                       ),
                       child: Text(
-                        'Zoom ${_zoomBadgeValue!.toStringAsFixed(1)}x',
+                        'Зум ${_zoomBadgeValue!.toStringAsFixed(1)}x',
                         style: const TextStyle(
                           color: Color(0xFFF8FAFC),
                           fontSize: 13,
@@ -738,7 +738,7 @@ class CanvasTransformToolbar extends StatelessWidget {
           TextButton.icon(
             onPressed: onFineTune,
             icon: const Icon(Icons.crop_rounded, size: 18),
-            label: const Text('Recortar'),
+            label: const Text('Обрезать'),
           ),
           Expanded(
             child: SingleChildScrollView(
@@ -747,59 +747,59 @@ class CanvasTransformToolbar extends StatelessWidget {
                 children: [
                   _toolBtn(
                     icon: Icons.undo_rounded,
-                    tip: 'Deshacer edición',
+                    tip: 'Отменить правку',
                     onTap: onUndo,
                   ),
                   _toolBtn(
                     icon: Icons.redo_rounded,
-                    tip: 'Rehacer edición',
+                    tip: 'Повторить правку',
                     onTap: onRedo,
                   ),
                   _toolBtn(
                     icon: source.locked
                         ? Icons.lock_open_rounded
                         : Icons.lock_outline_rounded,
-                    tip: source.locked ? 'Desbloquear' : 'Bloquear',
+                    tip: source.locked ? 'Разблокировать' : 'Блокировка',
                     onTap: onToggleLock,
                   ),
                   _toolBtn(
                     icon: Icons.fit_screen_rounded,
-                    tip: 'Ajustar',
+                    tip: 'По размеру',
                     onTap: () => onPreset('fit'),
                   ),
                   _toolBtn(
                     icon: Icons.filter_center_focus_rounded,
-                    tip: 'Centrar',
+                    tip: 'По центру',
                     onTap: () => onPreset('center'),
                   ),
                   _toolBtn(
                     icon: Icons.aspect_ratio_rounded,
-                    tip: 'Estirar',
+                    tip: 'Растянуть',
                     onTap: () => onPreset('stretch'),
                   ),
                   _toolBtn(
                     icon: Icons.flip_rounded,
-                    tip: 'Espejo H',
+                    tip: 'Зеркало Г',
                     onTap: () => onPreset('flip_h'),
                   ),
                   _toolBtn(
                     icon: Icons.flip_camera_android_rounded,
-                    tip: 'Espejo V',
+                    tip: 'Зеркало В',
                     onTap: () => onPreset('flip_v'),
                   ),
                   _toolBtn(
                     icon: Icons.rotate_right_rounded,
-                    tip: 'Rotar 90°',
+                    tip: 'Повернуть 90°',
                     onTap: () => onPreset('rot90'),
                   ),
                   _toolBtn(
                     icon: Icons.crop_rounded,
-                    tip: 'Recortar con los dedos',
+                    tip: 'Обрезка пальцами',
                     onTap: onFineTune,
                   ),
                   _toolBtn(
                     icon: Icons.restart_alt_rounded,
-                    tip: 'Restablecer',
+                    tip: 'Сбросить',
                     onTap: () => onPreset('reset'),
                   ),
                 ],
@@ -809,7 +809,7 @@ class CanvasTransformToolbar extends StatelessWidget {
           IconButton(
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            tooltip: 'Deseleccionar',
+            tooltip: 'Снять выделение',
             onPressed: onClose,
             icon: Icon(Icons.close_rounded, size: 16, color: palette.textMuted),
           ),
@@ -920,10 +920,10 @@ Future<void> showAdvancedAudioSheet({
         }
 
         final balLabel = (balance - 0.5).abs() < 0.03
-            ? 'Centro'
+            ? 'Центр'
             : (balance < 0.5
-                  ? 'Izq ${((0.5 - balance) * 200).round()}%'
-                  : 'Der ${((balance - 0.5) * 200).round()}%');
+                  ? 'Лево ${((0.5 - balance) * 200).round()}%'
+                  : 'Право ${((balance - 0.5) * 200).round()}%');
         return keyboardSafeSheetFrame(
           ctx,
           maxFraction: 0.82,
@@ -943,7 +943,7 @@ Future<void> showAdvancedAudioSheet({
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Audio avanzado · ${channel.name}',
+                        'Расширенный звук · ${channel.name}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -962,7 +962,7 @@ Future<void> showAdvancedAudioSheet({
                 ),
                 const Divider(height: 12),
                 Text(
-                  'Monitoreo de audio',
+                  'Мониторинг звука',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -971,11 +971,11 @@ Future<void> showAdvancedAudioSheet({
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'La monitorización de audio no está disponible en Android.',
+                  'Мониторинг звука недоступен в Android.',
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Asignar a pistas de audio',
+                  'Назначить аудиодорожкам',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -991,7 +991,7 @@ Future<void> showAdvancedAudioSheet({
                       FilterChip(
                         visualDensity: VisualDensity.compact,
                         label: Text(
-                          'Pista ${i + 1}',
+                          'Дорожка ${i + 1}',
                           style: const TextStyle(fontSize: 11),
                         ),
                         selected: (audioMixers & (1 << i)) != 0,
@@ -1010,14 +1010,14 @@ Future<void> showAdvancedAudioSheet({
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  'La emisión directa usa la Pista 1. Las pistas seleccionadas para grabar se configuran en Ajustes > Salida.',
+                  'Прямая трансляция использует дорожку 1. Дорожки для записи выбираются в Настройки → Вывод.',
                   style: TextStyle(fontSize: 10.5, color: palette.textMuted),
                 ),
                 const SizedBox(height: 14),
                 Row(
                   children: [
                     Text(
-                      'Retraso de sincronización (Sync Offset)',
+                      'Задержка синхронизации (Sync Offset)',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -1065,7 +1065,7 @@ Future<void> showAdvancedAudioSheet({
                 Row(
                   children: [
                     Text(
-                      'Balance L / R',
+                      'Баланс Л / П',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -1110,14 +1110,14 @@ Future<void> showAdvancedAudioSheet({
                           size: 17,
                           color: palette.primaryLight,
                         ),
-                        label: const Text('Filtros de audio'),
+                        label: const Text('Аудиофильтры'),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: FilledButton(
                         onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Listo'),
+                        child: const Text('Готово'),
                       ),
                     ),
                   ],
@@ -1255,7 +1255,7 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
                 Icon(Icons.analytics_rounded, color: p.primaryLight, size: 20),
                 const SizedBox(width: 8),
                 Text(
-                  'Estadísticas de OBS Studio',
+                  'Статистика OBS Studio',
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
@@ -1280,50 +1280,50 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
               ],
             ),
             const Divider(height: 12),
-            statRow('FPS actuales', '${s.fps.toStringAsFixed(1)} FPS'),
+            statRow('Текущие FPS', '${s.fps.toStringAsFixed(1)} FPS'),
             statRow(
-              'Tiempo medio de render',
+              'Среднее время рендера',
               '${s.renderMs.toStringAsFixed(2)} ms',
             ),
-            statRow('Lienzo base', '${s.baseW} × ${s.baseH}'),
-            statRow('Colección activa', s.sceneCollection),
+            statRow('Базовый холст', '${s.baseW} × ${s.baseH}'),
+            statRow('Активная коллекция', s.sceneCollection),
             const Divider(height: 14),
             statRow(
-              'Emisión en vivo',
+              'Прямая трансляция',
               s.streaming
-                  ? 'EN VIVO · ${formatDurationHms(s.streamSec)}'
-                  : 'Inactiva',
+                  ? 'В ЭФИРЕ · ${formatDurationHms(s.streamSec)}'
+                  : 'Неактивна',
               valueColor: s.streaming ? p.liveRed : p.textMuted,
             ),
             statRow(
-              'Bitrate real de subida',
+              'Фактический битрейт отдачи',
               s.streaming
                   ? '${s.streamBitrateKbps.toStringAsFixed(0)} kbps'
                   : '0 kbps',
               valueColor: s.streaming ? p.primaryLight : p.textMuted,
             ),
             statRow(
-              'Fotogramas perdidos (Red)',
+              'Потерянные кадры (сеть)',
               '${s.droppedFrames} / ${s.totalStreamFrames} (${dropPct.toStringAsFixed(1)}%)',
               valueColor: netHealth,
             ),
             statRow(
-              'Fotogramas retrasados (Render)',
+              'Задержанные кадры (рендер)',
               '${s.laggedFrames} / ${s.totalRenderedFrames} (${lagPct.toStringAsFixed(1)}%)',
             ),
             statRow(
-              'Fotogramas omitidos (Codif.)',
+              'Пропущенные кадры (кодирование)',
               '${s.skippedFrames} / ${s.totalEncodedFrames} (${skipPct.toStringAsFixed(1)}%)',
             ),
             const Divider(height: 14),
             statRow(
-              'Grabación',
-              s.recording ? 'REC · ${formatDurationHms(s.recSec)}' : 'Inactiva',
+              'Запись',
+              s.recording ? 'REC · ${formatDurationHms(s.recSec)}' : 'Неактивна',
               valueColor: s.recording ? p.recAmber : p.textMuted,
             ),
             statRow(
-              'Búfer de Repetición (30s)',
-              s.replayActive ? 'ACTIVO' : 'Inactivo',
+              'Буфер повтора (30 с)',
+              s.replayActive ? 'ACTIVO' : 'Неактивен',
               valueColor: s.replayActive
                   ? const Color(0xFF22C55E)
                   : p.textMuted,
@@ -1336,14 +1336,14 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'RAM usada del sistema',
+                      'Занято ОЗУ системы',
                       style: TextStyle(fontSize: 12.5, color: p.textMuted),
                     ),
                   ),
                   Text(
                     s.systemRamTotalMb > 0
                         ? '${(100 * s.systemRamUsedMb / s.systemRamTotalMb).round()}% · ${s.systemRamUsedMb}/${s.systemRamTotalMb} MB'
-                        : 'Sin dato',
+                        : 'Нет данных',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w800,
@@ -1370,12 +1370,12 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
               ),
               const SizedBox(height: 5),
               statRow(
-                'OBS · memoria PSS del proceso',
+                'OBS · память процесса (PSS)',
                 '${s.ramMb} MB',
                 valueColor: s.lowMemory ? p.liveRed : p.text,
               ),
               statRow(
-                'Heap Java · RAM libre del sistema',
+                'Куча Java · свободная ОЗУ системы',
                 '${s.javaHeapUsedMb}/${s.javaHeapMaxMb} MB · ${s.systemRamAvailableMb} MB',
                 valueColor: s.lowMemory ? p.liveRed : p.textMuted,
               ),
@@ -1383,9 +1383,9 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
             if (s.tempC > 0 || s.battery >= 0) ...[
               const Divider(height: 14),
               statRow(
-                'Dispositivo',
+                'Устройство',
                 '${s.tempC > 0 ? "${s.tempC.toStringAsFixed(1)}°C · " : ""}'
-                    '${s.battery >= 0 ? "Bat ${s.battery}%" : ""}',
+                    '${s.battery >= 0 ? "Бат. ${s.battery}%" : ""}',
               ),
             ],
           ],
@@ -1450,7 +1450,7 @@ Future<void> showCollectionsSheet({
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Colecciones de escenas',
+                        'Коллекции сцен',
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
@@ -1467,13 +1467,13 @@ Future<void> showCollectionsSheet({
                         minimumSize: const Size(0, 30),
                       ),
                       onPressed: creating ? null : () async {
-                        const empty = (id: '', name: 'Colección vacía', description: '');
+                        const empty = (id: '', name: 'Пустая коллекция', description: '');
                         final chosen = data.templates.isEmpty
                             ? empty
                             : await showDialog<ObsSceneTemplate>(
                                 context: ctx,
                                 builder: (dialog) => SimpleDialog(
-                                  title: const Text('Elegir plantilla'),
+                                  title: const Text('Выбрать шаблон'),
                                   children: [
                                     for (final option in [empty, ...data.templates])
                                       SimpleDialogOption(
@@ -1494,10 +1494,10 @@ Future<void> showCollectionsSheet({
                         final input = await showDialog<String>(
                           context: ctx,
                           builder: (_) => ObsTextPromptDialog(
-                            title: 'Nueva colección de escenas',
-                            labelText: 'Nombre de la colección',
+                            title: 'Новая коллекция сцен',
+                            labelText: 'Название коллекции',
                             initialValue: chosen.id.isEmpty ? '' : chosen.name,
-                            confirmLabel: 'Crear',
+                            confirmLabel: 'Создать',
                           ),
                         );
                         final created = input?.trim() ?? '';
@@ -1511,18 +1511,18 @@ Future<void> showCollectionsSheet({
                         if (res['ok'] == true) {
                           await onSwitched();
                           if (ctx.mounted) Navigator.pop(ctx);
-                          onSnack('Colección "$created" creada');
+                          onSnack('Коллекция «$created» создана');
                         } else {
                           if (ctx.mounted) setSheet(() => creating = false);
                           onSnack(
-                            (res['error'] as String?) ?? 'No se pudo crear',
+                            (res['error'] as String?) ?? 'Не удалось создать',
                             isError: true,
                           );
                         }
                       },
                       icon: const Icon(Icons.add_rounded, size: 15),
                       label: const Text(
-                        'Nueva',
+                        'Новая',
                         style: TextStyle(fontSize: 11.5),
                       ),
                     ),
@@ -1569,7 +1569,7 @@ Future<void> showCollectionsSheet({
                       ),
                       trailing: IconButton(
                         visualDensity: VisualDensity.compact,
-                        tooltip: 'Renombrar colección',
+                        tooltip: 'Переименовать коллекцию',
                         icon: Icon(
                           Icons.drive_file_rename_outline_rounded,
                           size: 18,
@@ -1579,10 +1579,10 @@ Future<void> showCollectionsSheet({
                           final renamed = await showDialog<String>(
                             context: ctx,
                             builder: (_) => ObsTextPromptDialog(
-                              title: 'Renombrar colección',
-                              labelText: 'Nombre de la colección',
+                              title: 'Переименовать коллекцию',
+                              labelText: 'Название коллекции',
                               initialValue: col.name,
-                              confirmLabel: 'Guardar',
+                              confirmLabel: 'Сохранить',
                             ),
                           );
                           if (renamed == null || renamed.trim().isEmpty) return;
@@ -1595,11 +1595,11 @@ Future<void> showCollectionsSheet({
                             data = await bridge.getCollections();
                             await onSwitched();
                             if (ctx.mounted) setSheet(() {});
-                            onSnack('Colección renombrada a "$renamed"');
+                            onSnack('Коллекция переименована в «$renamed»');
                           } else {
                             onSnack(
                               (res['error'] as String?) ??
-                                  'No se pudo renombrar la colección',
+                                  'Не удалось переименовать коллекцию',
                               isError: true,
                             );
                           }
@@ -1615,11 +1615,11 @@ Future<void> showCollectionsSheet({
                               if (res['ok'] == true) {
                                 await onSwitched();
                                 if (ctx.mounted) Navigator.pop(ctx);
-                                onSnack('Colección activa: ${col.name}');
+                                onSnack('Активная коллекция: ${col.name}');
                               } else {
                                 onSnack(
                                   (res['error'] as String?) ??
-                                      'Error al cambiar colección',
+                                      'Ошибка смены коллекции',
                                   isError: true,
                                 );
                               }

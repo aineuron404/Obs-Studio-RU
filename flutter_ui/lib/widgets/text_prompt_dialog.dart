@@ -58,7 +58,7 @@ class ObsTextPromptDialogState extends State<ObsTextPromptDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancelar'),
+          child: const Text('Отмена'),
         ),
         FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
       ],

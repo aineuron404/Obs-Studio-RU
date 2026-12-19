@@ -110,26 +110,26 @@ class _ControlsState extends State<_Controls> {
           (!widget.scenes.contains(values['sceneA']) ||
               !widget.scenes.contains(values['sceneB']) ||
               values['sceneA'] == values['sceneB'])) {
-        throw 'Elige dos escenas diferentes.';
+        throw 'Выберите две разные сцены.';
       }
       if (mode == 'voice' &&
           (!widget.audio.contains(values['inputA']) ||
               !widget.audio.contains(values['inputB']) ||
               values['inputA'] == values['inputB'])) {
-        throw 'Elige dos canales de audio diferentes.';
+        throw 'Выберите два разных аудиоканала.';
       }
       if (mode == 'midi') {
         int a = values['keyA'] ?? 60, b = values['keyB'] ?? 62;
         if (!devices.containsKey(values['device'])) {
-          throw 'Conecta un dispositivo MIDI y selecciona el puerto.';
+          throw 'Подключите MIDI-устройство и выберите порт.';
         }
         if (a == b || a < 0 || b < 0 || a > 127 || b > 127) {
-          throw 'Usa dos números distintos entre 0 y 127.';
+          throw 'Укажите два разных числа от 0 до 127.';
         }
       }
       if (mode == 'timer' &&
           ((values['seconds'] ?? 15) < 3 || (values['seconds'] ?? 15) > 3600)) {
-        throw 'Usa entre 3 y 3600 segundos.';
+        throw 'Укажите от 3 до 3600 секунд.';
       }
       await _channel.invokeMethod('mobilePluginApply', {'config': values});
       if (mounted) Navigator.pop(context);
@@ -146,9 +146,9 @@ class _ControlsState extends State<_Controls> {
   @override
   Widget build(BuildContext context) {
     const modes = {
-      'off': 'Desactivado',
-      'timer': 'Temporizador',
-      'voice': 'Por nivel de voz',
+      'off': 'Выключено',
+      'timer': 'Таймер',
+      'voice': 'По уровню голоса',
       'midi': 'MIDI',
     };
     return Padding(
@@ -164,7 +164,7 @@ class _ControlsState extends State<_Controls> {
             children: [
               const Expanded(
                 child: Text(
-                  'Plugins y automatización',
+                  'Плагины и автоматизация',
                   style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -178,45 +178,45 @@ class _ControlsState extends State<_Controls> {
             child: ListView(
               children: [
                 const Text(
-                  'El director cambia la escena al aire. Se apaga al cerrar el estudio.',
+                  'Режиссёр переключает сцену в эфире. Выключается при закрытии студии.',
                 ),
                 choice(
                   'mode',
-                  'Director móvil',
+                  'Мобильный режиссёр',
                   modes.keys.toList(),
                   names: modes,
                 ),
                 if (mode != 'off') ...[
-                  choice('sceneA', 'Escena A', widget.scenes),
-                  choice('sceneB', 'Escena B', widget.scenes),
+                  choice('sceneA', 'Сцена A', widget.scenes),
+                  choice('sceneB', 'Сцена B', widget.scenes),
                 ],
                 if (mode == 'timer')
                   number(
                     'seconds',
-                    'Alternar cada 3–3600 segundos',
+                    'Переключать каждые 3–3600 секунд',
                     15,
                     3,
                     3600,
                   ),
                 if (mode == 'voice') ...[
                   const Text(
-                    'Usa dos micrófonos activos. El cambio requiere voz sostenida y una diferencia de 5 dB.',
+                    'Нужны два активных микрофона. Переключение требует устойчивого голоса и разницы в 5 дБ.',
                   ),
-                  choice('inputA', 'Micrófono A', widget.audio),
-                  choice('inputB', 'Micrófono B', widget.audio),
+                  choice('inputA', 'Микрофон A', widget.audio),
+                  choice('inputB', 'Микрофон B', widget.audio),
                 ],
                 if (mode == 'midi') ...[
                   if (devices.isEmpty)
                     const Text(
-                      'Conecta un controlador MIDI y vuelve a abrir el panel.',
+                      'Подключите MIDI-контроллер и откройте панель заново.',
                     ),
                   choice(
                     'device',
-                    'Puerto MIDI',
+                    'MIDI-порт',
                     devices.keys.toList(),
                     names: devices,
                   ),
-                  const Text('Nota, programa o control MIDI (0–127).'),
+                  const Text('Нота, программа или контроллер MIDI (0–127).'),
                   Row(
                     children: [
                       Expanded(child: number('keyA', 'A', 60, 0, 127)),
@@ -227,13 +227,13 @@ class _ControlsState extends State<_Controls> {
                 ],
                 toggle(
                   'alerts',
-                  'Avisos térmicos',
-                  'Avisa al subir el riesgo térmico sin modificar el bitrate.',
+                  'Тепловые предупреждения',
+                  'Предупреждает о росте риска перегрева, не меняя битрейт.',
                 ),
                 toggle(
                   'reconnect',
-                  'Reconexión rápida SRT y RIST',
-                  'Reintenta una salida interrumpida cuando Android recupera la red.',
+                  'Быстрое переподключение SRT и RIST',
+                  'Повторно запускает прерванный вывод, когда Android восстанавливает сеть.',
                 ),
                 const Divider(),
                 const ListTile(
@@ -241,23 +241,23 @@ class _ControlsState extends State<_Controls> {
                   leading: Icon(Icons.closed_caption_outlined),
                   title: Text('LocalVocal'),
                   subtitle: Text(
-                    'Crea una fuente Texto. En Filtros del micrófono agrega LocalVocal y elige esa fuente como destino.',
+                    'Создайте источник «Текст». В фильтрах микрофона добавьте LocalVocal и выберите этот источник как целевой.',
                   ),
                 ),
                 const ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.tune),
-                  title: Text('Shader y monitor de audio'),
+                  title: Text('Шейдер и аудиомонитор'),
                   subtitle: Text(
-                    'Agrega Filtro Shader GPU a una fuente de video o Monitor de Audio a una fuente de sonido.',
+                    'Добавьте GPU-фильтр шейдера к видеоисточнику или аудиомонитор к звуковому источнику.',
                   ),
                 ),
                 const ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.router_outlined),
-                  title: Text('Red y macros'),
+                  title: Text('Сеть и макросы'),
                   subtitle: Text(
-                    'SRTLA está en Herramientas de producción → Salidas. En Qt, abre Herramientas para las macros avanzadas y la salida OMT. Requiere módulos incluidos en la APK.',
+                    'SRTLA находится в «Инструменты производства» → «Выводы». В Qt откройте «Инструменты» для расширенных макросов и вывода OMT. Нужны модули, включённые в APK.',
                   ),
                 ),
               ],
@@ -269,7 +269,7 @@ class _ControlsState extends State<_Controls> {
             width: double.infinity,
             child: FilledButton(
               onPressed: busy ? null : apply,
-              child: const Text('Aplicar a esta sesión'),
+              child: const Text('Применить к этому сеансу'),
             ),
           ),
         ],

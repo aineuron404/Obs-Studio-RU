@@ -62,7 +62,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
   bool dirty = false, pendingSave = false, closing = false, allowPop = false;
   String? error;
   Future<void>? drain;
-  static const labels = ['Izquierda', 'Derecha', 'Arriba', 'Abajo'];
+  static const labels = ['Слева', 'Справа', 'Сверху', 'Снизу'];
   List<int> get initial => [
     widget.source.cropLeft,
     widget.source.cropRight,
@@ -115,7 +115,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
       setState(
         () => error = result['ok'] == true
             ? null
-            : 'No se pudo aplicar. Comprueba que la fuente siga disponible y desbloqueada.',
+            : 'Не удалось применить. Проверьте, что источник доступен и не заблокирован.',
       );
     }
   }
@@ -149,7 +149,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
           widget.preview ??
           Center(
             child: Text(
-              'Vista previa de ${widget.source.name}',
+              'Предпросмотр: ${widget.source.name}',
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white70),
             ),
@@ -172,7 +172,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Recortar · ${widget.source.name}',
+                      'Обрезка · ${widget.source.name}',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: p.text,
@@ -182,7 +182,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                   ),
                   TextButton(
                     onPressed: closing ? null : close,
-                    child: const Text('Listo'),
+                    child: const Text('Готово'),
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -239,8 +239,8 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                       padding: const EdgeInsets.all(8),
                       child: Text(
                         widget.source.locked
-                            ? 'Desbloquea la fuente para recortarla.'
-                            : 'La fuente no entrega video. Actívala desde Fuentes. Para Pantalla, autoriza la captura.',
+                            ? 'Разблокируйте источник, чтобы обрезать его.'
+                            : 'Источник не выдаёт видео. Включите его в разделе «Источники». Для «Экрана» разрешите захват.',
                         style: TextStyle(color: p.textMuted),
                       ),
                     ),
@@ -252,7 +252,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                             isExpanded: true,
                             initialValue: edge,
                             decoration: const InputDecoration(
-                              labelText: 'Borde',
+                              labelText: 'Край',
                               contentPadding: EdgeInsets.symmetric(
                                 horizontal: 12,
                               ),
@@ -279,7 +279,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                           style: TextButton.styleFrom(
                             minimumSize: const Size(48, 48),
                           ),
-                          child: Text('Paso: $step px'),
+                          child: Text('Шаг: $step px'),
                         ),
                       ],
                     ),
@@ -294,7 +294,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                     Row(
                       children: [
                         IconButton(
-                          tooltip: 'Reducir ${labels[edge]}',
+                          tooltip: 'Уменьшить: ${labels[edge]}',
                           constraints: const BoxConstraints(
                             minWidth: 48,
                             minHeight: 48,
@@ -316,7 +316,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Aumentar ${labels[edge]}',
+                          tooltip: 'Увеличить: ${labels[edge]}',
                           constraints: const BoxConstraints(
                             minWidth: 48,
                             minHeight: 48,
@@ -333,7 +333,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                       style: TextStyle(color: p.textMuted, fontSize: 12),
                     ),
                     ExpansionTile(
-                      title: const Text('Rotación'),
+                      title: const Text('Поворот'),
                       tilePadding: EdgeInsets.zero,
                       children: [
                         Slider(
@@ -372,7 +372,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                             unawaited(push(save: true));
                           },
                     child: const Text(
-                      'Quitar recorte',
+                      'Убрать обрезку',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -390,7 +390,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                             unawaited(push(save: true));
                           },
                     child: const Text(
-                      'Volver al inicial',
+                      'Вернуть исходное',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -400,7 +400,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
           if (error != null)
             TextButton(
               onPressed: closing ? null : () => Navigator.pop(context),
-              child: const Text('Cerrar'),
+              child: const Text('Закрыть'),
             ),
         ],
       ),

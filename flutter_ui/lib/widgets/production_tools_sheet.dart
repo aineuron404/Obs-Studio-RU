@@ -78,7 +78,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
   final _ndiName = TextEditingController(text: 'OBS Android');
 
   // PTZ add camera
-  final _ptzName = TextEditingController(text: 'Cámara PTZ 1');
+  final _ptzName = TextEditingController(text: 'PTZ-камера 1');
   final _ptzHost = TextEditingController();
   final _ptzPort = TextEditingController(text: '52381');
   String _ptzProto = 'visca_udp';
@@ -267,7 +267,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
         if (audioWarn.isNotEmpty) _banner(audioWarn, warn: true),
         if (cgnatWarn.isNotEmpty) _banner(cgnatWarn, warn: true),
         _card(
-          'Dispositivo, RAM y Presupuesto Replay',
+          'Устройство, ОЗУ и бюджет повтора',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -277,7 +277,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
               ),
               const SizedBox(height: 4),
               Text(
-                'RAM libre: ${_diag['ramAvailMb'] ?? 0} MB / ${_diag['ramTotalMb'] ?? 0} MB · Límite Replay dinámico: ${_diag['replayBudgetMb'] ?? 96} MiB',
+                'Свободно ОЗУ: ${_diag['ramAvailMb'] ?? 0} МБ / ${_diag['ramTotalMb'] ?? 0} МБ · Динамический лимит повтора: ${_diag['replayBudgetMb'] ?? 96} МиБ',
                 style: TextStyle(color: _p.textMuted, fontSize: 11.5),
               ),
             ],
@@ -289,7 +289,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
           ),
         ),
         _card(
-          'Codificadores MediaCodec (Hardware)',
+          'Кодеки MediaCodec (аппаратные)',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -315,7 +315,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '${c['label']}: ${c['supported'] == true ? '${c['hardware'] == true ? 'HW' : 'SW'} · máx ${c['maxInstances']} inst.' : 'No disponible'}${(c['maxWidth'] as num? ?? 0) > 0 ? ' · ${c['maxWidth']}×${c['maxHeight']}' : ''}',
+                          '${c['label']}: ${c['supported'] == true ? '${c['hardware'] == true ? 'HW' : 'SW'} · макс. ${c['maxInstances']} экз.' : 'Недоступно'}${(c['maxWidth'] as num? ?? 0) > 0 ? ' · ${c['maxWidth']}×${c['maxHeight']}' : ''}',
                           style: TextStyle(color: _p.text, fontSize: 11.5),
                         ),
                       ),
@@ -326,42 +326,42 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
           ),
         ),
         _card(
-          'Red LAN, OMT y NDI (mDNS automático)',
+          'Сеть LAN, OMT и NDI (автоматический mDNS)',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Transporte: ${net['wifi'] == true ? 'Wi-Fi' : ''}${net['ethernet'] == true ? ' Ethernet' : ''}${net['cellular'] == true ? ' Datos móviles' : ''} · IPv4: ${ips.isEmpty ? 'ninguna' : ips}',
+                'Транспорт: ${net['wifi'] == true ? 'Wi-Fi' : ''}${net['ethernet'] == true ? ' Ethernet' : ''}${net['cellular'] == true ? ' Мобильные данные' : ''} · IPv4: ${ips.isEmpty ? 'нет' : ips}',
                 style: TextStyle(color: _p.textMuted, fontSize: 11.5),
               ),
               const SizedBox(height: 6),
               Text(
-                'Fuentes OMT detectadas (_omt._tcp): ${omtList.isEmpty ? 'ninguna en LAN' : omtList.map((e) => '${e['name']} (${e['url']})').join(', ')}',
+                'Обнаружены источники OMT (_omt._tcp): ${omtList.isEmpty ? 'нет в LAN' : omtList.map((e) => '${e['name']} (${e['url']})').join(', ')}',
                 style: TextStyle(color: _p.text, fontSize: 11.5),
               ),
               const SizedBox(height: 4),
               Text(
-                'Fuentes NDI detectadas (_ndi._tcp): ${ndiList.isEmpty ? 'ninguna en LAN' : ndiList.map((e) => '${e['name']} (${e['address']})').join(', ')}',
+                'Обнаружены источники NDI (_ndi._tcp): ${ndiList.isEmpty ? 'нет в LAN' : ndiList.map((e) => '${e['name']} (${e['address']})').join(', ')}',
                 style: TextStyle(color: _p.text, fontSize: 11.5),
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: widget.onOpenWebRemoteQr,
                 icon: const Icon(Icons.qr_code_2_rounded, size: 16),
-                label: const Text('Abrir Control Remoto Web (QR)'),
+                label: const Text('Открыть веб-пульт (QR)'),
               ),
             ],
           ),
         ),
         _card(
-          'Runtimes opcionales externos (NDI y Live2D)',
+          'Дополнительные внешние среды (NDI и Live2D)',
           Column(
             children: [
               Row(
                 children: [
                   Expanded(
                     child: Text(
-                      'NDI ARM64 (libndi.so): ${ndiInstalled ? 'Instalado' : 'No instalado'}',
+                      'NDI ARM64 (libndi.so): ${ndiInstalled ? 'Установлено' : 'Не установлено'}',
                       style: TextStyle(
                         color: ndiInstalled ? _p.activeGreen : _p.text,
                         fontSize: 12,
@@ -381,7 +381,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                         await _refreshAll();
                       }
                     }),
-                    child: const Text('Importar NDI'),
+                    child: const Text('Импортировать NDI'),
                   ),
                 ],
               ),
@@ -390,7 +390,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 children: [
                   Expanded(
                     child: Text(
-                      'Live2D Cubism Core: ${cubismInstalled ? 'Instalado' : 'No instalado'}',
+                      'Live2D Cubism Core: ${cubismInstalled ? 'Установлено' : 'Не установлено'}',
                       style: TextStyle(
                         color: cubismInstalled ? _p.activeGreen : _p.text,
                         fontSize: 12,
@@ -401,7 +401,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                     onPressed: () async {
                       await widget.bridge.pickCubismCore();
                     },
-                    child: const Text('Importar Cubism'),
+                    child: const Text('Импортировать Cubism'),
                   ),
                 ],
               ),
@@ -424,14 +424,14 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
       padding: const EdgeInsets.all(12),
       children: [
         _card(
-          'Repetición Instantánea (Instant Replay)',
+          'Мгновенный повтор (Instant Replay)',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 replayActive
-                    ? 'ACTIVO · ${bufferedSec.toStringAsFixed(1)} s en RAM (${bufferedMb.toStringAsFixed(1)} / $budgetMb MiB)'
-                    : 'Detenido · Presupuesto dinámico: $budgetMb MiB',
+                    ? 'АКТИВЕН · ${bufferedSec.toStringAsFixed(1)} с в ОЗУ (${bufferedMb.toStringAsFixed(1)} / $budgetMb МиБ)'
+                    : 'Остановлен · динамический бюджет: $budgetMb МиБ',
                 style: TextStyle(
                   color: replayActive ? _p.activeGreen : _p.textMuted,
                   fontSize: 12,
@@ -480,7 +480,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                       replayActive ? Icons.stop_rounded : Icons.replay_rounded,
                       size: 16,
                     ),
-                    label: Text(replayActive ? 'Detener buffer' : 'Iniciar buffer'),
+                    label: Text(replayActive ? 'Остановить буфер' : 'Запустить буфер'),
                   ),
                   if (replayActive) ...[
                     FilledButton.tonalIcon(
@@ -496,7 +496,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                                 }
                               }),
                       icon: const Icon(Icons.save_alt_rounded, size: 16),
-                      label: const Text('Guardar 15s'),
+                      label: const Text('Сохранить 15 с'),
                     ),
                     FilledButton.tonalIcon(
                       onPressed: _busy
@@ -511,7 +511,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                                 }
                               }),
                       icon: const Icon(Icons.save_alt_rounded, size: 16),
-                      label: const Text('Guardar 30s'),
+                      label: const Text('Сохранить 30 с'),
                     ),
                   ],
                 ],
@@ -520,14 +520,14 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
           ),
         ),
         _card(
-          'Grabación ISO (Multi-fuente / Mosaico 2×2)',
+          'ISO-запись (несколько источников / мозаика 2×2)',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 isoActive
-                    ? 'GRABANDO ISO · ${isoElapsed}s'
-                    : 'Elige hasta 4 fuentes de la escena actual:',
+                    ? 'ISO-ЗАПИСЬ · ${isoElapsed} с'
+                    : 'Выберите до 4 источников текущей сцены:',
                 style: TextStyle(
                   color: isoActive ? _p.liveRed : _p.textMuted,
                   fontSize: 12,
@@ -538,7 +538,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: const Text(
-                  'Modo Mosaico 2×2 (1 encoder GPU · 75% menos carga térmica)',
+                  'Режим мозаики 2×2 (1 GPU-кодер · на 75% меньше нагрева)',
                   style: TextStyle(fontSize: 12),
                 ),
                 value: _isoMosaic,
@@ -546,7 +546,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
               ),
               if (widget.sceneSources.isEmpty)
                 Text(
-                  'Agregá fuentes a la escena para grabar en ISO.',
+                  'Добавьте источники в сцену для ISO-записи.',
                   style: TextStyle(color: _p.textMuted, fontSize: 11.5),
                 )
               else
@@ -602,7 +602,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                   isoActive ? Icons.stop_rounded : Icons.fiber_manual_record_rounded,
                   size: 16,
                 ),
-                label: Text(isoActive ? 'Detener ISO' : 'Iniciar grabación ISO'),
+                label: Text(isoActive ? 'Остановить ISO' : 'Начать ISO-запись'),
               ),
             ],
           ),
@@ -621,13 +621,13 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
       padding: const EdgeInsets.all(12),
       children: [
         _card(
-          'Salida SRT (Caller / Listener)',
+          'Вывод SRT (Caller / Listener)',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (likelyCgnat && _srtMode == 'listener')
                 _banner(
-                  'Estás en datos móviles (CGNAT): SRT Listener probablemente no recibirá conexiones entrantes. Cambiá a modo Caller.',
+                  'Вы в мобильной сети (CGNAT): SRT Listener, скорее всего, не примет входящие подключения. Переключитесь на режим Caller.',
                   warn: true,
                 ),
               SegmentedButton<String>(
@@ -643,14 +643,14 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
               ),
               const SizedBox(height: 8),
               if (_srtMode == 'srtla' || _srt.containsKey('bondedPaths'))
-                Text('SRTLA experimental · Wi-Fi y datos móviles. Requiere un receptor SRTLA. '
-                    'Puede generar cargos. Rutas conectadas: ${_srt["bondedPaths"] ?? 0}/2.'),
+                Text('SRTLA (экспериментально) · Wi-Fi и мобильные данные. Нужен приёмник SRTLA. '
+                    'Возможны расходы. Подключено маршрутов: ${_srt["bondedPaths"] ?? 0}/2.'),
               if (_srtMode != 'listener')
                 TextField(
                   controller: _srtHost,
                   enabled: !srtActive,
                   decoration: const InputDecoration(
-                    labelText: 'Host / IP destino SRT',
+                    labelText: 'Хост / IP назначения SRT',
                     isDense: true,
                   ),
                 ),
@@ -662,7 +662,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                       controller: _srtPort,
                       enabled: !srtActive,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Puerto', isDense: true),
+                      decoration: const InputDecoration(labelText: 'Порт', isDense: true),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -671,7 +671,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                       controller: _srtLatency,
                       enabled: !srtActive,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Latencia ms', isDense: true),
+                      decoration: const InputDecoration(labelText: 'Задержка, мс', isDense: true),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -691,7 +691,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 enabled: !srtActive,
                 obscureText: true,
                 decoration: const InputDecoration(
-                  labelText: 'Passphrase cifrado (opcional, 10-79 caracteres)',
+                  labelText: 'Парольная фраза шифрования (необязательно, 10–79 символов)',
                   isDense: true,
                 ),
               ),
@@ -720,13 +720,13 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                   backgroundColor: srtActive ? _p.liveRed : null,
                 ),
                 icon: Icon(srtActive ? Icons.stop_rounded : Icons.podcasts_rounded, size: 16),
-                label: Text(srtActive ? 'Detener SRT' : 'Iniciar salida SRT'),
+                label: Text(srtActive ? 'Остановить SRT' : 'Запустить вывод SRT'),
               ),
             ],
           ),
         ),
         _card(
-          'Salida NDI en red',
+          'Вывод NDI по сети',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -734,7 +734,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 controller: _ndiName,
                 enabled: !ndiActive,
                 decoration: const InputDecoration(
-                  labelText: 'Nombre del canal NDI',
+                  labelText: 'Название канала NDI',
                   isDense: true,
                 ),
               ),
@@ -758,19 +758,19 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                   backgroundColor: ndiActive ? _p.liveRed : null,
                 ),
                 icon: Icon(ndiActive ? Icons.stop_rounded : Icons.cast_rounded, size: 16),
-                label: Text(ndiActive ? 'Detener salida NDI' : 'Iniciar salida NDI'),
+                label: Text(ndiActive ? 'Остановить вывод NDI' : 'Запустить вывод NDI'),
               ),
             ],
           ),
         ),
         _card(
-          'Salida HDMI / Pantalla externa (Miracast)',
+          'Вывод HDMI / внешний экран (Miracast)',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (_displays.isEmpty)
                 Text(
-                  'No se detectan pantallas HDMI/USB-C o Wi-Fi conectadas.',
+                  'Подключённые экраны HDMI/USB-C или Wi-Fi не найдены.',
                   style: TextStyle(color: _p.textMuted, fontSize: 12),
                 )
               else
@@ -797,7 +797,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                                   });
                                 }
                               }),
-                      child: Text(d['active'] == true ? 'Detener' : 'Enviar'),
+                      child: Text(d['active'] == true ? 'Остановить' : 'Отправить'),
                     ),
                   ),
             ],
@@ -834,7 +834,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
       children: [
         if (status.isNotEmpty) _banner(status),
         _card(
-          'Cámara PTZ activa (${cams.length})',
+          'Активная PTZ-камера (${cams.length})',
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -844,7 +844,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                   initialValue: activeIndex,
                   isExpanded: true,
                   isDense: true,
-                  decoration: const InputDecoration(labelText: 'Cámara seleccionada'),
+                  decoration: const InputDecoration(labelText: 'Выбранная камера'),
                   items: [
                     for (var i = 0; i < cams.length; i++)
                       DropdownMenuItem<int>(
@@ -858,7 +858,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 )
               else
                 Text(
-                  'Agregá una cámara IP (VISCA / ONVIF / Pelco-D) o pulsá Descubrir ONVIF.',
+                  'Добавьте IP-камеру (VISCA / ONVIF / Pelco-D) или нажмите «Найти ONVIF».',
                   style: TextStyle(color: _p.textMuted, fontSize: 12),
                 ),
               const SizedBox(height: 10),
@@ -918,7 +918,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                   OutlinedButton.icon(
                     onPressed: () => ptzSend({'action': 'discover_onvif'}),
                     icon: const Icon(Icons.radar_rounded, size: 16),
-                    label: const Text('Descubrir ONVIF'),
+                    label: const Text('Найти ONVIF'),
                   ),
                 ],
               ),
@@ -929,7 +929,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 children: [
                   for (var p = 1; p <= 6; p++)
                     ActionChip(
-                      label: Text('Preset $p'),
+                      label: Text('Пресет $p'),
                       onPressed: () => ptzSend({'action': 'preset_recall', 'preset': p}),
                     ),
                 ],
@@ -938,7 +938,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
           ),
         ),
         _card(
-          'Agregar cámara PTZ',
+          'Добавить PTZ-камеру',
           Column(
             children: [
               Row(
@@ -946,7 +946,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                   Expanded(
                     child: TextField(
                       controller: _ptzName,
-                      decoration: const InputDecoration(labelText: 'Nombre', isDense: true),
+                      decoration: const InputDecoration(labelText: 'Название', isDense: true),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -955,7 +955,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                       key: ValueKey('proto_$_ptzProto'),
                       initialValue: _ptzProto,
                       isDense: true,
-                      decoration: const InputDecoration(labelText: 'Protocolo'),
+                      decoration: const InputDecoration(labelText: 'Протокол'),
                       items: const [
                         DropdownMenuItem(value: 'visca_udp', child: Text('VISCA UDP')),
                         DropdownMenuItem(value: 'visca_tcp', child: Text('VISCA TCP')),
@@ -976,7 +976,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                     flex: 2,
                     child: TextField(
                       controller: _ptzHost,
-                      decoration: const InputDecoration(labelText: 'IP LAN (ej. 192.168.1.50)', isDense: true),
+                      decoration: const InputDecoration(labelText: 'IP в LAN (напр. 192.168.1.50)', isDense: true),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -984,7 +984,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                     child: TextField(
                       controller: _ptzPort,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Puerto', isDense: true),
+                      decoration: const InputDecoration(labelText: 'Порт', isDense: true),
                     ),
                   ),
                 ],
@@ -1001,7 +1001,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                     'port': int.tryParse(_ptzPort.text.trim()) ?? 52381,
                   }),
                   icon: const Icon(Icons.add_rounded, size: 16),
-                  label: const Text('Guardar cámara PTZ'),
+                  label: const Text('Сохранить PTZ-камеру'),
                 ),
               ),
             ],
@@ -1024,7 +1024,7 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Herramientas de Producción',
+                    'Инструменты производства',
                     style: TextStyle(
                       color: _p.text,
                       fontSize: 15,
@@ -1047,8 +1047,8 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
             labelColor: _p.text,
             unselectedLabelColor: _p.textMuted,
             tabs: const [
-              Tab(icon: Icon(Icons.monitor_heart_rounded, size: 16), text: 'Diagnóstico'),
-              Tab(icon: Icon(Icons.replay_rounded, size: 16), text: 'Replay / ISO'),
+              Tab(icon: Icon(Icons.monitor_heart_rounded, size: 16), text: 'Диагностика'),
+              Tab(icon: Icon(Icons.replay_rounded, size: 16), text: 'Повтор / ISO'),
               Tab(icon: Icon(Icons.podcasts_rounded, size: 16), text: 'SRT / NDI / HDMI'),
               Tab(icon: Icon(Icons.control_camera_rounded, size: 16), text: 'PTZ'),
             ],

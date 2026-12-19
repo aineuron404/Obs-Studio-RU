@@ -93,9 +93,9 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
           SnackBar(
             content: Text(
               result.ok
-                  ? 'Se solicitó guardar el clip vertical.'
+                  ? 'Запрошено сохранение вертикального клипа.'
                   : result.error.isEmpty
-                  ? 'No se pudo completar la operación.'
+                  ? 'Не удалось выполнить операцию.'
                   : result.error,
             ),
           ),
@@ -135,17 +135,17 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
       context: context,
       builder: (_) => ObsTextPromptDialog(
         title: rename
-            ? 'Renombrar escena'
+            ? 'Переименовать сцену'
             : program
-            ? 'Copiar Programa'
+            ? 'Копировать программу'
             : scene.isEmpty
-            ? 'Nueva escena vertical'
-            : 'Duplicar escena',
-        labelText: 'Nombre de la escena 9:16',
+            ? 'Новая вертикальная сцена'
+            : 'Дублировать сцену',
+        labelText: 'Название сцены 9:16',
         initialValue: scene.isEmpty
             ? ''
             : '${_label(scene)}${rename ? "" : " copia"}',
-        confirmLabel: rename ? 'Guardar' : 'Crear',
+        confirmLabel: rename ? 'Сохранить' : 'Создать',
       ),
     );
     if (name == null || name.trim().isEmpty) return;
@@ -160,18 +160,18 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('¿Eliminar ${_label(scene)}?'),
+        title: Text('Удалить «${_label(scene)}»?'),
         content: const Text(
-          'También se quitarán sus vínculos. Las fuentes compartidas seguirán en las otras escenas.',
+          'Его связи тоже будут удалены. Общие источники останутся в других сценах.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: const Text('Отмена'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
+            child: const Text('Удалить'),
           ),
         ],
       ),
@@ -205,7 +205,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
                   ),
                 ),
                 PopupMenuButton<String>(
-                  tooltip: 'Opciones de ${_label(scene)}',
+                  tooltip: 'Параметры: ${_label(scene)}',
                   onSelected: (action) async {
                     switch (action) {
                       case 'copy':
@@ -223,20 +223,20 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
                     }
                   },
                   itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'copy', child: Text('Duplicar')),
+                    const PopupMenuItem(value: 'copy', child: Text('Дублировать')),
                     if (editable)
                       const PopupMenuItem(
                         value: 'rename',
-                        child: Text('Renombrar'),
+                        child: Text('Переименовать'),
                       ),
                     if (scene != v.sceneChoices.first)
-                      const PopupMenuItem(value: 'up', child: Text('Subir')),
+                      const PopupMenuItem(value: 'up', child: Text('Вверх')),
                     if (scene != v.sceneChoices.last)
-                      const PopupMenuItem(value: 'down', child: Text('Bajar')),
+                      const PopupMenuItem(value: 'down', child: Text('Вниз')),
                     if (editable)
                       const PopupMenuItem(
                         value: 'delete',
-                        child: Text('Eliminar'),
+                        child: Text('Удалить'),
                       ),
                   ],
                 ),
@@ -244,7 +244,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
             ),
             if (!editable)
               const Text(
-                'Duplicá esta escena anterior para editarla en el lienzo independiente.',
+                'Продублируйте эту предыдущую сцену, чтобы редактировать её на отдельном холсте.',
                 style: TextStyle(fontSize: 12),
               ),
             Align(
@@ -255,13 +255,13 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
                     TextButton.icon(
                       onPressed: () => _open(scene),
                       icon: const Icon(Icons.edit_outlined, size: 17),
-                      label: const Text('Editar fuentes'),
+                      label: const Text('Изменить источники'),
                     ),
                   TextButton(
                     onPressed: !v.linked && current
                         ? null
                         : () => _save({'scene': scene}),
-                    child: Text(!v.linked && current ? 'Activa' : 'Activar'),
+                    child: Text(!v.linked && current ? 'Активна' : 'Включить'),
                   ),
                   if (v.program.isNotEmpty)
                     TextButton(
@@ -269,7 +269,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
                         'main': v.program,
                         'scene': scene,
                       }),
-                      child: const Text('Vincular a Programa'),
+                      child: const Text('Привязать к программе'),
                     ),
                 ],
               ),
@@ -288,12 +288,12 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
         FilledButton.icon(
           onPressed: () => _name(),
           icon: const Icon(Icons.add, size: 18),
-          label: const Text('Nueva escena'),
+          label: const Text('Новая сцена'),
         ),
         OutlinedButton.icon(
           onPressed: () => _name(program: true),
           icon: const Icon(Icons.copy, size: 16),
-          label: const Text('Copiar Programa'),
+          label: const Text('Копировать программу'),
         ),
       ],
     ),
@@ -301,7 +301,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
       const Padding(
         padding: EdgeInsets.symmetric(vertical: 10),
         child: Text(
-          'Creá un diseño 9:16 vacío o copiá las capas de Programa. Después podés editarlo y activarlo o vincularlo.',
+          'Создайте пустой макет 9:16 или скопируйте слои программы. Потом его можно изменить, включить или привязать.',
           style: TextStyle(fontSize: 13),
         ),
       ),
@@ -309,20 +309,20 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
     TextButton.icon(
       onPressed: () => _save({'fit': 1}),
       icon: const Icon(Icons.center_focus_strong, size: 18),
-      label: const Text('Seguir Programa'),
+      label: const Text('Следовать за программой'),
     ),
   ];
 
   List<Widget> _links(ObsVerticalStreamState v) => [
     SwitchListTile(
       contentPadding: EdgeInsets.zero,
-      title: const Text('Escenas vinculadas'),
-      subtitle: Text('Programa · ${v.program}'),
+      title: const Text('Связанные сцены'),
+      subtitle: Text('Программа · ${v.program}'),
       value: v.linked,
       onChanged: (on) => _save({'fit': on ? 4 : 1}),
     ),
     const Text(
-      'Al cambiar Programa se aplica el diseño elegido. Mantener conserva la última escena vertical. Elegir un vínculo activa este modo.',
+      'При смене программы применяется выбранный макет. «Оставить» сохраняет последнюю вертикальную сцену. Выбор привязки включает этот режим.',
       style: TextStyle(fontSize: 12),
     ),
     for (final main in v.mainScenes)
@@ -344,11 +344,11 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
           items: [
             const DropdownMenuItem(
               value: '__FOLLOW__',
-              child: Text('Seguir Programa'),
+              child: Text('Следовать за программой'),
             ),
             const DropdownMenuItem(
               value: '__UNLINKED__',
-              child: Text('Mantener la anterior'),
+              child: Text('Оставить предыдущую'),
             ),
             for (final name in v.sceneChoices)
               DropdownMenuItem(
@@ -369,7 +369,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
     if (v.sceneChoices.isEmpty)
       TextButton(
         onPressed: () => _name(),
-        child: const Text('Nueva escena vertical'),
+        child: const Text('Новая вертикальная сцена'),
       ),
   ];
 
@@ -430,7 +430,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
         initialValue: fit,
         isExpanded: true,
         decoration: const InputDecoration(
-          labelText: 'Diseño de salida',
+          labelText: 'Макет вывода',
           border: OutlineInputBorder(),
         ),
         items: [
@@ -438,17 +438,17 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
             DropdownMenuItem(
               value: -i - 1,
               child: Text(
-                'Escena · ${_label(v.sceneChoices[i])}',
+                'Сцена · ${_label(v.sceneChoices[i])}',
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-          const DropdownMenuItem(value: 1, child: Text('Programa recortado')),
-          const DropdownMenuItem(value: 2, child: Text('Programa + imagen')),
+          const DropdownMenuItem(value: 1, child: Text('Обрезанная программа')),
+          const DropdownMenuItem(value: 2, child: Text('Программа + изображение')),
           const DropdownMenuItem(
             value: 3,
-            child: Text('Programa + fondo borroso'),
+            child: Text('Программа + размытый фон'),
           ),
-          const DropdownMenuItem(value: 4, child: Text('Escenas vinculadas')),
+          const DropdownMenuItem(value: 4, child: Text('Связанные сцены')),
         ],
         onChanged: (n) {
           if (n == null) return;
@@ -460,7 +460,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
         },
       ),
       if (fit == 1 || fit == 4 && v.resolved.isEmpty)
-        _slider(v, 'cropX', 'Recorte X', -100, 100),
+        _slider(v, 'cropX', 'Обрезка X', -100, 100),
       if (fit == 2 || fit == 3) ...[
         if (fit == 2)
           Row(
@@ -471,7 +471,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
                   icon: const Icon(Icons.image_outlined),
                   label: Text(
                     v.background.isEmpty
-                        ? 'Elegir imagen'
+                        ? 'Выбрать изображение'
                         : v.background.split('/').last,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -480,23 +480,23 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
               if (v.background.isNotEmpty)
                 IconButton(
                   onPressed: () => _save({'background': ''}),
-                  tooltip: 'Quitar fondo',
+                  tooltip: 'Убрать фон',
                   icon: const Icon(Icons.close),
                 ),
             ],
           ),
-        if (fit == 3) _slider(v, 'blur', 'Desenfoque', 15, 100, 65),
-        _slider(v, 'posX', 'Posición X', -100, 100),
-        _slider(v, 'posY', 'Posición Y', -100, 100),
-        _slider(v, 'scale', 'Tamaño %', 25, 180, 100),
+        if (fit == 3) _slider(v, 'blur', 'Размытие', 15, 100, 65),
+        _slider(v, 'posX', 'Позиция X', -100, 100),
+        _slider(v, 'posY', 'Позиция Y', -100, 100),
+        _slider(v, 'scale', 'Размер %', 25, 180, 100),
         Wrap(
           spacing: 4,
           children: [
             for (final preset in [
-              ('Arriba', -80, 100),
-              ('Centro', 0, 100),
-              ('Abajo', 80, 100),
-              ('Chico', 0, 65),
+              ('Сверху', -80, 100),
+              ('Центр', 0, 100),
+              ('Снизу', 80, 100),
+              ('Малый', 0, 65),
             ])
               ActionChip(
                 label: Text(preset.$1),
@@ -515,12 +515,12 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
             'scale': 100,
             'blur': 65,
           }),
-          child: const Text('Restablecer encuadre'),
+          child: const Text('Сбросить кадрирование'),
         ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        title: const Text('Gráficos globales'),
-        subtitle: const Text('Mostrar moscas en la salida vertical'),
+        title: const Text('Общая графика'),
+        subtitle: const Text('Показывать логотипы в вертикальном выводе'),
         value: v.showBugs,
         onChanged: (on) => _save({'showBugs': on}),
       ),
@@ -535,10 +535,10 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
             icon: const Icon(Icons.sensors),
             label: Text(
               streaming
-                  ? 'Detener emisión'
+                  ? 'Остановить трансляцию'
                   : v.configured
-                  ? 'Transmitir'
-                  : 'Configurar emisión',
+                  ? 'Транслировать'
+                  : 'Настроить трансляцию',
             ),
           ),
           OutlinedButton.icon(
@@ -548,36 +548,36 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
               v.recording ? Icons.stop : Icons.fiber_manual_record,
               size: 16,
             ),
-            label: Text(v.recording ? 'Detener grabación' : 'Grabar'),
+            label: Text(v.recording ? 'Остановить запись' : 'Записать'),
           ),
         ],
       ),
       if (streaming)
         Text(
           v.reconnecting
-              ? 'Reconectando…'
-              : 'En vivo · ${v.stats["stream_frames"]} cuadros · ${v.stats["stream_dropped"]} perdidos',
+              ? 'Переподключение…'
+              : 'В эфире · ${v.stats["stream_frames"]} кадров · потеряно: ${v.stats["stream_dropped"]}',
         ),
-      if (v.recording) Text('Grabando · ${v.stats["rec_frames"]} cuadros'),
+      if (v.recording) Text('Запись · ${v.stats["rec_frames"]} кадров'),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Backtrack'),
         subtitle: Text(
           v.backtrack
-              ? '${v.stats["backtrack_buffered"]} s en memoria'
-              : 'Guardar los últimos segundos como clip',
+              ? '${v.stats["backtrack_buffered"]} с в памяти'
+              : 'Сохранить последние секунды как клип',
         ),
         value: v.backtrack,
         onChanged: (on) =>
             _run(on ? 'backtrack_vertical' : 'stop_backtrack_vertical'),
       ),
       if (!v.backtrack)
-        _slider(v, 'backtrackSecs', 'Duración (s)', 15, 120, 30),
+        _slider(v, 'backtrackSecs', 'Длительность (с)', 15, 120, 30),
       if (v.backtrack)
         FilledButton.tonalIcon(
           onPressed: () => _run('clip_vertical'),
           icon: const Icon(Icons.save_alt),
-          label: const Text('Guardar clip'),
+          label: const Text('Сохранить клип'),
         ),
     ];
   }
@@ -587,7 +587,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
     final v = _state;
     if (v == null) return const Center(child: CircularProgressIndicator());
     final resolution = v.res == 1 ? '1080 × 1920' : '720 × 1280';
-    final target = v.resolved.isEmpty ? 'Programa' : _label(v.resolved);
+    final target = v.resolved.isEmpty ? 'Программа' : _label(v.resolved);
     return AbsorbPointer(
       absorbing: _busy,
       child: ListView(
@@ -601,10 +601,10 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
                   children: [
                     Text(
                       v.linked
-                          ? 'Vinculada · $target'
+                          ? 'Привязана · $target'
                           : v.resolved.isEmpty
-                          ? 'Seguir Programa'
-                          : 'Escena · $target',
+                          ? 'Следовать за программой'
+                          : 'Сцена · $target',
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
@@ -620,22 +620,22 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
               ),
               IconButton(
                 onPressed: () => _open(''),
-                tooltip: 'Ver salida 9:16',
+                tooltip: 'Показать вывод 9:16',
                 icon: const Icon(Icons.preview_outlined),
               ),
               TextButton.icon(
                 onPressed: _edit,
                 icon: const Icon(Icons.tune, size: 16),
-                label: const Text('Emisión', style: TextStyle(fontSize: 12)),
+                label: const Text('Трансляция', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),
           SegmentedButton<int>(
             showSelectedIcon: false,
             segments: const [
-              ButtonSegment(value: 0, label: Text('Escenas')),
-              ButtonSegment(value: 1, label: Text('Vínculos')),
-              ButtonSegment(value: 2, label: Text('Salida')),
+              ButtonSegment(value: 0, label: Text('Сцены')),
+              ButtonSegment(value: 1, label: Text('Привязки')),
+              ButtonSegment(value: 2, label: Text('Вывод')),
             ],
             selected: {_section},
             onSelectionChanged: (value) {
