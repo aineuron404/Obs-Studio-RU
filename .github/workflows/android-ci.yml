@@ -60,16 +60,35 @@ jobs:
           if ($LASTEXITCODE) { throw 'Flutter pub get failed' }
           & ../tools/flutter/bin/flutter.bat analyze --no-pub
           if ($LASTEXITCODE) { throw 'Flutter analysis failed' }
-      - name: Build pinned native dependencies and libobs
+      - name: Fetch sources and bootstrap tools
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/fetch-source.ps1
           ./scripts/bootstrap-tools.ps1
+      - name: Restore native dependencies cache
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/deps
+          key: native-deps-arm64-${{ hashFiles('dependencies-lock.json', 'scripts/build-stream-dependencies.ps1', 'scripts/build-dependencies.ps1', 'scripts/build-frontend-dependencies.ps1', 'scripts/build-srt.ps1', 'scripts/build-vlc-dependencies.ps1', 'scripts/common.ps1') }}
+      - name: Build pinned native dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
           ./scripts/build-stream-dependencies.ps1
           ./scripts/build-dependencies.ps1
           ./scripts/build-frontend-dependencies.ps1
           ./scripts/build-srt.ps1
           ./scripts/build-vlc-dependencies.ps1
+      - name: Save native dependencies cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/deps
+          key: native-deps-arm64-${{ hashFiles('dependencies-lock.json', 'scripts/build-stream-dependencies.ps1', 'scripts/build-dependencies.ps1', 'scripts/build-frontend-dependencies.ps1', 'scripts/build-srt.ps1', 'scripts/build-vlc-dependencies.ps1', 'scripts/common.ps1') }}
+      - name: Build libobs
+        run: |
+          $ErrorActionPreference = 'Stop'
           ./scripts/prepare-source.ps1
           ./scripts/build-libobs.ps1 -Frontend
       - name: Check thermal, preview and bitrate policies
