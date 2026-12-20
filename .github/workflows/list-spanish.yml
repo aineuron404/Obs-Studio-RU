@@ -1,0 +1,23 @@
+name: List Spanish strings
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan source for user-visible strings
+        run: ./scripts/list-spanish-strings.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spanish-strings
+          retention-days: 7
+          path: out/spanish-strings.log
