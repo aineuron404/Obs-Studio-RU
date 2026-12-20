@@ -21,7 +21,7 @@ jobs:
   android-build:
     name: Analyze Flutter and compile Android Java and C++
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     defaults:
       run:
         shell: pwsh
