@@ -86,8 +86,10 @@ jobs:
         if: steps.deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: out/deps
-          key: native-deps-arm64-${{ hashFiles('dependencies-lock.json', 'scripts/build-stream-dependencies.ps1', 'scripts/build-dependencies.ps1', 'scripts/build-frontend-dependencies.ps1', 'scripts/build-srt.ps1', 'scripts/build-vlc-dependencies.ps1', 'scripts/common.ps1') }}
+          path: |
+            out/deps
+            upstream/deps
+          key: native-deps-v2-arm64-${{ hashFiles('dependencies-lock.json', 'scripts/build-stream-dependencies.ps1', 'scripts/build-dependencies.ps1', 'scripts/build-frontend-dependencies.ps1', 'scripts/build-srt.ps1', 'scripts/build-vlc-dependencies.ps1', 'scripts/common.ps1') }}
       - name: Build librist
         run: |
           $ErrorActionPreference = 'Stop'
