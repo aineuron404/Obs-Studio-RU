@@ -52,9 +52,9 @@ jobs:
           git -C tools/flutter checkout --detach $lockedFlutter.revision
           if ($LASTEXITCODE) { throw 'Flutter checkout failed' }
           . ./scripts/common.ps1
+          Resolve-FlutterSdk (Join-Path $PWD 'tools/flutter')
       - name: Apply Russian UI and resolution patches
         run: ./scripts/ru-patches.ps1
-          Resolve-FlutterSdk (Join-Path $PWD 'tools/flutter')
       - name: Analyze Flutter
         working-directory: flutter_ui
         run: |
@@ -100,7 +100,8 @@ jobs:
               git clone --depth 1 --branch v0.2.9 https://code.videolan.org/rist/librist.git upstream/deps/librist
               if ($LASTEXITCODE) { throw 'librist clone failed' }
             }
-            ./scripts/build-rist.ps1 }      
+            ./scripts/build-rist.ps1
+          }
       - name: Build libobs
         run: |
           $ErrorActionPreference = 'Stop'
@@ -117,6 +118,6 @@ jobs:
           name: android-build-logs
           retention-days: 1
           path: |
-            **/ffbuild/config.log
+            out/**/ffbuild/config.log
             out/**/*.log
             android/app/build/outputs/apk/debug/*.apk
