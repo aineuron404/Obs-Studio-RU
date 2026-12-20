@@ -52,6 +52,8 @@ jobs:
           git -C tools/flutter checkout --detach $lockedFlutter.revision
           if ($LASTEXITCODE) { throw 'Flutter checkout failed' }
           . ./scripts/common.ps1
+      - name: Apply Russian UI and resolution patches
+        run: ./scripts/ru-patches.ps1
           Resolve-FlutterSdk (Join-Path $PWD 'tools/flutter')
       - name: Analyze Flutter
         working-directory: flutter_ui
