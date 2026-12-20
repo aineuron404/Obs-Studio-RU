@@ -90,8 +90,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Test-Path out/deps/arm64-v8a/lib/librist.a)) {
-            ./scripts/build-rist.ps1
-          }
+            if (-not (Test-Path upstream/deps/librist/src/rist.c)) {
+              git clone --depth 1 --branch v0.2.9 https://code.videolan.org/rist/librist.git upstream/deps/librist
+              if ($LASTEXITCODE) { throw 'librist clone failed' }
+            }
+            ./scripts/build-rist.ps1 }      
       - name: Build libobs
         run: |
           $ErrorActionPreference = 'Stop'
