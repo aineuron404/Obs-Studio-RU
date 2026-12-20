@@ -86,6 +86,32 @@ Edit-File 'android/app/src/main/cpp/android-ptp.cpp' {
     $t.Replace((U 'C\u00e1mara'), 'Камера')
 }
 
+# Графика в эфире: тексты по умолчанию
+function Edit-JavaSub([string]$name, [object[]]$pairs) {
+    Edit-File "$j$name.java" {
+        param($t)
+        foreach ($p in $pairs) { $t = $t.Replace($p[0], (J $p[1])) }
+        $t
+    }
+}
+
+Edit-Java 'LiveGraphicsManager' @(
+    @('EN VIVO', 'В ЭФИРЕ'),
+    @((U 'T\u00cdTULO PRINCIPAL DEL PROGRAMA'), 'ОСНОВНОЙ ЗАГОЛОВОК ПРОГРАММЫ'),
+    @((U 'Subt\u00edtulo o descripci\u00f3n en pantalla'), 'Подзаголовок или описание на экране')
+)
+Edit-JavaSub 'LiveGraphicsManager' @(
+    @((U '\u00daLTIMO MOMENTO'), 'ПОСЛЕДНИЕ НОВОСТИ'),
+    @((U 'TRANSMISI\u00d3N EN DIRECTO'), 'ПРЯМАЯ ТРАНСЛЯЦИЯ'),
+    @((U 'S\u00cdGUENOS EN REDES SOCIALES'), 'ПОДПИШИТЕСЬ НА НАС В СОЦСЕТЯХ')
+)
+Edit-File 'android/app/src/main/cpp/android-graphics.cpp' {
+    param($t)
+    $t = $t.Replace('"EN VIVO"', '"В ЭФИРЕ"')
+    $t = $t.Replace((U '"T\u00cdTULO PRINCIPAL DEL PROGRAMA"'), '"ОСНОВНОЙ ЗАГОЛОВОК ПРОГРАММЫ"')
+    $t = $t.Replace((U '"Subt\u00edtulo o descripci\u00f3n en pantalla"'), '"Подзаголовок или описание на экране"')
+    $t
+}
 # Форматы 20:9 и 9:20
 $extra = @'
       (2400, 1080, '20:9 \u0433\u043e\u0440\u0438\u0437\u043e\u043d\u0442\u0430\u043b\u044c\u043d\u043e (2400\u00d71080)'),
