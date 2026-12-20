@@ -2,6 +2,17 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
+function U([string]$s) { [regex]::Unescape($s) }
+
+function J([string]$s) {
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $s.ToCharArray()) {
+        if ([int]$ch -gt 127) { [void]$sb.AppendFormat('\u{0:x4}', [int]$ch) }
+        else { [void]$sb.Append($ch) }
+    }
+    $sb.ToString()
+}
+
 function Edit-File([string]$rel, [scriptblock]$edit) {
     $path = Join-Path $root $rel
     if (-not (Test-Path -LiteralPath $path)) { throw "File not found: $rel" }
@@ -16,19 +27,39 @@ function Edit-File([string]$rel, [scriptblock]$edit) {
 }
 
 $j = 'android/app/src/main/java/org/obsandroid/port/'
-$camU = [regex]::Unescape('C\u00e1mara')
-$ruCamJava = '\u041a\u0430\u043c\u0435\u0440\u0430'
-$ruCamCpp = [regex]::Unescape($ruCamJava)
-$close = '"\u0417\u0430\u043a\u0440\u044b\u0442\u044c"'
 
-# Cerrar -> Закрыть
-foreach ($f in 'GraphicsPerformanceSettings','GraphicsDriverSelector','GraphicsDiagnostics','QtObsActivity') {
-    Edit-File "$j$f.java" { param($t) $t.Replace('"Cerrar"', $close) }
+function Edit-Java([string]$name, [object[]]$pairs) {
+    Edit-File "$j$name.java" {
+        param($t)
+        foreach ($p in $pairs) {
+            $t = $t.Replace('"' + $p[0] + '"', '"' + (J $p[1]) + '"')
+        }
+        $t
+    }
 }
 
-# Cámara -> Камера
-Edit-File 'android/app/src/main/cpp/android-ptp.cpp' { param($t) $t.Replace($camU, $ruCamCpp) }
-Edit-File "${j}PtzControlManager.java" { param($t) $t.Replace('"' + $camU + ' PTZ"', '"' + $ruCamJava + ' PTZ"') }
+# Java: диалоги и кнопки
+Edit-Java 'GraphicsDriverSelector' @(
+    @('Cerrar', 'Закрыть'),
+    @((U 'Gr\u00e1ficos y rendimiento'), 'Графика и производительность'),
+    @((U 'Controlador gr\u00e1fico'), 'Графический драйвер'),
+    @('Comprobar compatibilidad', 'Проверить совместимость'),
+    @('Rendimiento adaptativo (ADPF)', 'Адаптивная производительность (ADPF)')
+)
+Edit-Java 'GraphicsPerformanceSettings' @(
+    @('Cerrar', 'Закрыть'),
+    @('Rendimiento adaptativo (ADPF)', 'Адаптивная производительность (ADPF)'),
+    @('Rendimiento adaptativo', 'Адаптивная производительность')
+)
+Edit-Java 'GraphicsDiagnostics' @( ,@('Cerrar', 'Закрыть') )
+Edit-Java 'QtObsActivity' @( ,@('Cerrar', 'Закрыть') )
+Edit-Java 'PtzControlManager' @( ,@((U 'C\u00e1mara PTZ'), 'Камера PTZ') )
+
+# C++: Cámara -> Камера
+Edit-File 'android/app/src/main/cpp/android-ptp.cpp' {
+    param($t)
+    $t.Replace((U 'C\u00e1mara'), 'Камера')
+}
 
 # Форматы 20:9 и 9:20
 $extra = @'
