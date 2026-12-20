@@ -52,8 +52,33 @@ Edit-Java 'GraphicsPerformanceSettings' @(
     @('Rendimiento adaptativo', 'Адаптивная производительность')
 )
 Edit-Java 'GraphicsDiagnostics' @( ,@('Cerrar', 'Закрыть') )
-Edit-Java 'QtObsActivity' @( ,@('Cerrar', 'Закрыть') )
+Edit-Java 'QtObsActivity' @(
+    @('Cerrar', 'Закрыть'),
+    @('Copiar enlace', 'Копировать ссылку'),
+    @('Enlace copiado', 'Ссылка скопирована')
+)
 Edit-Java 'PtzControlManager' @( ,@((U 'C\u00e1mara PTZ'), 'Камера PTZ') )
+
+# Веб-пульт (QR)
+Edit-Java 'WebRemoteServer' @(
+    @('No se pudo iniciar el control remoto', 'Не удалось запустить веб-пульт'),
+    @((U 'Escanea el c\u00f3digo QR desde otro tel\u00e9fono, tablet o PC en la misma red Wi-Fi para controlar escenas, transmisi\u00f3n, grabaci\u00f3n y audio en vivo.\\nUsa solo una red Wi-Fi de confianza (HTTP local).'), 'Отсканируйте QR-код с другого телефона, планшета или ПК в той же сети Wi-Fi, чтобы управлять сценами, трансляцией, записью и звуком в реальном времени.\nИспользуйте только доверенную сеть Wi-Fi (локальный HTTP).'),
+    @((U 'C\u00f3digo QR de Control Remoto Web'), 'QR-код веб-пульта'),
+    @('Servidor detenido', 'Сервер остановлен'),
+    @((U 'Sin conexi\u00f3n Wi-Fi/LAN detectada.\\nConecta el tel\u00e9fono a una red Wi-Fi y pulsa ''Nuevo QR''.'), 'Не обнаружено подключение Wi-Fi/LAN.\nПодключите телефон к сети Wi-Fi и нажмите «Новый QR».'),
+    @('Copiar enlace', 'Копировать ссылку'),
+    @('Enlace copiado al portapapeles', 'Ссылка скопирована в буфер обмена'),
+    @('Enviar enlace', 'Отправить ссылку'),
+    @('Controla OBS Studio desde tu navegador:\n', 'Управляйте OBS Studio из браузера:\n'),
+    @('Control Remoto OBS Studio', 'Пульт управления OBS Studio'),
+    @('Enviar enlace de Control Remoto OBS', 'Отправить ссылку на пульт управления OBS'),
+    @('Nuevo QR / Actualizar IP', 'Новый QR / обновить IP'),
+    @('Clave y QR actualizados', 'Ключ и QR обновлены'),
+    @('Control Remoto Web (QR)', 'Веб-пульт (QR)'),
+    @('Cerrar', 'Закрыть'),
+    @('Desactivar LAN', 'Отключить LAN'),
+    @('Acceso LAN desactivado (solo modo local)', 'Доступ по LAN отключён (только локальный режим)')
+)
 
 # C++: Cámara -> Камера
 Edit-File 'android/app/src/main/cpp/android-ptp.cpp' {
