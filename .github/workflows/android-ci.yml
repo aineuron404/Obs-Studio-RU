@@ -82,5 +82,6 @@ jobs:
           name: android-build-logs
           retention-days: 1
           path: |
-            out/**/logs/*.log
+            **/ffbuild/config.log
+            out/**/*.log
             android/app/build/outputs/apk/debug/*.apk
