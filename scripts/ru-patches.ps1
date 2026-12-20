@@ -78,3 +78,25 @@ Edit-File 'flutter_ui/lib/main.dart' {
     $c = $t.IndexOf('];', $b)
     return $t.Substring(0, $c).TrimEnd() + "`n" + $extra.TrimEnd() + "`n    " + $t.Substring($c)
 }
+
+# Имена источников по умолчанию
+$names = @(
+    @('C\u00e1mara (Android)', 'Камера (Android)'),
+    @('Micr\u00f3fono (Android)', 'Микрофон (Android)'),
+    @('Pantalla (Android)', 'Экран (Android)'),
+    @('Audio interno (Android)', 'Внутренний звук (Android)'),
+    @('Perspectiva 3D (Android)', 'Перспектива 3D (Android)')
+)
+foreach ($f in 'android-sources.cpp', 'obs-flutter-engine.cpp', 'android-graphics.cpp') {
+    Edit-File "android/app/src/main/cpp/$f" {
+        param($t)
+        foreach ($n in $names) { $t = $t.Replace((U $n[0]), $n[1]) }
+        $t
+    }
+}
+
+# Имя сцены по умолчанию
+Edit-File 'android/app/src/main/cpp/obs-flutter-engine.cpp' {
+    param($t)
+    $t.Replace('"Escena 1"', '"Сцена 1"')
+}
