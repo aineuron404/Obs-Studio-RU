@@ -108,6 +108,7 @@ jobs:
           ./scripts/prepare-source.ps1
           ./scripts/fix-webrtc-core-module.ps1
           ./scripts/ru-qt-strings.ps1
+          ./scripts/apply-ru-dict.ps1
           ./scripts/build-libobs.ps1 -Frontend
       - name: Check thermal, preview and bitrate policies
         run: ./scripts/test-thermal-policy.ps1
