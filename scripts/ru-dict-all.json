@@ -1,0 +1,5370 @@
+[
+{
+"e": "Micrófono Webcam USB",
+"r": "Микрофон USB-вебкамеры"
+},
+{
+"e": "Interfaz Audio USB",
+"r": "USB-аудиоинтерфейс"
+},
+{
+"e": "Audio USB",
+"r": "USB-аудио"
+},
+{
+"e": "Entrada de Línea",
+"r": "Линейный вход"
+},
+{
+"e": "Audio HDMI",
+"r": "HDMI-аудио"
+},
+{
+"e": "Micrófono con cable",
+"r": "Проводной микрофон"
+},
+{
+"e": "Micrófono Bluetooth",
+"r": "Bluetooth-микрофон"
+},
+{
+"e": "Micrófono integrado",
+"r": "Встроенный микрофон"
+},
+{
+"e": "Otro micrófono Bluetooth ya está en uso",
+"r": "Другой Bluetooth-микрофон уже используется"
+},
+{
+"e": "Android no pudo activar el micrófono Bluetooth seleccionado",
+"r": "Android не смог включить выбранный Bluetooth-микрофон"
+},
+{
+"e": "Receptor SRTLA inválido",
+"r": "Недопустимый приёмник SRTLA"
+},
+{
+"e": "No se pudo solicitar la red",
+"r": "Не удалось запросить сеть"
+},
+{
+"e": "Sin imágenes, reintentando con la frecuencia del sistema",
+"r": "Нет кадров, повтор с частотой системы"
+},
+{
+"e": "Sin imágenes GPU, reintentando con PixelCopy",
+"r": "Нет GPU-кадров, повтор через PixelCopy"
+},
+{
+"e": "GPU rechazó la imagen, se usará PixelCopy",
+"r": "GPU отклонил кадр, будет использован PixelCopy"
+},
+{
+"e": "VirtualDisplay no disponible",
+"r": "VirtualDisplay недоступен"
+},
+{
+"e": "Ventana de navegador no disponible",
+"r": "Окно браузера недоступно"
+},
+{
+"e": "No se pudo preparar la captura GPU: ",
+"r": "Не удалось подготовить GPU-захват: "
+},
+{
+"e": "Error al entregar el fotograma GPU",
+"r": "Ошибка передачи GPU-кадра"
+},
+{
+"e": "Error de captura: ",
+"r": "Ошибка захвата: "
+},
+{
+"e": "Atrás",
+"r": "Назад"
+},
+{
+"e": "Cámara",
+"r": "Камера"
+},
+{
+"e": "Cámara trasera",
+"r": "Задняя камера"
+},
+{
+"e": "Cámara frontal",
+"r": "Фронтальная камера"
+},
+{
+"e": "Cámara USB externa",
+"r": "Внешняя USB-камера"
+},
+{
+"e": "tiempo de apertura agotado",
+"r": "время ожидания открытия истекло"
+},
+{
+"e": "Una cámara no está disponible con la selección actual",
+"r": "Одна из камер недоступна при текущем выборе"
+},
+{
+"e": "Finalizando sesión...",
+"r": "Завершение сеанса..."
+},
+{
+"e": "Vista previa en reposo",
+"r": "Предпросмотр в режиме ожидания"
+},
+{
+"e": "Transmisión / grabación OBS activa",
+"r": "Трансляция / запись OBS активна"
+},
+{
+"e": "Captura activa · cámara, micrófono, USB o pantalla",
+"r": "Захват активен · камера, микрофон, USB или экран"
+},
+{
+"e": "Sesión de estudio activa en segundo plano",
+"r": "Студийный сеанс активен в фоне"
+},
+{
+"e": "Detener captura",
+"r": "Остановить захват"
+},
+{
+"e": "Detener pantalla",
+"r": "Остановить экран"
+},
+{
+"e": "No hay codificador hardware Surface compatible con la resolución, FPS, bitrate y modo seleccionados",
+"r": "Нет аппаратного Surface-кодера, совместимого с выбранными разрешением, FPS, битрейтом и режимом"
+},
+{
+"e": "No hay codificador software CPU compatible con la resolución, FPS y bitrate seleccionados",
+"r": "Нет программного CPU-кодера, совместимого с выбранными разрешением, FPS и битрейтом"
+},
+{
+"e": "No se pudieron consultar las capacidades del codificador",
+"r": "Не удалось получить возможности кодера"
+},
+{
+"e": "El bitrate AAC debe estar entre 128 y 320 kbps, en pasos de 32",
+"r": "Битрейт AAC должен быть от 128 до 320 кбит/с с шагом 32"
+},
+{
+"e": "No hay codificador H.264 hardware compatible con 720p30 y buffers YUV",
+"r": "Нет аппаратного кодера H.264, совместимого с 720p30 и буферами YUV"
+},
+{
+"e": "El dispositivo no ofrece AAC LC estéreo 48 kHz a ",
+"r": "Устройство не поддерживает стерео AAC LC 48 кГц при "
+},
+{
+"e": " kbps; prueba una tasa menor",
+"r": " кбит/с; попробуйте меньшую скорость"
+},
+{
+"e": "Estás en datos móviles (probable CGNAT): usa SRT Caller o RTMP saliente. SRT Listener y Control Remoto Web LAN requieren Wi-Fi o Ethernet.",
+"r": "Вы в мобильной сети (вероятно CGNAT): используйте SRT Caller или исходящий RTMP. SRT Listener и веб-пульт по LAN требуют Wi-Fi или Ethernet."
+},
+{
+"e": "Sin conexión Wi-Fi/Ethernet activa para recepción LAN (NDI/OMT/Web Remote).",
+"r": "Нет активного подключения Wi-Fi/Ethernet для приёма по LAN (NDI/OMT/веб-пульт)."
+},
+{
+"e": "Este SoC limita H.264 a ",
+"r": "Этот SoC ограничивает H.264 до "
+},
+{
+"e": " instancias simultáneas: usá Mosaico 2×2 en ISO si grabás y transmitís a la vez.",
+"r": " одновременных потоков: используйте мозаику 2×2 в ISO, если пишете и транслируете одновременно."
+},
+{
+"e": " instancias hardware simultáneas.",
+"r": " одновременных аппаратных потоков."
+},
+{
+"e": "Audio interno en silencio digital: la app abierta puede estar bloqueando AudioPlaybackCapture por políticas de Android.",
+"r": "Внутренний звук в цифровой тишине: открытое приложение может блокировать AudioPlaybackCapture из-за политик Android."
+},
+{
+"e": " núcleos",
+"r": " ядер"
+},
+{
+"e": "Sin red",
+"r": "Нет сети"
+},
+{
+"e": "Datos móviles (5G/4G)",
+"r": "Мобильные данные (5G/4G)"
+},
+{
+"e": "Modo Ligero / Ahorro (540p/720p 30 FPS)",
+"r": "Лёгкий режим / экономия (540p/720p, 30 FPS)"
+},
+{
+"e": "Fuente Navegador ",
+"r": "Источник «Браузер» "
+},
+{
+"e": " solicita cámara o micrófono.",
+"r": " запрашивает доступ к камере или микрофону."
+},
+{
+"e": "Configura primero la URL del Chat Flotante en OBS",
+"r": "Сначала укажите URL плавающего чата в OBS"
+},
+{
+"e": "Permiso de ventana flotante",
+"r": "Разрешение на плавающее окно"
+},
+{
+"e": "Para mostrar el Chat Flotante sobre tu juego, activa 'Mostrar sobre otras apps' para OBS Android.",
+"r": "Чтобы показывать плавающий чат поверх игры, включите «Показывать поверх других приложений» для OBS Android."
+},
+{
+"e": "Abrir ajustes",
+"r": "Открыть настройки"
+},
+{
+"e": "Activa 'Mostrar sobre otras apps' en Ajustes",
+"r": "Включите «Показывать поверх других приложений» в настройках"
+},
+{
+"e": "URL del chat (YouTube pop-out, Twitch, Kick, StreamElements...)",
+"r": "URL чата (YouTube pop-out, Twitch, Kick, StreamElements...)"
+},
+{
+"e": "Opacidad del fondo: ",
+"r": "Прозрачность фона: "
+},
+{
+"e": "Tamaño del panel",
+"r": "Размер панели"
+},
+{
+"e": "Pequeño",
+"r": "Маленький"
+},
+{
+"e": "Tamaño del texto: ",
+"r": "Размер текста: "
+},
+{
+"e": "Usar FLAG_SECURE (en pantalla completa deja cuadro negro)",
+"r": "Использовать FLAG_SECURE (на весь экран даёт чёрный кадр)"
+},
+{
+"e": "Para que el chat NO salga en el directo NI deje cuadro negro: deja FLAG_SECURE desactivado y elige \\\"Una sola app\\\" (tu juego) al iniciar la captura de pantalla en Android 14+.",
+"r": "Чтобы чат НЕ попадал в эфир и не давал чёрный кадр: оставьте FLAG_SECURE выключенным и выберите \\\"Одно приложение\\\" (вашу игру) при запуске захвата экрана в Android 14+."
+},
+{
+"e": "Chat Flotante (Modo Gaming)",
+"r": "Плавающий чат (игровой режим)"
+},
+{
+"e": "Mostrar Chat",
+"r": "Показать чат"
+},
+{
+"e": "Ingresa una URL de chat",
+"r": "Введите URL чата"
+},
+{
+"e": "Falta permiso de ventana flotante",
+"r": "Нет разрешения на плавающее окно"
+},
+{
+"e": "Modo Juego activo: los toques pasan al juego. Toca 🔓 para mover/cerrar.",
+"r": "Игровой режим включён: касания передаются игре. Нажмите 🔓, чтобы переместить или закрыть."
+},
+{
+"e": "Boton flotante de escenas desactivado",
+"r": "Плавающая кнопка сцен отключена"
+},
+{
+"e": "Boton flotante de escenas",
+"r": "Плавающая кнопка сцен"
+},
+{
+"e": "Para mostrar el boton flotante sobre otras aplicaciones cuando salgas de OBS, habilita el permiso 'Mostrar sobre otras aplicaciones'.",
+"r": "Чтобы показывать плавающую кнопку поверх других приложений при выходе из OBS, включите разрешение «Показывать поверх других приложений»."
+},
+{
+"e": "Abrir permiso",
+"r": "Открыть разрешение"
+},
+{
+"e": "Boton flotante activado: aparecera al salir de OBS",
+"r": "Плавающая кнопка включена: появится при выходе из OBS"
+},
+{
+"e": "No se pudo abrir la selección de destinos",
+"r": "Не удалось открыть выбор направлений"
+},
+{
+"e": "No se pudo abrir la vista flotante",
+"r": "Не удалось открыть плавающий просмотр"
+},
+{
+"e": "Vista flotante del Programa",
+"r": "Плавающий просмотр программы"
+},
+{
+"e": "ESCENAS · PROGRAMA",
+"r": "СЦЕНЫ · ПРОГРАММА"
+},
+{
+"e": "Iniciar transmisión",
+"r": "Начать трансляцию"
+},
+{
+"e": "No se pudieron detener",
+"r": "Не удалось остановить"
+},
+{
+"e": "Iniciar grabación",
+"r": "Начать запись"
+},
+{
+"e": "Grabación actualizada",
+"r": "Запись обновлена"
+},
+{
+"e": "No se pudo cambiar la grabación",
+"r": "Не удалось изменить запись"
+},
+{
+"e": "Abrir OBS",
+"r": "Открыть OBS"
+},
+{
+"e": "TRANSMISIÓN DETENIDA",
+"r": "ТРАНСЛЯЦИЯ ОСТАНОВЛЕНА"
+},
+{
+"e": "Detener transmisión",
+"r": "Остановить трансляцию"
+},
+{
+"e": "Detener grabación",
+"r": "Остановить запись"
+},
+{
+"e": "Ocultar Chat Flotante",
+"r": "Скрыть плавающий чат"
+},
+{
+"e": "No se cargaron escenas. Toca para actualizar.",
+"r": "Сцены не загружены. Нажмите, чтобы обновить."
+},
+{
+"e": "Escena cambiada",
+"r": "Сцена переключена"
+},
+{
+"e": "No se pudo cambiar la escena",
+"r": "Не удалось переключить сцену"
+},
+{
+"e": "No se pudo abrir OBS",
+"r": "Не удалось открыть OBS"
+},
+{
+"e": "La interfaz se está cerrando.",
+"r": "Интерфейс закрывается."
+},
+{
+"e": "Solo disponible en el estudio local",
+"r": "Доступно только в локальной студии"
+},
+{
+"e": "No se pudo instalar el runtime NDI.",
+"r": "Не удалось установить среду NDI."
+},
+{
+"e": "Runtime NDI instalado y cargado. Cierra y vuelve a abrir las propiedades de la fuente NDI.",
+"r": "Среда NDI установлена и загружена. Закройте и снова откройте свойства источника NDI."
+},
+{
+"e": "libndi.so se instaló, pero el motor no pudo cargarlo.",
+"r": "libndi.so установлена, но движок не смог её загрузить."
+},
+{
+"e": "Error instalando runtime NDI: ",
+"r": "Ошибка установки среды NDI: "
+},
+{
+"e": "Ya se está cambiando la interfaz",
+"r": "Интерфейс уже переключается"
+},
+{
+"e": "Buffer de Replay iniciado.",
+"r": "Буфер повтора запущен."
+},
+{
+"e": "No se pudo iniciar Instant Replay (verifica MediaCodec).",
+"r": "Не удалось запустить мгновенный повтор (проверьте MediaCodec)."
+},
+{
+"e": "Buffer de Replay detenido.",
+"r": "Буфер повтора остановлен."
+},
+{
+"e": "Buffer vacío o inactivo.",
+"r": "Буфер пуст или неактивен."
+},
+{
+"e": "Grabación ISO iniciada.",
+"r": "ISO-запись начата."
+},
+{
+"e": "Selecciona al menos 1 fuente de video para iniciar ISO.",
+"r": "Выберите хотя бы один источник видео для ISO."
+},
+{
+"e": "Grabación ISO detenida.",
+"r": "ISO-запись остановлена."
+},
+{
+"e": "No se pudo iniciar la salida SRT.",
+"r": "Не удалось запустить вывод SRT."
+},
+{
+"e": "No se pudo iniciar NDI (importa libndi.so ARM64 con soporte de envío).",
+"r": "Не удалось запустить NDI (импортируйте libndi.so ARM64 с поддержкой отправки)."
+},
+{
+"e": "No se pudo abrir el selector de Cubism Core.",
+"r": "Не удалось открыть выбор Cubism Core."
+},
+{
+"e": "Esperá a que terminen las exportaciones antes de cambiar el controlador gráfico.",
+"r": "Дождитесь завершения экспорта перед сменой графического драйвера."
+},
+{
+"e": "Detené las salidas y esperá las operaciones pendientes antes de cambiar el controlador gráfico.",
+"r": "Остановите выводы и дождитесь незавершённых операций перед сменой графического драйвера."
+},
+{
+"e": "No se pudo leer el controlador anterior.",
+"r": "Не удалось прочитать прежний драйвер."
+},
+{
+"e": " No se pudo restaurar la selección anterior: ",
+"r": " Не удалось восстановить прежний выбор: "
+},
+{
+"e": "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.",
+"r": "Остановите выводы и дождитесь незавершённых операций перед сменой интерфейса."
+},
+{
+"e": "Selecciona live2dcubismcore.min.js, el ZIP del SDK o su paquete TGZ.",
+"r": "Выберите live2dcubismcore.min.js, ZIP-архив SDK или пакет TGZ."
+},
+{
+"e": "El archivo supera el límite de 512 MiB.",
+"r": "Файл превышает лимит 512 МиБ."
+},
+{
+"e": "El diagnóstico no puede bloquear la interfaz.",
+"r": "Диагностика не может блокировать интерфейс."
+},
+{
+"e": "El diagnóstico gráfico excedió el tiempo de espera.",
+"r": "Графическая диагностика превысила время ожидания."
+},
+{
+"e": "Diagnóstico interrumpido.",
+"r": "Диагностика прервана."
+},
+{
+"e": "El controlador no superó el diagnóstico: ",
+"r": "Драйвер не прошёл диагностику: "
+},
+{
+"e": "sin respuesta",
+"r": "нет ответа"
+},
+{
+"e": "Android no cargó Vulkan mediante ANGLE en el proceso de prueba.",
+"r": "Android не загрузил Vulkan через ANGLE в тестовом процессе."
+},
+{
+"e": "Android sigue forzando ANGLE; no se pudo probar OpenGL ES nativo.",
+"r": "Android по-прежнему принудительно использует ANGLE; не удалось проверить нативный OpenGL ES."
+},
+{
+"e": "Comprobando gráficos en un proceso separado…",
+"r": "Проверка графики в отдельном процессе…"
+},
+{
+"e": "Prueba completada: colores, transparencia, reutilización de imágenes y codificación por hardware.\\n\\n",
+"r": "Проверка завершена: цвета, прозрачность, повторное использование изображений и аппаратное кодирование.\\n\\n"
+},
+{
+"e": "No se pudo completar la prueba: ",
+"r": "Не удалось завершить проверку: "
+},
+{
+"e": "\\n\\nDetené grabaciones y emisiones antes de comprobar los gráficos.",
+"r": "\\n\\nОстановите записи и трансляции перед проверкой графики."
+},
+{
+"e": "Diagnóstico gráfico",
+"r": "Графическая диагностика"
+},
+{
+"e": "Diagnóstico OBS",
+"r": "Диагностика OBS"
+},
+{
+"e": "Para cambiar entre Vulkan (ANGLE) y OpenGL ES directamente desde el celular, ",
+"r": "Чтобы переключаться между Vulkan (ANGLE) и OpenGL ES прямо с телефона, "
+},
+{
+"e": "otorgá este permiso una sola vez por ADB:\\n\\n",
+"r": "выдайте это разрешение один раз через ADB:\\n\\n"
+},
+{
+"e": "Opciones del sistema",
+"r": "Настройки системы"
+},
+{
+"e": "Android no ofrece este panel. Puedes usar ADB.",
+"r": "Android не предоставляет эту панель. Можно использовать ADB."
+},
+{
+"e": "Al aplicar un cambio, OBS guarda la colección, prueba el controlador en otro proceso y se reinicia si supera la comprobación.",
+"r": "При применении изменения OBS сохраняет коллекцию, проверяет драйвер в отдельном процессе и перезапускается, если проверка пройдена."
+},
+{
+"e": "\\n\\nAviso: Android tiene ANGLE forzado para todas las apps en Opciones de desarrollador.",
+"r": "\\n\\nВнимание: в параметрах разработчика Android принудительно включён ANGLE для всех приложений."
+},
+{
+"e": "Predeterminado de Android",
+"r": "По умолчанию (Android)"
+},
+{
+"e": "OpenGL ES nativo",
+"r": "Нативный OpenGL ES"
+},
+{
+"e": "Aplicar y reiniciar",
+"r": "Применить и перезапустить"
+},
+{
+"e": "Ese controlador ya está seleccionado.",
+"r": "Этот драйвер уже выбран."
+},
+{
+"e": "Controlador guardado. Reiniciá OBS para aplicarlo.",
+"r": "Драйвер сохранён. Перезапустите OBS, чтобы применить."
+},
+{
+"e": "Contexto de Android no disponible.",
+"r": "Контекст Android недоступен."
+},
+{
+"e": "Falta el permiso WRITE_SECURE_SETTINGS para cambiar el controlador desde el celular.",
+"r": "Нет разрешения WRITE_SECURE_SETTINGS для смены драйвера с телефона."
+},
+{
+"e": "Controlador gráfico no válido.",
+"r": "Недопустимый графический драйвер."
+},
+{
+"e": "Android no permitió guardar el controlador gráfico.",
+"r": "Android не разрешил сохранить графический драйвер."
+},
+{
+"e": "Formato inesperado en la configuración de ANGLE del teléfono. Revisala en Opciones de desarrollador.",
+"r": "Неожиданный формат настроек ANGLE на телефоне. Проверьте их в параметрах разработчика."
+},
+{
+"e": "Las listas de ANGLE del dispositivo no coinciden. Revisalas en Opciones de desarrollador antes de cambiar OBS.",
+"r": "Списки ANGLE на устройстве не совпадают. Проверьте их в параметрах разработчика перед сменой в OBS."
+},
+{
+"e": "Hay más de una entrada de OBS en las opciones de ANGLE del dispositivo.",
+"r": "В настройках ANGLE устройства больше одной записи OBS."
+},
+{
+"e": "Los avisos nativos de rendimiento requieren Android 13 o posterior. OBS sigue usando el control térmico habitual.",
+"r": "Нативные уведомления о производительности требуют Android 13 или новее. OBS продолжает использовать обычный тепловой контроль."
+},
+{
+"e": "Se comprobará la disponibilidad al activarlo.",
+"r": "Доступность будет проверена при включении."
+},
+{
+"e": "Suspendido por temperatura.",
+"r": "Приостановлено из-за температуры."
+},
+{
+"e": "Activo en el hilo de composición.",
+"r": "Активно в потоке композиции."
+},
+{
+"e": "Este sistema no ofrece ADPF nativo.",
+"r": "Эта система не поддерживает нативный ADPF."
+},
+{
+"e": "El sistema no pudo crear o mantener la sesión.",
+"r": "Система не смогла создать или поддерживать сеанс."
+},
+{
+"e": "\\n\\nOBS informa a Android cuánto tarda la composición. Android decide cómo repartir los recursos. No cambia resolución, bitrate ni FPS; se suspende con temperatura alta. La mejora depende del dispositivo.",
+"r": "\\n\\nOBS сообщает Android, сколько времени занимает композиция. Android сам решает, как распределять ресурсы. Разрешение, битрейт и FPS не меняются; при высокой температуре функция приостанавливается. Эффект зависит от устройства."
+},
+{
+"e": "Nombre del Presentador",
+"r": "Имя ведущего"
+},
+{
+"e": "Cargo o Tema del Programa",
+"r": "Должность или тема программы"
+},
+{
+"e": "COMENZAMOS EN",
+"r": "НАЧИНАЕМ ЧЕРЕЗ"
+},
+{
+"e": "ÚLTIMO MOMENTO  •  TRANSMISIÓN EN DIRECTO  •  SÍGUENOS EN REDES SOCIALES  •  ",
+"r": "ПОСЛЕДНИЕ НОВОСТИ  •  ПРЯМАЯ ТРАНСЛЯЦИЯ  •  ПОДПИШИТЕСЬ НА НАС В СОЦСЕТЯХ  •  "
+},
+{
+"e": "Ruta de archivo no permitida.",
+"r": "Путь к файлу не разрешён."
+},
+{
+"e": "Control de Graficos en Vivo",
+"r": "Управление графикой в эфире"
+},
+{
+"e": "Iniciar reloj",
+"r": "Запустить часы"
+},
+{
+"e": "Aplicar nombres y periodo",
+"r": "Применить названия и период"
+},
+{
+"e": "Etiqueta (ej. EN VIVO, INVITADO)",
+"r": "Метка (напр. В ЭФИРЕ, ГОСТЬ)"
+},
+{
+"e": "Aplicar texto",
+"r": "Применить текст"
+},
+{
+"e": "Ocultar en pantalla",
+"r": "Скрыть с экрана"
+},
+{
+"e": "Mostrar en pantalla",
+"r": "Показать на экране"
+},
+{
+"e": "Guardar preset",
+"r": "Сохранить пресет"
+},
+{
+"e": "Presets guardados (toca para lanzar):",
+"r": "Сохранённые пресеты (нажмите для запуска):"
+},
+{
+"e": "Modo Cuenta regresiva",
+"r": "Режим обратного отсчёта"
+},
+{
+"e": "Modo Cronometro",
+"r": "Режим секундомера"
+},
+{
+"e": "Aplicar etiqueta y minutos",
+"r": "Применить метку и минуты"
+},
+{
+"e": "Nombre de versión (opcional, ej. Reina-Valera 1960)",
+"r": "Название версии (необязательно, напр. Синодальный перевод)"
+},
+{
+"e": "Importar versión de Biblia",
+"r": "Импорт версии Библии"
+},
+{
+"e": "No se pudo importar la Biblia",
+"r": "Не удалось импортировать Библию"
+},
+{
+"e": "Mostrar cita",
+"r": "Показать цитату"
+},
+{
+"e": "Buscar texto o cita (ej. Juan 3:16 o amor)",
+"r": "Поиск текста или цитаты (напр. Иоанн 3:16 или любовь)"
+},
+{
+"e": "TÍTULO PRINCIPAL",
+"r": "ОСНОВНОЙ ЗАГОЛОВОК"
+},
+{
+"e": "Pega primero una URL de chat en Propiedades",
+"r": "Сначала вставьте URL чата в свойствах"
+},
+{
+"e": "Conectado por WebSocket nativo (no requiere iniciar sesión)",
+"r": "Подключено через нативный WebSocket (вход не требуется)"
+},
+{
+"e": "Conectando a Twitch (#",
+"r": "Подключение к Twitch (#"
+},
+{
+"e": "Conectando a Kick (",
+"r": "Подключение к Kick ("
+},
+{
+"e": "Conectando al chat (",
+"r": "Подключение к чату ("
+},
+{
+"e": "en vivo",
+"r": "в эфире"
+},
+{
+"e": "Multichat: agrega las URLs en Propiedades",
+"r": "Мультичат: добавьте URL в свойствах"
+},
+{
+"e": "Agrega las URLs de los canales en Propiedades",
+"r": "Добавьте URL каналов в свойствах"
+},
+{
+"e": "Canales de Multichat",
+"r": "Каналы мультичата"
+},
+{
+"e": "¡Bienvenidos al directo! 🔥",
+"r": "Добро пожаловать в эфир! 🔥"
+},
+{
+"e": "Motor nativo a 60 FPS sin recortes ✨",
+"r": "Нативный движок на 60 FPS без обрезки ✨"
+},
+{
+"e": "Pega tu link de Twitch, YouTube o Kick en Propiedades 🎮",
+"r": "Вставьте ссылку Twitch, YouTube или Kick в свойствах 🎮"
+},
+{
+"e": "¡Todos los diseños se ven idénticos ahora! 👏",
+"r": "Все оформления теперь выглядят одинаково! 👏"
+},
+{
+"e": "Abriendo chat web de Twitch…",
+"r": "Открывается веб-чат Twitch…"
+},
+{
+"e": "Abriendo chat web de Kick…",
+"r": "Открывается веб-чат Kick…"
+},
+{
+"e": "Página cargada; esperando mensajes…",
+"r": "Страница загружена; ожидание сообщений…"
+},
+{
+"e": "Reconectando al chat web…",
+"r": "Повторное подключение к веб-чату…"
+},
+{
+"e": "Iniciar sesión / Verificar chat",
+"r": "Войти / проверить чат"
+},
+{
+"e": "No se pudo abrir el selector de controlador gráfico.",
+"r": "Не удалось открыть выбор графического драйвера."
+},
+{
+"e": "Runtime NDI instalado y cargado",
+"r": "Среда NDI установлена и загружена"
+},
+{
+"e": "No se pudo cargar el runtime NDI: ",
+"r": "Не удалось загрузить среду NDI: "
+},
+{
+"e": "Grabación guardada en Movies/OBS Studio",
+"r": "Запись сохранена в Movies/OBS Studio"
+},
+{
+"e": "No se pudo abrir el selector de NDI",
+"r": "Не удалось открыть выбор NDI"
+},
+{
+"e": "Corrección de color",
+"r": "Цветокоррекция"
+},
+{
+"e": "Clave cromática (Chroma Key)",
+"r": "Хромакей (Chroma Key)"
+},
+{
+"e": "Clave de color (Color Key)",
+"r": "Цветовой ключ (Color Key)"
+},
+{
+"e": "Clave de luminancia (Luma Key)",
+"r": "Ключ по яркости (Luma Key)"
+},
+{
+"e": "Escalado / Relación de aspecto",
+"r": "Масштабирование / соотношение сторон"
+},
+{
+"e": "Imagen máscara / Mezcla",
+"r": "Маска изображения / смешивание"
+},
+{
+"e": "Aplicar LUT",
+"r": "Применить LUT"
+},
+{
+"e": "Mapeo de tonos HDR (Override)",
+"r": "Тональная компрессия HDR (Override)"
+},
+{
+"e": "Retardo de renderizado",
+"r": "Задержка рендеринга"
+},
+{
+"e": "Retardo de video (asíncrono)",
+"r": "Задержка видео (асинхронная)"
+},
+{
+"e": "Ganancia de audio",
+"r": "Усиление звука"
+},
+{
+"e": "Eliminación de ruido",
+"r": "Шумоподавление"
+},
+{
+"e": "Máscaras avanzadas",
+"r": "Расширенные маски"
+},
+{
+"e": "Dispositivo de captura de video",
+"r": "Устройство захвата видео"
+},
+{
+"e": "Captura de juego",
+"r": "Захват игры"
+},
+{
+"e": "Captura de ventana",
+"r": "Захват окна"
+},
+{
+"e": "Captura de pantalla",
+"r": "Захват экрана"
+},
+{
+"e": "Galería de imágenes",
+"r": "Галерея изображений"
+},
+{
+"e": "Fuente multimedia",
+"r": "Медиаисточник"
+},
+{
+"e": "Fuente de video VLC",
+"r": "Видеоисточник VLC"
+},
+{
+"e": "Origen de color",
+"r": "Источник цвета"
+},
+{
+"e": "Captura de entrada de audio",
+"r": "Захват входа аудио"
+},
+{
+"e": "Captura de salida de audio",
+"r": "Захват выхода аудио"
+},
+{
+"e": "Captura de audio de aplicación",
+"r": "Захват звука приложения"
+},
+{
+"e": "Fuente NDI",
+"r": "Источник NDI"
+},
+{
+"e": "Ingresá la dirección IP del PC (ej. 192.168.1.50).",
+"r": "Введите IP-адрес ПК (напр. 192.168.1.50)."
+},
+{
+"e": "Certificado TLS no coincide con el host: ",
+"r": "Сертификат TLS не соответствует хосту: "
+},
+{
+"e": "El servidor no aceptó WebSocket (respuesta: ",
+"r": "Сервер не принял WebSocket (ответ: "
+},
+{
+"e": "vacía",
+"r": "пусто"
+},
+{
+"e": "Sec-WebSocket-Accept inválido",
+"r": "Недопустимый Sec-WebSocket-Accept"
+},
+{
+"e": "No se recibió saludo Hello de OBS WebSocket v5",
+"r": "Не получено приветствие Hello от OBS WebSocket v5"
+},
+{
+"e": "). Requiere OBS 28+ con WebSocket v5.",
+"r": "). Требуется OBS 28+ с WebSocket v5."
+},
+{
+"e": "El OBS de tu PC requiere contraseña WebSocket.",
+"r": "OBS на вашем ПК требует пароль WebSocket."
+},
+{
+"e": "OBS cerró la conexión durante la autenticación.",
+"r": "OBS закрыл соединение во время аутентификации."
+},
+{
+"e": "Contraseña incorrecta del servidor WebSocket de OBS en el PC.",
+"r": "Неверный пароль сервера WebSocket OBS на ПК."
+},
+{
+"e": "OBS rechazó la conexión (código ",
+"r": "OBS отклонил соединение (код "
+},
+{
+"e": "Autenticación fallida (op=",
+"r": "Ошибка аутентификации (op="
+},
+{
+"e": "No se pudo conectar a ",
+"r": "Не удалось подключиться к "
+},
+{
+"e": "Desconectado de OBS PC",
+"r": "Отключено от OBS на ПК"
+},
+{
+"e": "Conexión cerrada por OBS PC (código ",
+"r": "Соединение закрыто OBS на ПК (код "
+},
+{
+"e": "Se perdió la conexión con OBS PC: ",
+"r": "Потеряно соединение с OBS на ПК: "
+},
+{
+"e": "No conectado",
+"r": "Не подключено"
+},
+{
+"e": "No conectado a OBS PC",
+"r": "Нет подключения к OBS на ПК"
+},
+{
+"e": "Error OBS (",
+"r": "Ошибка OBS ("
+},
+{
+"e": " · Común",
+"r": " · Общие"
+},
+{
+"e": "Falta nombre de escena/fuente",
+"r": "Не указано имя сцены или источника"
+},
+{
+"e": "Transición '",
+"r": "Переход '"
+},
+{
+"e": "' no disponible en OBS PC.",
+"r": "' недоступен в OBS на ПК."
+},
+{
+"e": "Falta fuente de audio",
+"r": "Не указан источник звука"
+},
+{
+"e": "Acción no soportada en OBS PC: ",
+"r": "Действие не поддерживается в OBS на ПК: "
+},
+{
+"e": "Falta nombre de escena",
+"r": "Не указано имя сцены"
+},
+{
+"e": "Falta escena o tipo de fuente",
+"r": "Не указана сцена или тип источника"
+},
+{
+"e": "Escena sin fuentes",
+"r": "В сцене нет источников"
+},
+{
+"e": "Fuente no encontrada",
+"r": "Источник не найден"
+},
+{
+"e": "No se pudo leer transformación",
+"r": "Не удалось прочитать трансформацию"
+},
+{
+"e": "Falta nombre de colección",
+"r": "Не указано имя коллекции"
+},
+{
+"e": "Acción de escena/fuente no soportada en OBS PC: ",
+"r": "Действие со сценой или источником не поддерживается в OBS на ПК: "
+},
+{
+"e": "Falta nombre de fuente/escena",
+"r": "Не указано имя источника или сцены"
+},
+{
+"e": "Falta tipo de filtro",
+"r": "Не указан тип фильтра"
+},
+{
+"e": "No hay más filtros para reordenar",
+"r": "Больше нет фильтров для перестановки"
+},
+{
+"e": "Filtro no encontrado",
+"r": "Фильтр не найден"
+},
+{
+"e": "El filtro ya está en el límite",
+"r": "Фильтр уже в крайнем положении"
+},
+{
+"e": "No hay ningún filtro copiado",
+"r": "Нет скопированного фильтра"
+},
+{
+"e": "Acción de filtro desconocida: ",
+"r": "Неизвестное действие фильтра: "
+},
+{
+"e": "Sin propiedades disponibles",
+"r": "Нет доступных свойств"
+},
+{
+"e": "): este elemento no expone ajustes editables por WebSocket.",
+"r": "): этот элемент не предоставляет настроек, редактируемых через WebSocket."
+},
+{
+"e": "bitrate de video",
+"r": "битрейт видео"
+},
+{
+"e": "bitrate de audio",
+"r": "битрейт звука"
+},
+{
+"e": "formato de grabación",
+"r": "формат записи"
+},
+{
+"e": "frecuencia de muestreo",
+"r": "частота дискретизации"
+},
+{
+"e": "canales de audio",
+"r": "каналы звука"
+},
+{
+"e": "Algunos ajustes no son editables remotamente en OBS PC: ",
+"r": "Некоторые настройки нельзя менять удалённо в OBS на ПК: "
+},
+{
+"e": "Operación nula",
+"r": "Пустая операция"
+},
+{
+"e": "Operación remota desconocida: ",
+"r": "Неизвестная удалённая операция: "
+},
+{
+"e": "Error de conexión con OBS PC",
+"r": "Ошибка соединения с OBS на ПК"
+},
+{
+"e": "Mensaje WebSocket excede límite de 16 MB",
+"r": "Сообщение WebSocket превышает лимит 16 МБ"
+},
+{
+"e": "Ver Cámara",
+"r": "Показать камеру"
+},
+{
+"e": "Abre el estudio antes de usar la vista flotante",
+"r": "Откройте студию перед использованием плавающего просмотра"
+},
+{
+"e": "Android no permitió la ventana flotante",
+"r": "Android не разрешил плавающее окно"
+},
+{
+"e": "Listo (conecta cámara IP o mando PlayStation)",
+"r": "Готово (подключите IP-камеру или геймпад PlayStation)"
+},
+{
+"e": "Cámara agregada: ",
+"r": "Камера добавлена: "
+},
+{
+"e": "Cámara actualizada: ",
+"r": "Камера обновлена: "
+},
+{
+"e": "Cámara eliminada",
+"r": "Камера удалена"
+},
+{
+"e": "Cámara activa: ",
+"r": "Активная камера: "
+},
+{
+"e": "Buscando cámaras ONVIF en la red Wi-Fi...",
+"r": "Поиск камер ONVIF в сети Wi-Fi..."
+},
+{
+"e": "Mando -> Cámara: ",
+"r": "Геймпад -> Камера: "
+},
+{
+"e": "Agrega una cámara PTZ primero",
+"r": "Сначала добавьте PTZ-камеру"
+},
+{
+"e": "Error PTZ (",
+"r": "Ошибка PTZ ("
+},
+{
+"e": "Error Home: ",
+"r": "Ошибка Home: "
+},
+{
+"e": "Error Enfoque: ",
+"r": "Ошибка фокуса: "
+},
+{
+"e": "Error Preset #",
+"r": "Ошибка пресета #"
+},
+{
+"e": "ONVIF HTTP solo permitido en direcciones LAN privadas: ",
+"r": "ONVIF по HTTP разрешён только для частных адресов LAN: "
+},
+{
+"e": " cámara(s) encontrada(s)",
+"r": " камер найдено"
+},
+{
+"e": "ONVIF: sin cámaras nuevas (puedes añadir IP manualmente)",
+"r": "ONVIF: новых камер нет (можно добавить IP вручную)"
+},
+{
+"e": "Búsqueda ONVIF: ",
+"r": "Поиск ONVIF: "
+},
+{
+"e": "Datos móviles",
+"r": "Мобильные данные"
+},
+{
+"e": "Editar texto",
+"r": "Изменить текст"
+},
+{
+"e": "Carpeta seleccionada (las grabaciones se exportarán automáticamente al detenerse)",
+"r": "Папка выбрана (записи будут экспортироваться автоматически после остановки)"
+},
+{
+"e": "live2dcubismcore.min.js instalado correctamente. Vuelve a seleccionar tu modelo Live2D (.zip / .model3.json).",
+"r": "live2dcubismcore.min.js успешно установлен. Выберите модель Live2D (.zip / .model3.json) заново."
+},
+{
+"e": "No se pudo instalar Live2D Cubism Core: ",
+"r": "Не удалось установить Live2D Cubism Core: "
+},
+{
+"e": "Esperá a que terminen las grabaciones o exportaciones antes de cambiar de interfaz.",
+"r": "Дождитесь завершения записей или экспорта перед сменой интерфейса."
+},
+{
+"e": "Esperá a que terminen las grabaciones o exportaciones antes de cambiar el controlador gráfico.",
+"r": "Дождитесь завершения записей или экспорта перед сменой графического драйвера."
+},
+{
+"e": "No se pudo reiniciar OBS: ",
+"r": "Не удалось перезапустить OBS: "
+},
+{
+"e": "Código QR de invitación",
+"r": "QR-код приглашения"
+},
+{
+"e": "Código QR",
+"r": "QR-код"
+},
+{
+"e": "¡Hola! Entra a la transmisión en vivo tocando este enlace (no necesitas instalar nada):\\n",
+"r": "Привет! Заходи на прямую трансляцию по этой ссылке (ничего устанавливать не нужно):\\n"
+},
+{
+"e": "La captura de pantalla ya está activa.",
+"r": "Захват экрана уже активен."
+},
+{
+"e": "No se pudo abrir el permiso de captura. Puedes reintentarlo.",
+"r": "Не удалось открыть разрешение на захват. Можно повторить попытку."
+},
+{
+"e": "Captura sin activar. Puedes reintentarlo desde Pantalla.",
+"r": "Захват не включён. Можно повторить из раздела «Экран»."
+},
+{
+"e": "No se pudo iniciar la captura. Puedes reintentarlo.",
+"r": "Не удалось начать захват. Можно повторить попытку."
+},
+{
+"e": "Selecciona dos escenas diferentes",
+"r": "Выберите две разные сцены"
+},
+{
+"e": "Selecciona dos entradas de audio diferentes",
+"r": "Выберите два разных аудиовхода"
+},
+{
+"e": "Conexión cancelada",
+"r": "Соединение отменено"
+},
+{
+"e": "Puerto MIDI no disponible",
+"r": "MIDI-порт недоступен"
+},
+{
+"e": "Conecta un dispositivo MIDI y vuelve a abrir el panel",
+"r": "Подключите MIDI-устройство и снова откройте панель"
+},
+{
+"e": "Calor alto. Android está limitando el rendimiento.",
+"r": "Сильный нагрев. Android ограничивает производительность."
+},
+{
+"e": "Carga térmica moderada. Usa la pantalla negra para reducir la carga.",
+"r": "Умеренная тепловая нагрузка. Включите чёрный экран, чтобы снизить нагрузку."
+},
+{
+"e": "La temperatura está subiendo. Se limita la vista previa.",
+"r": "Температура растёт. Предпросмотр ограничен."
+},
+{
+"e": "Autorización denegada o límite de plugins alcanzado",
+"r": "Авторизация отклонена или достигнут лимит плагинов"
+},
+{
+"e": ") solicita controlar el avatar y el seguimiento.",
+"r": ") запрашивает управление аватаром и трекингом."
+},
+{
+"e": "La sesión anterior todavía no terminó. Volvé a abrir OBS.",
+"r": "Предыдущий сеанс ещё не завершён. Откройте OBS заново."
+},
+{
+"e": "Monitor de Audio (Auriculares AAudio)",
+"r": "Аудиомонитор (наушники, AAudio)"
+},
+{
+"e": "Activar monitorización (AAudio)",
+"r": "Включить мониторинг (AAudio)"
+},
+{
+"e": "Salida de esta fuente",
+"r": "Выход этого источника"
+},
+{
+"e": "Predeterminada del sistema",
+"r": "Системный по умолчанию"
+},
+{
+"e": "Volumen de monitorización",
+"r": "Громкость мониторинга"
+},
+{
+"e": "Modo de fondo IA",
+"r": "Режим ИИ-фона"
+},
+{
+"e": "Fondo transparente (Recorte sin croma)",
+"r": "Прозрачный фон (вырезка без хромакея)"
+},
+{
+"e": "Modo Retrato / Bokeh (Fondo borroso)",
+"r": "Режим портрета / боке (размытый фон)"
+},
+{
+"e": "Fondo de color sólido",
+"r": "Фон сплошного цвета"
+},
+{
+"e": "Umbral de persona (%)",
+"r": "Порог распознавания человека (%)"
+},
+{
+"e": "Suavizado de bordes (%)",
+"r": "Сглаживание краёв (%)"
+},
+{
+"e": "Estabilización anti-parpadeo (%)",
+"r": "Стабилизация против мерцания (%)"
+},
+{
+"e": "Recorte fino de halo (%)",
+"r": "Тонкая обрезка ореола (%)"
+},
+{
+"e": "Intensidad de Bokeh (%)",
+"r": "Интенсивность боке (%)"
+},
+{
+"e": "Color de fondo virtual",
+"r": "Цвет виртуального фона"
+},
+{
+"e": "Frecuencia de segmentación IA",
+"r": "Частота ИИ-сегментации"
+},
+{
+"e": "15 FPS (ahorro de batería)",
+"r": "15 FPS (экономия батареи)"
+},
+{
+"e": "30 FPS (máxima fluidez)",
+"r": "30 FPS (максимальная плавность)"
+},
+{
+"e": "Video HTML5/WebRTC y WebGL se capturan por GPU. Para VDO.Ninja usa el enlace de visualización (?view=...). ",
+"r": "Видео HTML5/WebRTC и WebGL захватываются через GPU. Для VDO.Ninja используйте ссылку просмотра (?view=...). "
+},
+{
+"e": "El emisor debe mantener el envío activo.",
+"r": "Отправитель должен держать передачу активной."
+},
+{
+"e": "Archivos HTML (*.html *.htm);;Todos los archivos (*.*)",
+"r": "Файлы HTML (*.html *.htm);;Все файлы (*.*)"
+},
+{
+"e": "Optimizar captura según tamaño y carga",
+"r": "Оптимизировать захват по размеру и нагрузке"
+},
+{
+"e": "Capturar audio de esta página (Web Audio)",
+"r": "Захватывать звук этой страницы (Web Audio)"
+},
+{
+"e": "Audio HTML5 y WebRTC accesible a la página. Los medios de otro origen necesitan permiso CORS. Evita duplicarlo con Audio interno.",
+"r": "Звук HTML5 и WebRTC, доступный странице. Медиа с другого источника требуют разрешения CORS. Не дублируйте его с внутренним звуком."
+},
+{
+"e": "Pausar también la página cuando no esté visible",
+"r": "Также приостанавливать страницу, когда она не видна"
+},
+{
+"e": "Las capturas se pausan automáticamente al ocultar la fuente. Si no pausas también la página, ",
+"r": "Захват автоматически приостанавливается при скрытии источника. Если не приостанавливать и страницу, "
+},
+{
+"e": "se conserva la sesión para volver más rápido. El límite térmico puede reducir los FPS de esta fuente.",
+"r": "сеанс сохраняется для более быстрого возврата. Тепловое ограничение может снизить FPS этого источника."
+},
+{
+"e": "Interactuar con la página",
+"r": "Взаимодействовать со страницей"
+},
+{
+"e": "Actualizar caché de la página actual",
+"r": "Обновить кэш текущей страницы"
+},
+{
+"e": "Cantidad de canales",
+"r": "Количество каналов"
+},
+{
+"e": "Mostrar icono de la plataforma",
+"r": "Показывать значок платформы"
+},
+{
+"e": "Mostrar nombre del canal",
+"r": "Показывать название канала"
+},
+{
+"e": "URL de YouTube, Twitch o Kick",
+"r": "URL YouTube, Twitch или Kick"
+},
+{
+"e": "URL del chat (Twitch, YouTube, Kick — vacío = vista previa)",
+"r": "URL чата (Twitch, YouTube, Kick — пусто = предпросмотр)"
+},
+{
+"e": "Motor nativo (10 diseños idénticos, WebSocket/extractor)",
+"r": "Нативный движок (10 одинаковых оформлений, WebSocket/экстрактор)"
+},
+{
+"e": "Diseño del chat",
+"r": "Оформление чата"
+},
+{
+"e": "Minimal Flotante (Sin cajas)",
+"r": "Минимал плавающий (без рамок)"
+},
+{
+"e": "Degradado Neón (RGB Glow)",
+"r": "Неоновый градиент (RGB Glow)"
+},
+{
+"e": "Tamaño del texto (px)",
+"r": "Размер текста (px)"
+},
+{
+"e": "Resolución del chat (motor nativo)",
+"r": "Разрешение чата (нативный движок)"
+},
+{
+"e": "Opacidad del fondo (%)",
+"r": "Прозрачность фона (%)"
+},
+{
+"e": "Color de acento",
+"r": "Акцентный цвет"
+},
+{
+"e": "Cian Neón",
+"r": "Неоновый голубой"
+},
+{
+"e": "Rosa Neón",
+"r": "Неоновый розовый"
+},
+{
+"e": "Interactuar / Iniciar sesión en el chat",
+"r": "Взаимодействовать / войти в чат"
+},
+{
+"e": "Chat en Vivo (Diseños)",
+"r": "Чат в эфире (оформления)"
+},
+{
+"e": "No se pudieron verificar las capacidades MediaCodec de Android",
+"r": "Не удалось проверить возможности MediaCodec Android"
+},
+{
+"e": "No hay códec hardware Surface compatible con los ajustes seleccionados",
+"r": "Нет аппаратного Surface-кодека, совместимого с выбранными настройками"
+},
+{
+"e": "No hay códec software CPU compatible con los ajustes seleccionados",
+"r": "Нет программного CPU-кодека, совместимого с выбранными настройками"
+},
+{
+"e": "Límite de codificadores simultáneos alcanzado; comparte la salida o reduce destinos independientes",
+"r": "Достигнут лимит одновременных кодировщиков; используйте общий вывод или уменьшите число независимых направлений"
+},
+{
+"e": "No se pudo crear el codificador hardware verificado (recursos no disponibles)",
+"r": "Не удалось создать проверенный аппаратный кодировщик (ресурсы недоступны)"
+},
+{
+"e": "Control de tasa",
+"r": "Управление битрейтом"
+},
+{
+"e": "Tasa de bits (Bitrate)",
+"r": "Битрейт"
+},
+{
+"e": "Intervalo de fotogramas clave (0=auto)",
+"r": "Интервал ключевых кадров (0 = авто)"
+},
+{
+"e": "Perfil de codificación",
+"r": "Профиль кодирования"
+},
+{
+"e": "Main (Estándar streaming)",
+"r": "Main (стандарт для стриминга)"
+},
+{
+"e": "Baseline (Máxima compatibilidad / baja latencia)",
+"r": "Baseline (максимальная совместимость / низкая задержка)"
+},
+{
+"e": "Máximo de B-frames (0 = requerido por MediaCodec DTS)",
+"r": "Максимум B-кадров (0 = требуется MediaCodec DTS)"
+},
+{
+"e": "Modo baja latencia en tiempo real (MediaCodec)",
+"r": "Режим низкой задержки в реальном времени (MediaCodec)"
+},
+{
+"e": "Permitir reducir el bitrate por temperatura",
+"r": "Разрешить снижать битрейт при нагреве"
+},
+{
+"e": "Bitrate de audio",
+"r": "Битрейт звука"
+},
+{
+"e": "AAC-LC (Estándar compatible)",
+"r": "AAC-LC (стандартный, совместимый)"
+},
+{
+"e": "No se pudo guardar el replay",
+"r": "Не удалось сохранить повтор"
+},
+{
+"e": "Error de escritura o límite de memoria del muxer Android",
+"r": "Ошибка записи или лимит памяти мультиплексора Android"
+},
+{
+"e": "FFmpeg Android (sin subprocesos)",
+"r": "FFmpeg Android (без подпроцессов)"
+},
+{
+"e": "Marco, Esquinas, Sombra y Desenfoque (GPU)",
+"r": "Рамка, углы, тень и размытие (GPU)"
+},
+{
+"e": "Forma del marco",
+"r": "Форма рамки"
+},
+{
+"e": "Rectángulo redondeado",
+"r": "Скруглённый прямоугольник"
+},
+{
+"e": "Círculo perfecto (1:1)",
+"r": "Идеальный круг (1:1)"
+},
+{
+"e": "Óvalo / Elipse",
+"r": "Овал / эллипс"
+},
+{
+"e": "Cápsula (Pill)",
+"r": "Капсула (Pill)"
+},
+{
+"e": "Redondeo de esquinas (%)",
+"r": "Скругление углов (%)"
+},
+{
+"e": "Grosor del borde (px)",
+"r": "Толщина границы (px)"
+},
+{
+"e": "Color del borde",
+"r": "Цвет границы"
+},
+{
+"e": "Segundo color del borde",
+"r": "Второй цвет границы"
+},
+{
+"e": "Ángulo del degradado (°)",
+"r": "Угол градиента (°)"
+},
+{
+"e": "Opacidad de sombra (%)",
+"r": "Непрозрачность тени (%)"
+},
+{
+"e": "Suavizado de sombra (px)",
+"r": "Размытие тени (px)"
+},
+{
+"e": "Sombra desplazamiento Y (px)",
+"r": "Смещение тени по Y (px)"
+},
+{
+"e": "Color de sombra",
+"r": "Цвет тени"
+},
+{
+"e": "Desenfoque de la fuente (%)",
+"r": "Размытие источника (%)"
+},
+{
+"e": "Suavizado de bordes (px)",
+"r": "Сглаживание краёв (px)"
+},
+{
+"e": "Margen exterior para sombra (px)",
+"r": "Внешнее поле для тени (px)"
+},
+{
+"e": "Capturar nuevo fotograma",
+"r": "Захватить новый кадр"
+},
+{
+"e": "Abrir controles en vivo de Marcador...",
+"r": "Открыть управление табло в эфире..."
+},
+{
+"e": "Tambien puedes activar el panel independiente en Paneles -> Control: Marcador.",
+"r": "Также можно включить отдельную панель в разделе «Панели» -> «Управление: Табло»."
+},
+{
+"e": "Diseno del Marcador",
+"r": "Оформление табло"
+},
+{
+"e": "Aplicar nombres/colores de estas propiedades",
+"r": "Применить названия и цвета из этих свойств"
+},
+{
+"e": "Todos los archivos (*);;Imagenes (*.png *.jpg *.webp)",
+"r": "Все файлы (*);;Изображения (*.png *.jpg *.webp)"
+},
+{
+"e": "Mostrar reloj de partido",
+"r": "Показывать часы матча"
+},
+{
+"e": "Abrir controles en vivo de Lower Third...",
+"r": "Открыть управление нижней плашкой в эфире..."
+},
+{
+"e": "Tambien puedes activar el panel independiente en Paneles -> Control: Lower Third.",
+"r": "Также можно включить отдельную панель в разделе «Панели» -> «Управление: нижняя плашка»."
+},
+{
+"e": "Texto y estilo propios de esta fuente",
+"r": "Собственный текст и стиль этого источника"
+},
+{
+"e": "Aplicar textos de estas propiedades",
+"r": "Применить тексты из этих свойств"
+},
+{
+"e": "Color de acento (Hex)",
+"r": "Акцентный цвет (Hex)"
+},
+{
+"e": "Abrir controles en vivo de Cronometro...",
+"r": "Открыть управление секундомером в эфире..."
+},
+{
+"e": "Anillo Circular de Progreso",
+"r": "Круговое кольцо прогресса"
+},
+{
+"e": "Aplicar configuracion de estas propiedades",
+"r": "Применить настройки из этих свойств"
+},
+{
+"e": "Mensaje al finalizar",
+"r": "Сообщение по завершении"
+},
+{
+"e": "Fecha, Hora y Clima",
+"r": "Дата, время и погода"
+},
+{
+"e": "Elementos a mostrar",
+"r": "Элементы для показа"
+},
+{
+"e": "Fecha, Hora y Clima (Todo)",
+"r": "Дата, время и погода (всё)"
+},
+{
+"e": "Solo Hora y Clima",
+"r": "Только время и погода"
+},
+{
+"e": "Solo Fecha y Clima",
+"r": "Только дата и погода"
+},
+{
+"e": "Solo Fecha y Hora",
+"r": "Только дата и время"
+},
+{
+"e": "Solo Hora",
+"r": "Только время"
+},
+{
+"e": "Solo Fecha",
+"r": "Только дата"
+},
+{
+"e": "Solo Clima",
+"r": "Только погода"
+},
+{
+"e": "Disposición",
+"r": "Расположение"
+},
+{
+"e": "Horizontal (uno al lado del otro)",
+"r": "Горизонтально (рядом)"
+},
+{
+"e": "Vertical centrado (uno encima del otro)",
+"r": "Вертикально по центру (друг над другом)"
+},
+{
+"e": "Vertical izquierda (uno encima del otro)",
+"r": "Вертикально слева (друг над другом)"
+},
+{
+"e": "Vertical derecha (uno encima del otro)",
+"r": "Вертикально справа (друг над другом)"
+},
+{
+"e": "Diseño visual",
+"r": "Визуальное оформление"
+},
+{
+"e": "Píldora Moderna (Glass)",
+"r": "Современная пилюля (Glass)"
+},
+{
+"e": "Tarjeta Broadcast (2 líneas)",
+"r": "Карточка Broadcast (2 строки)"
+},
+{
+"e": "Formato 24 horas (desmarcar para AM/PM)",
+"r": "24-часовой формат (снимите отметку для AM/PM)"
+},
+{
+"e": "Mostrar segundos en la hora",
+"r": "Показывать секунды"
+},
+{
+"e": "Formato de fecha",
+"r": "Формат даты"
+},
+{
+"e": "Clima automático por internet (Open-Meteo)",
+"r": "Погода из интернета (Open-Meteo)"
+},
+{
+"e": "Ciudad (para clima)",
+"r": "Город (для погоды)"
+},
+{
+"e": "Mostrar nombre de la ciudad",
+"r": "Показывать название города"
+},
+{
+"e": "Unidad de temperatura",
+"r": "Единица температуры"
+},
+{
+"e": "Condición manual / respaldo",
+"r": "Условие вручную / запасное"
+},
+{
+"e": "Ajustar tamaño automáticamente al diseño y disposición",
+"r": "Автоматически подгонять размер под оформление и расположение"
+},
+{
+"e": "Títulos Avanzados (Animados)",
+"r": "Расширенные титры (анимированные)"
+},
+{
+"e": "Controla y lanza títulos animados en vivo desde Herramientas -> Generador Avanzado de Títulos (o el panel Control: Títulos Animados).",
+"r": "Управляйте анимированными титрами в эфире из «Инструменты» -> «Расширенный генератор титров» (или панели «Управление: анимированные титры»)."
+},
+{
+"e": "Usar texto y diseño propios de esta fuente (ignorar panel en vivo)",
+"r": "Использовать собственный текст и оформление источника (игнорировать панель эфира)"
+},
+{
+"e": "Minimalista Cinematográfico",
+"r": "Кинематографичный минимализм"
+},
+{
+"e": "Animación de entrada",
+"r": "Анимация появления"
+},
+{
+"e": "Zoom / Pop Elástico",
+"r": "Зум / эластичное всплытие"
+},
+{
+"e": "Subir Desde Abajo (Rise)",
+"r": "Подъём снизу (Rise)"
+},
+{
+"e": "Máquina de Escribir (Typewriter)",
+"r": "Печатная машинка (Typewriter)"
+},
+{
+"e": "Desvanecer Cinematográfico",
+"r": "Кинематографичное затухание"
+},
+{
+"e": "Separación Central (Split)",
+"r": "Разделение по центру (Split)"
+},
+{
+"e": "Animación de salida",
+"r": "Анимация исчезновения"
+},
+{
+"e": "Inversa de la entrada",
+"r": "Обратная к появлению"
+},
+{
+"e": "Bajar y ocultar",
+"r": "Опустить и скрыть"
+},
+{
+"e": "Cortina rápida",
+"r": "Быстрая шторка"
+},
+{
+"e": "Duración entrada (ms)",
+"r": "Длительность появления (мс)"
+},
+{
+"e": "Duración salida (ms)",
+"r": "Длительность исчезновения (мс)"
+},
+{
+"e": "Auto-ocultar tras (0 = manual, seg)",
+"r": "Автоскрытие через (0 = вручную, сек)"
+},
+{
+"e": "Título principal",
+"r": "Основной заголовок"
+},
+{
+"e": "Subtítulo / Cargo",
+"r": "Подзаголовок / должность"
+},
+{
+"e": "Posición en lienzo",
+"r": "Позиция на холсте"
+},
+{
+"e": "Escala de texto (%)",
+"r": "Масштаб текста (%)"
+},
+{
+"e": "Imágenes (*.png *.jpg *.webp);;Todos (*)",
+"r": "Изображения (*.png *.jpg *.webp);;Все (*)"
+},
+{
+"e": "No se pudo importar el archivo de Biblia.",
+"r": "Не удалось импортировать файл Библии."
+},
+{
+"e": "Versión eliminada. Volviendo a Reina-Valera 1909.",
+"r": "Версия удалена. Возврат к Reina-Valera 1909."
+},
+{
+"e": "Abrir selector de Biblia en vivo...",
+"r": "Открыть выбор Библии в эфире..."
+},
+{
+"e": "Versión de la Biblia",
+"r": "Версия Библии"
+},
+{
+"e": "Mostrar sigla de versión en pantalla",
+"r": "Показывать сокращение версии на экране"
+},
+{
+"e": "Nombre de la nueva versión (opcional)",
+"r": "Название новой версии (необязательно)"
+},
+{
+"e": "Eliminar versión importada seleccionada",
+"r": "Удалить выбранную импортированную версию"
+},
+{
+"e": "Diseno en pantalla",
+"r": "Оформление на экране"
+},
+{
+"e": "Tamano de texto",
+"r": "Размер текста"
+},
+{
+"e": "Texto en vivo",
+"r": "Текст в эфире"
+},
+{
+"e": "Leer desde archivo (.txt)",
+"r": "Читать из файла (.txt)"
+},
+{
+"e": "Archivo de texto",
+"r": "Текстовый файл"
+},
+{
+"e": "Tamaño de fuente",
+"r": "Размер шрифта"
+},
+{
+"e": "Grosor de contorno",
+"r": "Толщина контура"
+},
+{
+"e": "Color de contorno",
+"r": "Цвет контура"
+},
+{
+"e": "Alineación",
+"r": "Выравнивание"
+},
+{
+"e": "Ancho máximo (0 = automático)",
+"r": "Максимальная ширина (0 = авто)"
+},
+{
+"e": "Ajuste automático de línea",
+"r": "Автоперенос строк"
+},
+{
+"e": "Mascara de Forma (Circulo / Redondeada / PIP)",
+"r": "Маска формы (круг / скруглённая / PIP)"
+},
+{
+"e": "Forma de mascara",
+"r": "Форма маски"
+},
+{
+"e": "Suavizado de borde (%)",
+"r": "Сглаживание края (%)"
+},
+{
+"e": "Desplazamiento Y (%)",
+"r": "Смещение по Y (%)"
+},
+{
+"e": "Grosor de borde (0 = sin borde)",
+"r": "Толщина границы (0 = без границы)"
+},
+{
+"e": "Color de borde",
+"r": "Цвет границы"
+},
+{
+"e": "Giro lateral (Y)",
+"r": "Поворот вбок (Y)"
+},
+{
+"e": "Video por Hardware (GPU Android)",
+"r": "Аппаратное видео (GPU Android)"
+},
+{
+"e": "Archivo de video (MP4 / MOV / MKV / WebM)",
+"r": "Видеофайл (MP4 / MOV / MKV / WebM)"
+},
+{
+"e": "Pausar al ocultar (0% CPU / GPU)",
+"r": "Приостанавливать при скрытии (0% CPU / GPU)"
+},
+{
+"e": "Reiniciar al mostrar la escena",
+"r": "Перезапускать при показе сцены"
+},
+{
+"e": "LocalVocal: no se pudo abrir Whisper Tiny",
+"r": "LocalVocal: не удалось открыть Whisper Tiny"
+},
+{
+"e": "LocalVocal · Subtítulos locales (Whisper Tiny)",
+"r": "LocalVocal · локальные субтитры (Whisper Tiny)"
+},
+{
+"e": "Destino de texto",
+"r": "Назначение текста"
+},
+{
+"e": "Español",
+"r": "Испанский"
+},
+{
+"e": "Automático",
+"r": "Автоматически"
+},
+{
+"e": "Usa Agregar existente para compartir una fuente entre escenas. Cambia su posición o tamaño ",
+"r": "Используйте «Добавить существующий», чтобы использовать источник в нескольких сценах. Измените его положение или размер "
+},
+{
+"e": "en la segunda escena para animarla. Prueba con 700–1000 ms y el botón Vista previa de transición.",
+"r": "во второй сцене, чтобы анимировать его. Попробуйте 700–1000 мс и кнопку «Предпросмотр перехода»."
+},
+{
+"e": "Curva de movimiento",
+"r": "Кривая движения"
+},
+{
+"e": "Desacelerar al llegar (Ease Out)",
+"r": "Замедление в конце (Ease Out)"
+},
+{
+"e": "Cinemático (Quint In-Out)",
+"r": "Кинематографичный (Quint In-Out)"
+},
+{
+"e": "Emparejar fuentes con el mismo nombre",
+"r": "Сопоставлять источники с одинаковым именем"
+},
+{
+"e": "Fuentes que entran o salen",
+"r": "Входящие или исходящие источники"
+},
+{
+"e": "Curvatura de trayectoria (%)",
+"r": "Кривизна траектории (%)"
+},
+{
+"e": "Animar fuentes dentro de grupos y escenas anidadas",
+"r": "Анимировать источники внутри групп и вложенных сцен"
+},
+{
+"e": "Los contenedores con recorte o filtros se conservan completos. Con filtros de escena, mezclas ",
+"r": "Контейнеры с обрезкой или фильтрами сохраняются целиком. При фильтрах сцены, особых смешиваниях "
+},
+{
+"e": "especiales o lienzos diferentes se usa un fundido para respetar la composición.",
+"r": "или разных холстах используется затухание, чтобы сохранить композицию."
+},
+{
+"e": "Fuente NDI™",
+"r": "Источник NDI™"
+},
+{
+"e": "Runtime libndi.so (ARM64) no instalado. El descubrimiento mDNS (_ndi._tcp) ya funciona; ",
+"r": "Среда libndi.so (ARM64) не установлена. Обнаружение mDNS (_ndi._tcp) уже работает; "
+},
+{
+"e": "para recibir video/audio NDI descarga 'NDI SDK for Android' desde ndi.video y pulsa 'Instalar libndi.so (ARM64)...' ",
+"r": "чтобы принимать видео и звук NDI, скачайте «NDI SDK for Android» с ndi.video и нажмите «Установить libndi.so (ARM64)...» "
+},
+{
+"e": "(o copia libndi.so en Android/media/org.obsandroid.port/ndi/).",
+"r": "(или скопируйте libndi.so в Android/media/org.obsandroid.port/ndi/)."
+},
+{
+"e": "Nombre de fuente NDI",
+"r": "Имя источника NDI"
+},
+{
+"e": "Buscar fuentes NDI en red",
+"r": "Искать источники NDI в сети"
+},
+{
+"e": "Ancho de banda",
+"r": "Пропускная способность"
+},
+{
+"e": "Alta calidad (Máximo)",
+"r": "Высокое качество (максимум)"
+},
+{
+"e": "Solo audio",
+"r": "Только звук"
+},
+{
+"e": "Sincronización",
+"r": "Синхронизация"
+},
+{
+"e": "Red (marca de tiempo NDI)",
+"r": "Сеть (метка времени NDI)"
+},
+{
+"e": "Recibir audio NDI",
+"r": "Принимать звук NDI"
+},
+{
+"e": "Instalar librería libndi.so (ARM64)...",
+"r": "Установить библиотеку libndi.so (ARM64)..."
+},
+{
+"e": "Automática (primera DSLR USB)",
+"r": "Автоматически (первая USB-DSLR)"
+},
+{
+"e": "Activar captura LiveView PTP",
+"r": "Включить захват LiveView PTP"
+},
+{
+"e": "Fuente RIST (Broadcast confiable)",
+"r": "Источник RIST (надёжное вещание)"
+},
+{
+"e": "Recibe video y audio RIST (Reliable Internet Stream Transport, VSF TR-06).\\n",
+"r": "Принимает видео и звук RIST (Reliable Internet Stream Transport, VSF TR-06).\\n"
+},
+{
+"e": "Main (TR-06-2, encriptacion y tunnel)",
+"r": "Main (TR-06-2, шифрование и туннель)"
+},
+{
+"e": "Buffer de recuperacion (ms)",
+"r": "Буфер восстановления (мс)"
+},
+{
+"e": "Activar audio RIST",
+"r": "Включить звук RIST"
+},
+{
+"e": "No se pudo inicializar el emisor libRIST.",
+"r": "Не удалось инициализировать отправитель libRIST."
+},
+{
+"e": "URL RIST invalida o peer inaccesible.",
+"r": "Недопустимый URL RIST или узел недоступен."
+},
+{
+"e": "Configura una URL RIST valida (rist://host:puerto).",
+"r": "Укажите допустимый URL RIST (rist://хост:порт)."
+},
+{
+"e": "Pantalla del juego, cámara frontal en esquina y escena solo cámara.",
+"r": "Экран игры, фронтальная камера в углу и сцена только с камерой."
+},
+{
+"e": "Escenario, segunda cámara y rótulo para el presentador.",
+"r": "Сцена, вторая камера и титр для ведущего."
+},
+{
+"e": "EVENTO EN VIVO",
+"r": "СОБЫТИЕ В ЭФИРЕ"
+},
+{
+"e": "Alabanza, predicación, segunda toma y lectura bíblica.",
+"r": "Прославление, проповедь, второй ракурс и чтение Библии."
+},
+{
+"e": "CULTO EN VIVO",
+"r": "СЛУЖЕНИЕ В ЭФИРЕ"
+},
+{
+"e": "Cámara de cancha, marcador editable, entretiempo y cierre.",
+"r": "Камера поля, редактируемое табло, перерыв и финал."
+},
+{
+"e": "Presentador e invitado lado a lado, más una toma del presentador.",
+"r": "Ведущий и гость рядом, плюс отдельный кадр ведущего."
+},
+{
+"e": "Cámara trasera para recorrer y frontal para hablar a la audiencia.",
+"r": "Задняя камера для съёмки пути и фронтальная для общения со зрителями."
+},
+{
+"e": "EN DIRECTO",
+"r": "В ПРЯМОМ ЭФИРЕ"
+},
+{
+"e": "Título · ",
+"r": "Заголовок · "
+},
+{
+"e": "Micrófono",
+"r": "Микрофон"
+},
+{
+"e": "Rótulo · ",
+"r": "Титр · "
+},
+{
+"e": "Comenzamos en breve",
+"r": "Скоро начинаем"
+},
+{
+"e": "Pantalla del juego",
+"r": "Экран игры"
+},
+{
+"e": "Gaming en directo",
+"r": "Игровой стрим"
+},
+{
+"e": "Solo cámara",
+"r": "Только камера"
+},
+{
+"e": "Charlando con el chat",
+"r": "Общаемся с чатом"
+},
+{
+"e": "Volvemos en breve",
+"r": "Скоро вернёмся"
+},
+{
+"e": "Gracias por esperar",
+"r": "Спасибо за ожидание"
+},
+{
+"e": "Cámara del escenario",
+"r": "Камера сцены"
+},
+{
+"e": "Cámara del presentador",
+"r": "Камера ведущего"
+},
+{
+"e": "Escenario y presentador",
+"r": "Сцена и ведущий"
+},
+{
+"e": "El evento continúa en breve",
+"r": "Событие скоро продолжится"
+},
+{
+"e": "Cámara del púlpito",
+"r": "Камера кафедры"
+},
+{
+"e": "Cámara de apoyo",
+"r": "Вспомогательная камера"
+},
+{
+"e": "Texto bíblico",
+"r": "Библейский текст"
+},
+{
+"e": "Tiempo de alabanza",
+"r": "Время прославления"
+},
+{
+"e": "Predicación",
+"r": "Проповедь"
+},
+{
+"e": "Lectura bíblica",
+"r": "Чтение Библии"
+},
+{
+"e": "Lectura en directo",
+"r": "Чтение в эфире"
+},
+{
+"e": "Continuamos en breve",
+"r": "Скоро продолжим"
+},
+{
+"e": "Cámara de cancha",
+"r": "Камера поля"
+},
+{
+"e": "Cobertura en directo",
+"r": "Прямой репортаж"
+},
+{
+"e": "Volvemos con el partido en breve",
+"r": "Скоро вернёмся к матчу"
+},
+{
+"e": "Cámara del invitado",
+"r": "Камера гостя"
+},
+{
+"e": "Conversación",
+"r": "Беседа"
+},
+{
+"e": "Gracias por acompañarnos",
+"r": "Спасибо, что были с нами"
+},
+{
+"e": "Vista del recorrido",
+"r": "Вид маршрута"
+},
+{
+"e": "En ruta",
+"r": "В пути"
+},
+{
+"e": "Desde el lugar",
+"r": "С места событий"
+},
+{
+"e": "Continuamos el recorrido en un momento",
+"r": "Скоро продолжим маршрут"
+},
+{
+"e": "Eventos",
+"r": "События"
+},
+{
+"e": "Cultos",
+"r": "Служения"
+},
+{
+"e": "Deportes",
+"r": "Спорт"
+},
+{
+"e": "Entrevistas",
+"r": "Интервью"
+},
+{
+"e": "Viñeta cinematográfica",
+"r": "Кинематографичная виньетка"
+},
+{
+"e": "Aberración cromática (RGB Split)",
+"r": "Хроматическая аберрация (RGB Split)"
+},
+{
+"e": "Blanco y Negro / Sepia",
+"r": "Чёрно-белое / сепия"
+},
+{
+"e": "Espejo horizontal y vertical",
+"r": "Зеркало по горизонтали и вертикали"
+},
+{
+"e": "Shader personalizado · expresión float4",
+"r": "Пользовательский шейдер · выражение float4"
+},
+{
+"e": "Velocidad animación",
+"r": "Скорость анимации"
+},
+{
+"e": "Tamaño de bloque (px)",
+"r": "Размер блока (px)"
+},
+{
+"e": "Cámara / Capturadora USB (UVC)",
+"r": "Камера / карта захвата USB (UVC)"
+},
+{
+"e": "Autorizar captura de pantalla",
+"r": "Разрешить захват экрана"
+},
+{
+"e": "Predeterminado (Interfaz USB o Micrófono del celular)",
+"r": "По умолчанию (USB-интерфейс или микрофон телефона)"
+},
+{
+"e": "Micrófono del celular (integrado)",
+"r": "Микрофон телефона (встроенный)"
+},
+{
+"e": "Predeterminado (automático)",
+"r": "По умолчанию (авто)"
+},
+{
+"e": "Desactivar cámara al cambiar de escena (ahorra batería)",
+"r": "Отключать камеру при смене сцены (экономит батарею)"
+},
+{
+"e": "Desactivado: mantiene la cámara lista en bajo consumo para entrar sin pantalla negra en transiciones. Activado: cierra el sensor al ocultarse.",
+"r": "Выключено: камера остаётся готовой в режиме низкого потребления, чтобы переходы шли без чёрного экрана. Включено: датчик закрывается при скрытии."
+},
+{
+"e": "Mantener autorización de captura durante la sesión",
+"r": "Сохранять разрешение на захват на время сеанса"
+},
+{
+"e": "Al ocultar la fuente se pausa el vídeo. Android mantiene el indicador hasta que detengas la captura.",
+"r": "При скрытии источника видео ставится на паузу. Android показывает индикатор, пока вы не остановите захват."
+},
+{
+"e": "Capturar audio de la pantalla (control independiente en Mezclador)",
+"r": "Захватывать звук экрана (отдельный регулятор в микшере)"
+},
+{
+"e": "Resolucion maxima de pantalla",
+"r": "Максимальное разрешение экрана"
+},
+{
+"e": "Ajustar al lienzo horizontal (solo si no la moviste)",
+"r": "Вписать в горизонтальный холст (только если вы не двигали источник)"
+},
+{
+"e": "Modo de ajuste horizontal",
+"r": "Режим подгонки по горизонтали"
+},
+{
+"e": "Ajustar completo (sin recortar)",
+"r": "Вписать целиком (без обрезки)"
+},
+{
+"e": "Calidad / Resolucion de camara",
+"r": "Качество / разрешение камеры"
+},
+{
+"e": "FPS de camara",
+"r": "FPS камеры"
+},
+{
+"e": "30 fps (Estandar · mejor en poca luz)",
+"r": "30 fps (стандарт · лучше при слабом освещении)"
+},
+{
+"e": "60 fps (Fluido · si el sensor soporta)",
+"r": "60 fps (плавно · если поддерживает датчик)"
+},
+{
+"e": "Seguir orientación del teléfono",
+"r": "Следовать ориентации телефона"
+},
+{
+"e": "Gira la imagen de la cámara al girar el teléfono. Desactívalo para mantenerla horizontal.",
+"r": "Поворачивает изображение камеры вместе с телефоном. Отключите, чтобы оставить его горизонтальным."
+},
+{
+"e": "Estabilizacion de video (EIS / OIS)",
+"r": "Стабилизация видео (EIS / OIS)"
+},
+{
+"e": "Compensación automática (EV)",
+"r": "Автокомпенсация (EV)"
+},
+{
+"e": "Enfoque (−1 automático, 0 infinito)",
+"r": "Фокус (−1 авто, 0 бесконечность)"
+},
+{
+"e": "Exposición manual (si la cámara lo admite)",
+"r": "Ручная экспозиция (если камера поддерживает)"
+},
+{
+"e": "Tiempo de exposición",
+"r": "Выдержка"
+},
+{
+"e": "Balance de blancos",
+"r": "Баланс белого"
+},
+{
+"e": "Luz de día",
+"r": "Дневной свет"
+},
+{
+"e": "Fuente OBS PC",
+"r": "Источник OBS на ПК"
+},
+{
+"e": "Audio OBS PC",
+"r": "Звук OBS на ПК"
+},
+{
+"e": "Configuracion AES invalida (contrasena de 10 a 79 bytes)",
+"r": "Недопустимая настройка AES (пароль от 10 до 79 байт)"
+},
+{
+"e": "No se pudo establecer la conexion SRT",
+"r": "Не удалось установить соединение SRT"
+},
+{
+"e": "Fuente SRT (Wi-Fi / Datos moviles)",
+"r": "Источник SRT (Wi-Fi / мобильные данные)"
+},
+{
+"e": "Recibe video y audio SRT por Wi-Fi o datos moviles (4G/5G).\\n",
+"r": "Принимает видео и звук SRT по Wi-Fi или мобильным данным (4G/5G).\\n"
+},
+{
+"e": "- Caller: conecta a un servidor/OBS/vMix/MediaMTX remoto.\\n",
+"r": "- Caller: подключается к удалённому серверу, OBS, vMix или MediaMTX.\\n"
+},
+{
+"e": "- Listener: recibe conexion entrante en el puerto local de este telefono.",
+"r": "- Listener: принимает входящее соединение на локальном порту этого телефона."
+},
+{
+"e": "Modo SRT",
+"r": "Режим SRT"
+},
+{
+"e": "Listener (Esperar conexion en este telefono)",
+"r": "Listener (ждать соединение на этом телефоне)"
+},
+{
+"e": "URL o IP remota (ej: srt://IP:9999 o 192.168.1.10)",
+"r": "URL или удалённый IP (напр. srt://IP:9999 или 192.168.1.10)"
+},
+{
+"e": "Activar audio de la fuente SRT",
+"r": "Включить звук источника SRT"
+},
+{
+"e": "Corrección de color (Ruedas LGG)",
+"r": "Цветокоррекция (колёса LGG)"
+},
+{
+"e": "Tip: Para usar las 3 ruedas de color interactivas (Lift / Gamma / Gain), abre Herramientas → Ruedas de color (LGG).",
+"r": "Совет: чтобы использовать 3 интерактивных цветовых колеса (Lift / Gamma / Gain), откройте «Инструменты» → «Цветовые колёса (LGG)»."
+},
+{
+"e": "Lift (Sombras) · Luminancia Y",
+"r": "Lift (тени) · яркость Y"
+},
+{
+"e": "Gamma (Medios tonos) · Luminancia Y",
+"r": "Gamma (средние тона) · яркость Y"
+},
+{
+"e": "Gain (Altas luces) · Luminancia Y",
+"r": "Gain (света) · яркость Y"
+},
+{
+"e": "Saturación",
+"r": "Насыщенность"
+},
+{
+"e": "Temperatura (Frío / Cálido)",
+"r": "Температура (холодный / тёплый)"
+},
+{
+"e": "Comparar Antes / Después (mitad de pantalla)",
+"r": "Сравнить до / после (половина экрана)"
+},
+{
+"e": "Cambio de tono",
+"r": "Изменение тона"
+},
+{
+"e": "Frecuencia del robot (Hz)",
+"r": "Частота робота (Гц)"
+},
+{
+"e": "Modulador de voz",
+"r": "Модулятор голоса"
+},
+{
+"e": "Selecciona un plugin VST2 Android ARM64 (.so).",
+"r": "Выберите плагин VST2 для Android ARM64 (.so)."
+},
+{
+"e": "No se pudo cargar el plugin: ",
+"r": "Не удалось загрузить плагин: "
+},
+{
+"e": "error del enlazador Android",
+"r": "ошибка компоновщика Android"
+},
+{
+"e": "El archivo no exporta VSTPluginMain; no es un plugin VST2.",
+"r": "Файл не экспортирует VSTPluginMain; это не плагин VST2."
+},
+{
+"e": "El archivo no se reconoce como un efecto VST2 válido.",
+"r": "Файл не распознан как допустимый эффект VST2."
+},
+{
+"e": "El plugin no es un efecto compatible con este filtro de audio.",
+"r": "Плагин не является эффектом, совместимым с этим аудиофильтром."
+},
+{
+"e": "Solo se muestran los primeros 64 parametros del plugin.",
+"r": "Показаны только первые 64 параметра плагина."
+},
+{
+"e": "Modo VTuber",
+"r": "Режим VTuber"
+},
+{
+"e": "PNGTuber (.veadomini o imágenes PNG)",
+"r": "PNGTuber (.veadomini или PNG-изображения)"
+},
+{
+"e": "Inochi2D (.inp / .inx · 2D libre sin Cubism)",
+"r": "Inochi2D (.inp / .inx · свободный 2D без Cubism)"
+},
+{
+"e": "Todos los archivos (*);;Veadotube Mini (*.veadomini *.zip)",
+"r": "Все файлы (*);;Veadotube Mini (*.veadomini *.zip)"
+},
+{
+"e": "Estado / Expresión (.veadomini, 0=principal)",
+"r": "Состояние / выражение (.veadomini, 0 = основное)"
+},
+{
+"e": "Cambiar estado automáticamente con expresiones (MediaPipe / VMC)",
+"r": "Автоматически менять состояние по выражениям (MediaPipe / VMC)"
+},
+{
+"e": "Detecta alegría, tristeza, enojo o sorpresa localmente con MediaPipe (52 ARKit) o por VMC/OSC UDP (puerto 39539).",
+"r": "Определяет радость, грусть, злость или удивление локально через MediaPipe (52 ARKit) или по VMC/OSC UDP (порт 39539)."
+},
+{
+"e": "Estado para alegría (índice .veadomini)",
+"r": "Состояние для радости (индекс .veadomini)"
+},
+{
+"e": "Estado para tristeza (índice .veadomini)",
+"r": "Состояние для грусти (индекс .veadomini)"
+},
+{
+"e": "Estado para enojo (índice .veadomini)",
+"r": "Состояние для злости (индекс .veadomini)"
+},
+{
+"e": "Estado para sorpresa (índice .veadomini)",
+"r": "Состояние для удивления (индекс .veadomini)"
+},
+{
+"e": "PNG Reposo (si no usas .veadomini)",
+"r": "PNG покоя (если не используете .veadomini)"
+},
+{
+"e": "Todos los archivos (*);;Imágenes (*.png *.webp *.gif)",
+"r": "Все файлы (*);;Изображения (*.png *.webp *.gif)"
+},
+{
+"e": "Rebote suave al hablar",
+"r": "Лёгкое покачивание при речи"
+},
+{
+"e": "Por licencia, importa una vez live2dcubismcore.min.js con el botón de abajo y luego selecciona el .zip completo del modelo (o .model3.json).",
+"r": "Из-за лицензии один раз импортируйте live2dcubismcore.min.js кнопкой ниже, затем выберите полный .zip модели (или .model3.json)."
+},
+{
+"e": "Todos los archivos (*);;Live2D (*.zip *.json *.moc3)",
+"r": "Все файлы (*);;Live2D (*.zip *.json *.moc3)"
+},
+{
+"e": "Parte superior / Busto (sin pies · Recomendado)",
+"r": "Верхняя часть / бюст (без ног · рекомендуется)"
+},
+{
+"e": "Primer plano (rostro y hombros)",
+"r": "Крупный план (лицо и плечи)"
+},
+{
+"e": "Cuerpo completo (con pies)",
+"r": "В полный рост (с ногами)"
+},
+{
+"e": "Posición vertical 2D (arriba / abajo)",
+"r": "Вертикальная позиция 2D (вверх / вниз)"
+},
+{
+"e": "Usa modelos .vrm (VRoid Studio → 'Export as VRM'). Opcionalmente carga una animación .vrma (gesto o pose continua).",
+"r": "Используйте модели .vrm (VRoid Studio → «Export as VRM»). При желании загрузите анимацию .vrma (жест или постоянная поза)."
+},
+{
+"e": "Todos los archivos (*);;Modelos VRM (*.vrm *.glb)",
+"r": "Все файлы (*);;Модели VRM (*.vrm *.glb)"
+},
+{
+"e": "Animación VRMA opcional (.vrma)",
+"r": "Дополнительная анимация VRMA (.vrma)"
+},
+{
+"e": "Todos los archivos (*);;Animaciones VRMA (*.vrma *.glb)",
+"r": "Все файлы (*);;Анимации VRMA (*.vrma *.glb)"
+},
+{
+"e": "Repetir animación VRMA en bucle",
+"r": "Зациклить анимацию VRMA"
+},
+{
+"e": "Distancia de cámara VRM",
+"r": "Расстояние камеры VRM"
+},
+{
+"e": "Altura de cámara VRM",
+"r": "Высота камеры VRM"
+},
+{
+"e": "Inochi2D es un formato 2D abierto (sin SDK propietario Cubism). Carga cualquier marioneta exportada como .inp o .inx.",
+"r": "Inochi2D — открытый 2D-формат (без проприетарного SDK Cubism). Загружайте любую марионетку, экспортированную как .inp или .inx."
+},
+{
+"e": "Todos los archivos (*);;Inochi2D (*.inp *.inx)",
+"r": "Все файлы (*);;Inochi2D (*.inp *.inx)"
+},
+{
+"e": "Gesto / Animación rápida",
+"r": "Жест / быстрая анимация"
+},
+{
+"e": "Saludar con la mano",
+"r": "Помахать рукой"
+},
+{
+"e": "Seguimiento de manos y dedos (MediaPipe Hands)",
+"r": "Отслеживание рук и пальцев (MediaPipe Hands)"
+},
+{
+"e": "Sincronización labial 5 vocales + Micrófono",
+"r": "Синхронизация губ: 5 гласных + микрофон"
+},
+{
+"e": "Umbral de voz (sensibilidad)",
+"r": "Порог голоса (чувствительность)"
+},
+{
+"e": "API VTube Studio (WebSocket :8001) y VMC completo",
+"r": "API VTube Studio (WebSocket :8001) и полный VMC"
+},
+{
+"e": "Calidad de renderizado (VRM / Live2D / Inochi2D)",
+"r": "Качество рендеринга (VRM / Live2D / Inochi2D)"
+},
+{
+"e": "Ultra HD (1024p · Máxima nitidez)",
+"r": "Ultra HD (1024p · максимальная чёткость)"
+},
+{
+"e": "Estándar (512p · Menor CPU)",
+"r": "Стандарт (512p · меньше нагрузка на CPU)"
+},
+{
+"e": "La grabación sigue cerrándose. Esperá antes de salir o volver a grabar.",
+"r": "Запись ещё закрывается. Подождите, прежде чем выйти или начать новую запись."
+},
+{
+"e": "La grabación falló. Se conservó el archivo privado para recuperarlo.",
+"r": "Запись не удалась. Приватный файл сохранён для восстановления."
+},
+{
+"e": "Configura el servidor y clave en Emisión antes de transmitir.",
+"r": "Укажите сервер и ключ в разделе «Трансляция» перед началом."
+},
+{
+"e": "El servidor debe iniciar con rtmp://, rtmps://, srt://, rist:// o https:// (WHIP)",
+"r": "Адрес сервера должен начинаться с rtmp://, rtmps://, srt://, rist:// или https:// (WHIP)"
+},
+{
+"e": "No se pudo crear el codificador de video o audio Opus para WHIP.",
+"r": "Не удалось создать видеокодер или аудиокодер Opus для WHIP."
+},
+{
+"e": "No se pudo crear el codificador hardware de video/audio.",
+"r": "Не удалось создать аппаратный кодер видео/звука."
+},
+{
+"e": "No se pudo crear la salida de transmisión.",
+"r": "Не удалось создать вывод трансляции."
+},
+{
+"e": "No se pudo conectar con el servidor de transmisión.",
+"r": "Не удалось подключиться к серверу трансляции."
+},
+{
+"e": "Espacio insuficiente en disco (< 150 MB) para iniciar la grabación.",
+"r": "Недостаточно места на диске (< 150 МБ) для начала записи."
+},
+{
+"e": "No se pudo iniciar el grabador.",
+"r": "Не удалось запустить рекордер."
+},
+{
+"e": "No se pudo iniciar la grabación.",
+"r": "Не удалось начать запись."
+},
+{
+"e": "Grabación detenida por poco espacio libre en disco (< 80 MB).",
+"r": "Запись остановлена из-за нехватки места на диске (< 80 МБ)."
+},
+{
+"e": "Sin asignar",
+"r": "Не назначено"
+},
+{
+"e": "No se pudo aplicar la transición seleccionada.",
+"r": "Не удалось применить выбранный переход."
+},
+{
+"e": "La monitorización de audio no está disponible en este dispositivo.",
+"r": "Мониторинг звука недоступен на этом устройстве."
+},
+{
+"e": "No se pudo iniciar el búfer de repetición.",
+"r": "Не удалось запустить буфер повтора."
+},
+{
+"e": "Activa primero el búfer de repetición.",
+"r": "Сначала включите буфер повтора."
+},
+{
+"e": "Aún no hay suficientes fotogramas en el búfer.",
+"r": "В буфере пока недостаточно кадров."
+},
+{
+"e": "No se pudo aplicar la Mosca en el Programa.",
+"r": "Не удалось применить логотип в программе."
+},
+{
+"e": "Esta Mosca no tiene contenido asignado.",
+"r": "У этого логотипа нет назначенного содержимого."
+},
+{
+"e": "Colección no válida.",
+"r": "Недопустимая коллекция."
+},
+{
+"e": "Detené las salidas antes de cambiar de colección.",
+"r": "Остановите выводы перед сменой коллекции."
+},
+{
+"e": "No se pudo leer la colección seleccionada.",
+"r": "Не удалось прочитать выбранную коллекцию."
+},
+{
+"e": "No se pudo guardar la selección de colección.",
+"r": "Не удалось сохранить выбор коллекции."
+},
+{
+"e": "Ingresá un nombre válido para la colección.",
+"r": "Введите допустимое имя коллекции."
+},
+{
+"e": "Detené las salidas antes de crear una colección.",
+"r": "Остановите выводы перед созданием коллекции."
+},
+{
+"e": "Ya existe una colección con ese nombre.",
+"r": "Коллекция с таким именем уже существует."
+},
+{
+"e": "No se pudo leer el tamaño del lienzo.",
+"r": "Не удалось прочитать размер холста."
+},
+{
+"e": "La plantilla seleccionada no está disponible.",
+"r": "Выбранный шаблон недоступен."
+},
+{
+"e": "No se pudo guardar la colección actual.",
+"r": "Не удалось сохранить текущую коллекцию."
+},
+{
+"e": "No se pudo escribir la plantilla.",
+"r": "Не удалось записать шаблон."
+},
+{
+"e": "No se pudo guardar la nueva colección.",
+"r": "Не удалось сохранить новую коллекцию."
+},
+{
+"e": "Detené las salidas antes de renombrar la colección.",
+"r": "Остановите выводы перед переименованием коллекции."
+},
+{
+"e": "No se pudo leer la colección.",
+"r": "Не удалось прочитать коллекцию."
+},
+{
+"e": "No se pudo guardar el nuevo nombre de la colección.",
+"r": "Не удалось сохранить новое имя коллекции."
+},
+{
+"e": "Ingresa la URL del servidor RTMP/RTMPS.",
+"r": "Введите URL сервера RTMP/RTMPS."
+},
+{
+"e": "No se pudo guardar android-multistream.json",
+"r": "Не удалось сохранить android-multistream.json"
+},
+{
+"e": "No se pudo conectar con ",
+"r": "Не удалось подключиться к "
+},
+{
+"e": "Espacio insuficiente para guardar el video.",
+"r": "Недостаточно места для сохранения видео."
+},
+{
+"e": "No se pudo completar la operación de video vertical.",
+"r": "Не удалось выполнить операцию с вертикальным видео."
+},
+{
+"e": "Configura el servidor de Vertical 9:16 primero.",
+"r": "Сначала настройте сервер для вертикального 9:16."
+},
+{
+"e": "No se pudo iniciar la transmisión Vertical 9:16.",
+"r": "Не удалось запустить вертикальную трансляцию 9:16."
+},
+{
+"e": "No hay una edición disponible para restaurar.",
+"r": "Нет изменений, которые можно восстановить."
+},
+{
+"e": "Detén las salidas antes de preparar una escena.",
+"r": "Остановите выводы перед подготовкой сцены."
+},
+{
+"e": "El motor de video no está preparado.",
+"r": "Видеодвижок не готов."
+},
+{
+"e": "Pantalla + Cámara",
+"r": "Экран + камера"
+},
+{
+"e": "Cámara 720p30",
+"r": "Камера 720p30"
+},
+{
+"e": "Cámara preparada",
+"r": "Камера подготовлена"
+},
+{
+"e": "Micrófono preparado",
+"r": "Микрофон подготовлен"
+},
+{
+"e": "No se pudo preparar la escena. Comprueba las fuentes disponibles.",
+"r": "Не удалось подготовить сцену. Проверьте доступные источники."
+},
+{
+"e": "No se pudo crear la escena.",
+"r": "Не удалось создать сцену."
+},
+{
+"e": "Ya existe una escena o fuente con ese nombre.",
+"r": "Сцена или источник с таким именем уже существует."
+},
+{
+"e": "Debe quedar al menos una escena activa.",
+"r": "Должна остаться хотя бы одна активная сцена."
+},
+{
+"e": "No se pudo crear la fuente.",
+"r": "Не удалось создать источник."
+},
+{
+"e": "Escena no encontrada.",
+"r": "Сцена не найдена."
+},
+{
+"e": "No se pudo realizar la operación",
+"r": "Не удалось выполнить операцию"
+},
+{
+"e": "Este filtro no es compatible con la fuente",
+"r": "Этот фильтр несовместим с источником"
+},
+{
+"e": "El filtro ya está en el límite de su grupo",
+"r": "Фильтр уже в крайнем положении своей группы"
+},
+{
+"e": "Filtro de perspectiva no disponible.",
+"r": "Фильтр перспективы недоступен."
+},
+{
+"e": "La escena vertical ya no está en esta colección.",
+"r": "Вертикальной сцены больше нет в этой коллекции."
+},
+{
+"e": "No se encuentra la escena horizontal.",
+"r": "Горизонтальная сцена не найдена."
+},
+{
+"e": "Escribe un nombre para la escena.",
+"r": "Введите имя сцены."
+},
+{
+"e": "No se encuentra la escena que se quiere copiar.",
+"r": "Не найдена сцена, которую нужно скопировать."
+},
+{
+"e": "No se pudo crear el lienzo 9:16.",
+"r": "Не удалось создать холст 9:16."
+},
+{
+"e": "No se pudo crear la escena 9:16.",
+"r": "Не удалось создать сцену 9:16."
+},
+{
+"e": "Duplica esta escena antigua antes de editarla.",
+"r": "Продублируйте эту старую сцену перед редактированием."
+},
+{
+"e": "Operación vertical no disponible.",
+"r": "Вертикальная операция недоступна."
+},
+{
+"e": "No se pudo guardar la colección.",
+"r": "Не удалось сохранить коллекцию."
+},
+{
+"e": "No se pudo guardar la configuración vertical.",
+"r": "Не удалось сохранить вертикальную конфигурацию."
+},
+{
+"e": "Seleccionar carpeta",
+"r": "Выбрать папку"
+},
+{
+"e": "Se ve súper fluido a 60 FPS",
+"r": "Выглядит очень плавно на 60 FPS"
+},
+{
+"e": "Pega tu link de YouTube, Twitch o Kick en Propiedades",
+"r": "Вставьте ссылку YouTube, Twitch или Kick в свойствах"
+},
+{
+"e": "¡Me encanta este diseño de chat! ✨",
+"r": "Мне нравится это оформление чата! ✨"
+},
+{
+"e": "Importa live2dcubismcore.min.js en Propiedades",
+"r": "Импортируйте live2dcubismcore.min.js в свойствах"
+},
+{
+"e": "Error al inicializar Cubism4 Runtime",
+"r": "Ошибка инициализации среды Cubism4"
+},
+{
+"e": "Selecciona un .zip o .model3.json en Propiedades",
+"r": "Выберите .zip или .model3.json в свойствах"
+},
+{
+"e": "Cargando Live2D...",
+"r": "Загрузка Live2D..."
+},
+{
+"e": "Error Live2D: ",
+"r": "Ошибка Live2D: "
+},
+{
+"e": "NO GRAB",
+"r": "НЕТ ЗАПИСИ"
+},
+{
+"e": "Monitor de Programa en Vivo",
+"r": "Монитор программы в эфире"
+},
+{
+"e": "Programa en vivo",
+"r": "Программа в эфире"
+},
+{
+"e": "Iniciar Transmision",
+"r": "Начать трансляцию"
+},
+{
+"e": "Iniciar Grabacion",
+"r": "Начать запись"
+},
+{
+"e": "Modo Estudio",
+"r": "Студийный режим"
+},
+{
+"e": "Escenas Principales",
+"r": "Основные сцены"
+},
+{
+"e": "Escenas Verticales (9:16)",
+"r": "Вертикальные сцены (9:16)"
+},
+{
+"e": "Graficos en Vivo (Marcador / Lower Third / Cronometro / Biblia)",
+"r": "Графика в эфире (табло / нижняя плашка / секундомер / Библия)"
+},
+{
+"e": "Iniciar Reloj",
+"r": "Запустить часы"
+},
+{
+"e": "Etiqueta (EN VIVO)",
+"r": "Метка (В ЭФИРЕ)"
+},
+{
+"e": "Mostrar / Ocultar",
+"r": "Показать / скрыть"
+},
+{
+"e": "Buscar versiculo o palabra...",
+"r": "Найти стих или слово..."
+},
+{
+"e": "Fuentes de la escena actual",
+"r": "Источники текущей сцены"
+},
+{
+"e": "Mezclador de audio",
+"r": "Аудиомикшер"
+},
+{
+"e": "Detener Transmision",
+"r": "Остановить трансляцию"
+},
+{
+"e": "Detener Grabacion",
+"r": "Остановить запись"
+},
+{
+"e": "Pausar vista",
+"r": "Пауза просмотра"
+},
+{
+"e": "Controles principales",
+"r": "Основные элементы управления"
+},
+{
+"e": "no se pudo",
+"r": "не удалось"
+},
+{
+"e": "no exporta",
+"r": "не экспортирует"
+},
+{
+"e": "no se reconoce",
+"r": "не распознан"
+},
+{
+"e": "EN VIVO",
+"r": "В ЭФИРЕ"
+},
+{
+"e": "TÍTULO PRINCIPAL DEL PROGRAMA",
+"r": "ОСНОВНОЙ ЗАГОЛОВОК ПРОГРАММЫ"
+},
+{
+"e": "Subtítulo o descripción en pantalla",
+"r": "Подзаголовок или описание на экране"
+},
+{
+"e": "Selecciona un video y pulsa Vista previa de transición.",
+"r": "Выберите видео и нажмите «Предпросмотр перехода»."
+},
+{
+"e": "El archivo no está disponible. Vuelve a seleccionarlo.",
+"r": "Файл недоступен. Выберите его заново."
+},
+{
+"e": "No se pudo decodificar el video. Comprueba el códec o prueba MOV con ProRes/Animation, o MP4 con H.264.",
+"r": "Не удалось декодировать видео. Проверьте кодек или попробуйте MOV с ProRes/Animation либо MP4 с H.264."
+},
+{
+"e": "Video decodificado: %1 × %2. Revisa la transparencia y el punto de cambio en la vista previa.",
+"r": "Видео декодировано: %1 × %2. Проверьте прозрачность и точку перехода в предпросмотре."
+},
+{
+"e": "Todavía no hay fotogramas decodificados. Usa Vista previa de transición; si no aparece el video, prueba otro códec.",
+"r": "Декодированных кадров пока нет. Используйте «Предпросмотр перехода»; если видео не появится, попробуйте другой кодек."
+},
+{
+"e": "Demostración",
+"r": "Демонстрация"
+},
+{
+"e": "La prueba se muestra aquí. El Programa conserva su escena.",
+"r": "Проверка показывается здесь. Программа сохраняет свою сцену."
+},
+{
+"e": "Usa Agregar existente en las dos escenas para compartir una fuente.",
+"r": "Используйте «Добавить существующий» в обеих сценах, чтобы использовать один источник."
+},
+{
+"e": "Move: fuente compartida",
+"r": "Move: общий источник"
+},
+{
+"e": "Seleccionar plugin de OBS (ARM64)",
+"r": "Выбрать плагин OBS (ARM64)"
+},
+{
+"e": "Plugins OBS Android (*.zip *.so);;Todos los archivos (*.*)",
+"r": "Плагины OBS Android (*.zip *.so);;Все файлы (*.*)"
+},
+{
+"e": "Instalador de plugins",
+"r": "Установщик плагинов"
+},
+{
+"e": "No se encontró el puente nativo de Android.",
+"r": "Не найден нативный мост Android."
+},
+{
+"e": "Instalador nativo no disponible.",
+"r": "Нативный установщик недоступен."
+},
+{
+"e": "No se pudo instalar el archivo seleccionado.",
+"r": "Не удалось установить выбранный файл."
+},
+{
+"e": "No se pudo instalar el plugin",
+"r": "Не удалось установить плагин"
+},
+{
+"e": "El plugin '%1' se instaló y cargó correctamente%2.\\n\\n",
+"r": "Плагин '%1' установлен и загружен успешно%2.\\n\\n"
+},
+{
+"e": "Sus nuevas fuentes/filtros ya están disponibles (o reinicia OBS si agrega paneles).",
+"r": "Его новые источники и фильтры уже доступны (или перезапустите OBS, если он добавляет панели)."
+},
+{
+"e": "Plugin instalado con aviso",
+"r": "Плагин установлен с предупреждением"
+},
+{
+"e": "El plugin '%1' se instaló en OBS, pero obs_module_load() devolvió error. Reinicia OBS y revisa el registro.",
+"r": "Плагин '%1' установлен в OBS, но obs_module_load() вернул ошибку. Перезапустите OBS и проверьте журнал."
+},
+{
+"e": "Plugin instalado (error al cargar)",
+"r": "Плагин установлен (ошибка загрузки)"
+},
+{
+"e": "El plugin '%1' se copió correctamente%2, pero no se pudo cargar (código %3: %4).",
+"r": "Плагин '%1' успешно скопирован%2, но не удалось загрузить (код %3: %4)."
+},
+{
+"e": "Modo de interfaz",
+"r": "Режим интерфейса"
+},
+{
+"e": "Imagen de fondo vertical",
+"r": "Фоновое изображение для вертикального режима"
+},
+{
+"e": "Imágenes (*.png *.jpg *.jpeg *.webp *.bmp)",
+"r": "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)"
+},
+{
+"e": "No se pudo guardar la imagen seleccionada.",
+"r": "Не удалось сохранить выбранное изображение."
+},
+{
+"e": "No se pudo iniciar el buffer de clips verticales.",
+"r": "Не удалось запустить буфер вертикальных клипов."
+},
+{
+"e": "Guardar clip 9:16",
+"r": "Сохранить клип 9:16"
+},
+{
+"e": "Aún no hay suficientes fotogramas en el Backtrack. Espera 2 segundos e intenta de nuevo.",
+"r": "В Backtrack пока недостаточно кадров. Подождите 2 секунды и повторите."
+},
+{
+"e": "Transmisión Vertical 9:16",
+"r": "Вертикальная трансляция 9:16"
+},
+{
+"e": "Configura primero el servidor y la clave RTMP en Ajustes de Captura Vertical.",
+"r": "Сначала укажите сервер и ключ RTMP в настройках вертикального захвата."
+},
+{
+"e": "Ingresa el servidor RTMP/RTMPS vertical.",
+"r": "Введите сервер RTMP/RTMPS для вертикального вывода."
+},
+{
+"e": "No se pudo iniciar la transmisión vertical.",
+"r": "Не удалось запустить вертикальную трансляцию."
+},
+{
+"e": "Grabación Vertical 9:16",
+"r": "Вертикальная запись 9:16"
+},
+{
+"e": "No se pudo iniciar la grabación vertical.",
+"r": "Не удалось начать вертикальную запись."
+},
+{
+"e": "Gráficos de emisión",
+"r": "Графика трансляции"
+},
+{
+"e": "Cronómetro",
+"r": "Секундомер"
+},
+{
+"e": "Nueva fuente",
+"r": "Новый источник"
+},
+{
+"e": "Usar existente",
+"r": "Использовать существующий"
+},
+{
+"e": "Gráficos",
+"r": "Графика"
+},
+{
+"e": "Quitar de escena",
+"r": "Убрать из сцены"
+},
+{
+"e": "La fuente no se pudo agregar a esta escena.",
+"r": "Не удалось добавить источник в эту сцену."
+},
+{
+"e": "Nueva fuente vertical",
+"r": "Новый вертикальный источник"
+},
+{
+"e": "Usar fuente existente",
+"r": "Использовать существующий источник"
+},
+{
+"e": "Zócalo seguro",
+"r": "Безопасная зона"
+},
+{
+"e": "Centro Y (%)",
+"r": "Центр Y (%)"
+},
+{
+"e": "Rotación (°)",
+"r": "Поворот (°)"
+},
+{
+"e": "Recortar al recuadro",
+"r": "Обрезать по рамке"
+},
+{
+"e": "Inclinación X (°)",
+"r": "Наклон X (°)"
+},
+{
+"e": "Giro Y (°)",
+"r": "Поворот Y (°)"
+},
+{
+"e": "Rotación Z (°)",
+"r": "Поворот Z (°)"
+},
+{
+"e": "Activar perspectiva",
+"r": "Включить перспективу"
+},
+{
+"e": "No se pudo iniciar el filtro gráfico.",
+"r": "Не удалось запустить графический фильтр."
+},
+{
+"e": "Escenas Verticales 9:16 (estilo Aitum)",
+"r": "Вертикальные сцены 9:16 (в стиле Aitum)"
+},
+{
+"e": "Seguir vínculos al cambiar el Programa",
+"r": "Следовать связям при смене программы"
+},
+{
+"e": "Usar Programa (sin escena 9:16 fija)",
+"r": "Использовать программу (без фиксированной сцены 9:16)"
+},
+{
+"e": "Guía de zona segura",
+"r": "Направляющая безопасной зоны"
+},
+{
+"e": "Escenas Verticales (9:16):",
+"r": "Вертикальные сцены (9:16):"
+},
+{
+"e": "Nombre nueva escena vertical (ej. Cámara)",
+"r": "Имя новой вертикальной сцены (напр. Камера)"
+},
+{
+"e": "Crear vacía",
+"r": "Создать пустую"
+},
+{
+"e": "Editar fuentes 9:16",
+"r": "Изменить источники 9:16"
+},
+{
+"e": "Vínculo: Escena Principal -> Vertical",
+"r": "Связь: основная сцена -> вертикальная"
+},
+{
+"e": "Guardar vínculo",
+"r": "Сохранить связь"
+},
+{
+"e": "Vincular escena seleccionada",
+"r": "Связать выбранную сцену"
+},
+{
+"e": "En salida",
+"r": "В выводе"
+},
+{
+"e": "EN SALIDA · ",
+"r": "В ВЫВОДЕ · "
+},
+{
+"e": "(Sin vincular - mantener actual)",
+"r": "(Без связи — оставить текущую)"
+},
+{
+"e": "(Sin vincular)",
+"r": "(Без связи)"
+},
+{
+"e": "Escenas Verticales",
+"r": "Вертикальные сцены"
+},
+{
+"e": "Ya existe una escena con ese nombre.",
+"r": "Сцена с таким именем уже существует."
+},
+{
+"e": "Eliminar escena vertical",
+"r": "Удалить вертикальную сцену"
+},
+{
+"e": "¿Eliminar %1 y sus vínculos?",
+"r": "Удалить %1 и её связи?"
+},
+{
+"e": "Captura Vertical 9:16 y Multistreaming",
+"r": "Вертикальный захват 9:16 и мультистриминг"
+},
+{
+"e": "Arrastra el video para moverlo · Esquinas rojas para achicar/agrandar · Doble toque: centrar",
+"r": "Перетащите видео, чтобы переместить · красные углы — уменьшить/увеличить · двойное касание — по центру"
+},
+{
+"e": "Guía de zona segura (TikTok / Shorts / Reels)",
+"r": "Направляющая безопасной зоны (TikTok / Shorts / Reels)"
+},
+{
+"e": "Modo de captura vertical",
+"r": "Режим вертикального захвата"
+},
+{
+"e": "Usar Programa",
+"r": "Использовать программу"
+},
+{
+"e": "Escenas 9:16 (Aitum)…",
+"r": "Сцены 9:16 (Aitum)…"
+},
+{
+"e": "Posición vertical:",
+"r": "Вертикальная позиция:"
+},
+{
+"e": "Tamaño (Escala):",
+"r": "Размер (масштаб):"
+},
+{
+"e": "Ajustes de salida 9:16",
+"r": "Настройки вывода 9:16"
+},
+{
+"e": "Clave de transmisión vertical",
+"r": "Ключ вертикальной трансляции"
+},
+{
+"e": "Recorta el Programa horizontal para llenar toda la pantalla 9:16.",
+"r": "Обрезает горизонтальную программу, чтобы заполнить весь экран 9:16."
+},
+{
+"e": "Captura el Programa en formato horizontal (16:9) sobre tu imagen de fondo.",
+"r": "Захватывает программу в горизонтальном формате (16:9) поверх вашего фонового изображения."
+},
+{
+"e": "Captura el Programa en formato horizontal (16:9) sobre el mismo video desenfocado.",
+"r": "Захватывает программу в горизонтальном формате (16:9) поверх того же размытого видео."
+},
+{
+"e": "Escena vertical 9:16 personalizada activa",
+"r": "Активна пользовательская вертикальная сцена 9:16"
+},
+{
+"e": "Arrastra izquierda/derecha para ajustar el recorte · Doble toque: centrar",
+"r": "Тяните влево/вправо, чтобы настроить обрезку · двойное касание — по центру"
+},
+{
+"e": "Escena 9:16 activa: %1",
+"r": "Активная сцена 9:16: %1"
+},
+{
+"e": "Fuente: Programa en vivo",
+"r": "Источник: программа в эфире"
+},
+{
+"e": "Sin imagen (fondo oscuro)",
+"r": "Без изображения (тёмный фон)"
+},
+{
+"e": "Reconectando 9:16… (Detener)",
+"r": "Переподключение 9:16… (остановить)"
+},
+{
+"e": "Detener Transmisión 9:16",
+"r": "Остановить трансляцию 9:16"
+},
+{
+"e": "Detener Grabación 9:16",
+"r": "Остановить запись 9:16"
+},
+{
+"e": "Detener Backtrack",
+"r": "Остановить Backtrack"
+},
+{
+"e": "Activar Backtrack",
+"r": "Включить Backtrack"
+},
+{
+"e": "RECONECTANDO (reintento automático cada 5s)…",
+"r": "ПЕРЕПОДКЛЮЧЕНИЕ (автоповтор каждые 5 с)…"
+},
+{
+"e": "EN VIVO (%1 f · perd:%2 · %3 MB)",
+"r": "В ЭФИРЕ (%1 кадр. · потери: %2 · %3 МБ)"
+},
+{
+"e": "Transmisión: detenida",
+"r": "Трансляция: остановлена"
+},
+{
+"e": "Grabación: detenida",
+"r": "Запись: остановлена"
+},
+{
+"e": "  [EN VIVO]",
+"r": "  [В ЭФИРЕ]"
+},
+{
+"e": "Iniciar / Detener seleccionado",
+"r": "Запустить / остановить выбранное"
+},
+{
+"e": "Iniciar todos",
+"r": "Запустить все"
+},
+{
+"e": "Detener todos",
+"r": "Остановить все"
+},
+{
+"e": "Clave de retransmisión",
+"r": "Ключ ретрансляции"
+},
+{
+"e": "Agregar destino RTMP",
+"r": "Добавить направление RTMP"
+},
+{
+"e": "No se pudo iniciar la transmisión al destino seleccionado.",
+"r": "Не удалось начать трансляцию на выбранное направление."
+},
+{
+"e": "Aplicar nombres",
+"r": "Применить названия"
+},
+{
+"e": "Seleccionar Logo Equipo Local",
+"r": "Выбрать логотип хозяев"
+},
+{
+"e": "Seleccionar Logo Equipo Visitante",
+"r": "Выбрать логотип гостей"
+},
+{
+"e": "Etiqueta (EN VIVO, INVITADO)",
+"r": "Метка (В ЭФИРЕ, ГОСТЬ)"
+},
+{
+"e": "Buscar texto o cita...",
+"r": "Поиск текста или цитаты..."
+},
+{
+"e": "En vivo",
+"r": "В эфире"
+},
+{
+"e": "Filtros del contenido",
+"r": "Фильтры содержимого"
+},
+{
+"e": "Cargar imagen o video…",
+"r": "Загрузить изображение или видео…"
+},
+{
+"e": "Imagen o video (*.png *.webp *.jpg *.jpeg *.bmp *.mp4 *.mov *.webm *.mkv)",
+"r": "Изображение или видео (*.png *.webp *.jpg *.jpeg *.bmp *.mp4 *.mov *.webm *.mkv)"
+},
+{
+"e": "Centro Y",
+"r": "Центр Y"
+},
+{
+"e": "No se pudo guardar el archivo seleccionado.",
+"r": "Не удалось сохранить выбранный файл."
+},
+{
+"e": "No se pudo agregar el contenido al Programa.",
+"r": "Не удалось добавить содержимое в программу."
+},
+{
+"e": "  (arrastra sobre un borde u otro panel)",
+"r": "  (перетащите на край или другую панель)"
+},
+{
+"e": "Arriba de ",
+"r": "Выше: "
+},
+{
+"e": "Abajo de ",
+"r": "Ниже: "
+},
+{
+"e": "Izquierda de ",
+"r": "Левее: "
+},
+{
+"e": "Derecha de ",
+"r": "Правее: "
+},
+{
+"e": "Agrupar con ",
+"r": "Объединить с: "
+},
+{
+"e": "Mover a la izquierda",
+"r": "Переместить влево"
+},
+{
+"e": "Mover a la derecha",
+"r": "Переместить вправо"
+},
+{
+"e": "Separar de pestañas",
+"r": "Отделить от вкладок"
+},
+{
+"e": "Agrupar en pestañas con...",
+"r": "Объединить во вкладки с..."
+},
+{
+"e": "Ocultar panel",
+"r": "Скрыть панель"
+},
+{
+"e": "Caller (Wi-Fi o Datos 4G/5G -> enviar a servidor / OBS PC)",
+"r": "Caller (Wi-Fi или данные 4G/5G -> отправка на сервер / OBS на ПК)"
+},
+{
+"e": "Listener (Esperar conexion en este telefono -> OBS PC conecta aqui)",
+"r": "Listener (ждать соединение на этом телефоне -> OBS на ПК подключается сюда)"
+},
+{
+"e": "IP, dominio o srt://host:puerto (ej: 192.168.1.50 o mi-servidor.com)",
+"r": "IP, домен или srt://хост:порт (напр. 192.168.1.50 или my-server.com)"
+},
+{
+"e": "Opcional (10 a 79 caracteres para cifrado AES)",
+"r": "Необязательно (от 10 до 79 символов для шифрования AES)"
+},
+{
+"e": "Modo SRT:",
+"r": "Режим SRT:"
+},
+{
+"e": "Bitrate video:",
+"r": "Битрейт видео:"
+},
+{
+"e": "Iniciar Salida SRT",
+"r": "Запустить вывод SRT"
+},
+{
+"e": "Sin interfaces de red activas detectadas. Activa Wi-Fi, Hotspot o datos moviles.",
+"r": "Активные сетевые интерфейсы не найдены. Включите Wi-Fi, точку доступа или мобильные данные."
+},
+{
+"e": "Error: ingresa una IP o URL SRT destino para modo Caller.",
+"r": "Ошибка: введите IP или URL SRT назначения для режима Caller."
+},
+{
+"e": "Error al iniciar Salida SRT. Verifica la red y parametros.",
+"r": "Ошибка запуска вывода SRT. Проверьте сеть и параметры."
+},
+{
+"e": "Audio Pro · Voz limpia en 1 toque",
+"r": "Audio Pro · чистый голос в одно касание"
+},
+{
+"e": "Fuente de audio:",
+"r": "Источник звука:"
+},
+{
+"e": "Aplica automáticamente filtros de estudio OBS (Puerta de ruido, Compresor y Limitador -1.5 dB) para evitar ruido ambiente y saturación en vivo.",
+"r": "Автоматически применяет студийные фильтры OBS (шумовой гейт, компрессор и лимитер −1,5 дБ), чтобы убрать фоновый шум и перегрузку в эфире."
+},
+{
+"e": "3 · Sin procesar / Música (Quitar filtros Pro)",
+"r": "3 · Без обработки / музыка (убрать Pro-фильтры)"
+},
+{
+"e": "Filtros Pro quitados de '%1'.",
+"r": "Pro-фильтры удалены из '%1'."
+},
+{
+"e": "Preset '%1' aplicado y guardado en '%2'.",
+"r": "Пресет '%1' применён и сохранён в '%2'."
+},
+{
+"e": "Respaldar / Restaurar configuración OBS",
+"r": "Резервная копия / восстановление настроек OBS"
+},
+{
+"e": "Guarda todas tus escenas, perfiles, ajustes de Captura Vertical 9:16, fondos y gráficos en:\\n%1\\n(Sobrevive desinstalaciones y podés copiarlo a otro celular).",
+"r": "Сохраняет все ваши сцены, профили, настройки вертикального захвата 9:16, фоны и графику в:\\n%1\\n(Переживает удаление приложения; можно скопировать на другой телефон)."
+},
+{
+"e": "Respaldo creado con avisos en: %1",
+"r": "Резервная копия создана с предупреждениями: %1"
+},
+{
+"e": "¿Restaurar '%1'? Reemplazará tus escenas y ajustes actuales.",
+"r": "Восстановить '%1'? Это заменит ваши текущие сцены и настройки."
+},
+{
+"e": "Respaldo restaurado. Cierra y vuelve a abrir OBS para cargar las escenas restauradas.",
+"r": "Копия восстановлена. Закройте и снова откройте OBS, чтобы загрузить восстановленные сцены."
+},
+{
+"e": "Error al restaurar algunos archivos del respaldo.",
+"r": "Ошибка при восстановлении некоторых файлов копии."
+},
+{
+"e": "Ahorro automático: vistas previas hasta %1 FPS; navegador hasta %2 FPS según su configuración. ",
+"r": "Автоэкономия: предпросмотр до %1 FPS; браузер до %2 FPS в зависимости от настроек. "
+},
+{
+"e": "Los FPS y la resolución de transmisión/grabación se conservan. La temperatura mostrada es de la batería.",
+"r": "FPS и разрешение трансляции/записи сохраняются. Показана температура батареи."
+},
+{
+"e": "ALERTA TÉRMICA · %1",
+"r": "ТЕПЛОВОЕ ПРЕДУПРЕЖДЕНИЕ · %1"
+},
+{
+"e": "Recuperar paneles en pantalla",
+"r": "Вернуть панели на экран"
+},
+{
+"e": "Control de Graficos (Marcador / Lower Third / Cronometro / Biblia)...",
+"r": "Управление графикой (табло / нижняя плашка / секундомер / Библия)..."
+},
+{
+"e": "Audio Pro (Voz limpia en 1 toque)...",
+"r": "Audio Pro (чистый голос в одно касание)..."
+},
+{
+"e": "Respaldar / Restaurar configuración OBS...",
+"r": "Резервная копия / восстановление настроек OBS..."
+},
+{
+"e": "Boton flotante de escenas (activar / desactivar)",
+"r": "Плавающая кнопка сцен (включить / выключить)"
+},
+{
+"e": "Paneles de navegador personalizados",
+"r": "Пользовательские панели браузера"
+},
+{
+"e": "Agrega paneles web interactivos (chat de Twitch, YouTube, Kick, StreamElements, ",
+"r": "Добавляйте интерактивные веб-панели (чат Twitch, YouTube, Kick, StreamElements, "
+},
+{
+"e": "alertas, etc.). Quedan acoplables en OBS y guardan tu sesión automáticamente.",
+"r": "оповещения и т. д.). Их можно закреплять в OBS, сеанс сохраняется автоматически."
+},
+{
+"e": "Solicitar versión de escritorio",
+"r": "Запросить версию для ПК"
+},
+{
+"e": "Eliminar panel",
+"r": "Удалить панель"
+},
+{
+"e": "+ Nuevo vacío",
+"r": "+ Новый пустой"
+},
+{
+"e": "Actividad SE",
+"r": "Активность SE"
+},
+{
+"e": "Móvil",
+"r": "Мобильный"
+},
+{
+"e": "Paneles de navegador personalizados...",
+"r": "Пользовательские панели браузера..."
+},
+{
+"e": "Detener REC",
+"r": "Остановить REC"
+},
+{
+"e": "Detener Vivo",
+"r": "Остановить эфир"
+},
+{
+"e": "En Vivo",
+"r": "В эфире"
+},
+{
+"e": "EN VIVO %1  |  %2 FPS",
+"r": "В ЭФИРЕ %1  |  %2 FPS"
+},
+{
+"e": "Modo interfaz movil (Android)",
+"r": "Мобильный режим интерфейса (Android)"
+},
+{
+"e": "MediaCodec estándar",
+"r": "Стандартный MediaCodec"
+},
+{
+"e": " · Ahorro de energía activo",
+"r": " · Включена экономия энергии"
+},
+{
+"e": "• <b>GPU y RAM:</b> %6 · %7 GB RAM (%8 GB libres)<br>",
+"r": "• <b>GPU и RAM:</b> %6 · %7 ГБ RAM (%8 ГБ свободно)<br>"
+},
+{
+"e": "• <b>Red y Térmica:</b> %10 · Estado térmico: %11%12<br>",
+"r": "• <b>Сеть и температура:</b> %10 · Тепловое состояние: %11%12<br>"
+},
+{
+"e": "Limitado a 30 FPS por modo Ahorro de energía activo",
+"r": "Ограничено 30 FPS из-за включённого режима экономии энергии"
+},
+{
+"e": "Limitado a 30 FPS para proteger temperatura actual del teléfono",
+"r": "Ограничено 30 FPS для защиты телефона от перегрева"
+},
+{
+"e": "GPU y Memoria RAM:",
+"r": "GPU и оперативная память:"
+},
+{
+"e": "Escalado y Audio:",
+"r": "Масштабирование и звук:"
+},
+{
+"e": "Bicúbico GPU (16 muestras)",
+"r": "Бикубическое на GPU (16 выборок)"
+},
+{
+"e": "Bilineal rápido GPU",
+"r": "Быстрое билинейное на GPU"
+},
+{
+"e": "Ajuste térmico:",
+"r": "Тепловая регулировка:"
+},
+{
+"e": "Selecciona un video MOV, MP4, MKV, WebM, AVI u otro formato compatible. Usa Vista previa de transición antes de emitir.",
+"r": "Выберите видео MOV, MP4, MKV, WebM, AVI или другого поддерживаемого формата. Используйте «Предпросмотр перехода» перед выходом в эфир."
+},
+{
+"e": "No se puede encontrar el video seleccionado. Vuelve a elegirlo desde el selector de archivos.",
+"r": "Не удаётся найти выбранное видео. Выберите его заново в окне выбора файла."
+},
+{
+"e": "MOV con ProRes 4444, Animation o PNG puede conservar transparencia. MP4/H.264 suele ser opaco: coloca el punto de transición cuando cubra toda la pantalla. WebM se admite sin garantizar alfa. La reproducción depende del códec; comprueba el resultado con Vista previa de transición.",
+"r": "MOV с ProRes 4444, Animation или PNG может сохранять прозрачность. MP4/H.264 обычно непрозрачен: ставьте точку перехода там, где видео закрывает весь экран. WebM поддерживается без гарантии альфа-канала. Воспроизведение зависит от кодека; проверьте результат через «Предпросмотр перехода»."
+},
+{
+"e": "Sin verificar",
+"r": "Не проверено"
+},
+{
+"e": "Diagnóstico de rendimiento",
+"r": "Диагностика производительности"
+},
+{
+"e": "Motor: %1 FPS\\nTiempo de render: %2 ms\\n\\nVideo por hardware (Surface): %3 codificadores\\nVideo por CPU: %4 codificadores\\nFotogramas retrasados de codificación: %5\\nPérdidas de la transmisión principal: %6\\n\\nEstado térmico Android: %7\\nTemperatura de batería: %8 °C\\nVistas previas: hasta %9 FPS\\nNavegador y VTuber: hasta %10 FPS\\nMemoria Java: %11 MB · Nativa: %12 MB\\n",
+"r": "Движок: %1 FPS\\nВремя рендера: %2 мс\\n\\nАппаратное видео (Surface): %3 кодировщиков\\nВидео на CPU: %4 кодировщиков\\nЗадержанные кадры кодирования: %5\\nПотери основной трансляции: %6\\n\\nТепловое состояние Android: %7\\nТемпература батареи: %8 °C\\nПредпросмотры: до %9 FPS\\nБраузер и VTuber: до %10 FPS\\nПамять Java: %11 МБ · нативная: %12 МБ\\n"
+},
+{
+"e": "\\nLa escena consume mucho tiempo de render. Reduce filtros o la resolución de sus fuentes.\\n",
+"r": "\\nСцена требует много времени на рендеринг. Уменьшите число фильтров или разрешение источников.\\n"
+},
+{
+"e": "\\nLos contadores son acumulados de esta sesión. La temperatura de batería y el porcentaje GPU no atribuyen todo el consumo a OBS.",
+"r": "\\nСчётчики накапливаются за этот сеанс. Температура батареи и процент GPU не относят всю нагрузку к OBS."
+},
+{
+"e": "Esperando al motor OBS...",
+"r": "Ожидание движка OBS..."
+},
+{
+"e": "Copiar diagnóstico",
+"r": "Копировать диагностику"
+},
+{
+"e": "Salida NDI en red...",
+"r": "Вывод NDI в сеть..."
+},
+{
+"e": "Envía el Programa con audio a otros receptores NDI de la red local. Requiere libndi.so para Android ARM64, instalada desde las propiedades de una fuente NDI.",
+"r": "Отправляет программу со звуком другим приёмникам NDI в локальной сети. Требуется libndi.so для Android ARM64, установленная из свойств источника NDI."
+},
+{
+"e": "Nombre que verán los receptores NDI",
+"r": "Имя, которое увидят приёмники NDI"
+},
+{
+"e": "Nombre de la fuente:",
+"r": "Имя источника:"
+},
+{
+"e": "Iniciar salida",
+"r": "Запустить вывод"
+},
+{
+"e": "Enviando Programa y audio por NDI en la red local.",
+"r": "Программа и звук отправляются по NDI в локальную сеть."
+},
+{
+"e": "No se inició. Importa una libndi.so sender para ARM64 y revisa que el runtime tenga NDIlib_send_*.",
+"r": "Не запущено. Импортируйте libndi.so с отправкой для ARM64 и проверьте, что в среде есть NDIlib_send_*."
+},
+{
+"e": "Diagnóstico de rendimiento...",
+"r": "Диагностика производительности..."
+},
+{
+"e": "\\nMargen térmico normalizado: %1 (1 = umbral severo).",
+"r": "\\nНормированный тепловой запас: %1 (1 = критический порог)."
+},
+{
+"e": "\\nCodificadores por Surface: %1; por CPU: %2. Tiempo medio de callback: %3 ms.",
+"r": "\\nКодировщиков через Surface: %1; на CPU: %2. Среднее время callback: %3 мс."
+},
+{
+"e": "Capacidades de video pendientes de verificar",
+"r": "Возможности видео ещё не проверены"
+},
+{
+"e": "CPU del proceso OBS; GPU del dispositivo cuando el controlador permite leerla. Render indica tiempo por fotograma, no utilización GPU.",
+"r": "CPU процесса OBS; GPU устройства, если драйвер позволяет её прочитать. Рендер показывает время на кадр, а не загрузку GPU."
+},
+{
+"e": "Ninguna configuración sostuvo la escena actual. Reduce fuentes o calidad y repite la prueba.",
+"r": "Ни одна конфигурация не выдержала текущую сцену. Уменьшите число источников или качество и повторите проверку."
+},
+{
+"e": "Destinos de emisión",
+"r": "Направления трансляции"
+},
+{
+"e": "Emisión",
+"r": "Трансляция"
+},
+{
+"e": "No se pudieron iniciar: %1",
+"r": "Не удалось запустить: %1"
+},
+{
+"e": "OBS no esta listo",
+"r": "OBS не готов"
+},
+{
+"e": "Emisión y destinos multistream",
+"r": "Трансляция и направления мультистрима"
+},
+{
+"e": "Iniciar transmisión…",
+"r": "Начать трансляцию…"
+},
+{
+"e": "Los destinos del mismo formato comparten un encoder; el primer destino activo fija el bitrate.",
+"r": "Направления одного формата используют общий кодировщик; битрейт задаёт первое активное направление."
+},
+{
+"e": "Elegir destinos de transmisión",
+"r": "Выбрать направления трансляции"
+},
+{
+"e": "Selecciona uno o varios destinos guardados:",
+"r": "Выберите одно или несколько сохранённых направлений:"
+},
+{
+"e": "Transmisión vertical 9:16",
+"r": "Вертикальная трансляция 9:16"
+},
+{
+"e": " · EN VIVO",
+"r": " · В ЭФИРЕ"
+},
+{
+"e": "Iniciar seleccionados",
+"r": "Запустить выбранные"
+},
+{
+"e": "Selecciona al menos un destino.",
+"r": "Выберите хотя бы одно направление."
+},
+{
+"e": "Añade redes adicionales. Se pueden iniciar junto con la emisión principal o vertical.",
+"r": "Добавьте дополнительные сети. Их можно запускать вместе с основной или вертикальной трансляцией."
+},
+{
+"e": "＋ Agregar destino",
+"r": "＋ Добавить направление"
+},
+{
+"e": "Ej. YouTube, Twitch o TikTok",
+"r": "Напр. YouTube, Twitch или TikTok"
+},
+{
+"e": "Clave de transmisión",
+"r": "Ключ трансляции"
+},
+{
+"e": "Guardar destino",
+"r": "Сохранить направление"
+},
+{
+"e": "Aún no hay destinos guardados.",
+"r": "Сохранённых направлений пока нет."
+},
+{
+"e": "Cerrar formulario",
+"r": "Закрыть форму"
+},
+{
+"e": "Escribe la dirección del servidor RTMP/RTMPS.",
+"r": "Введите адрес сервера RTMP/RTMPS."
+},
+{
+"e": "Detén este destino antes de editarlo.",
+"r": "Остановите это направление перед редактированием."
+},
+{
+"e": "Selecciona dónde quieres transmitir:",
+"r": "Выберите, куда транслировать:"
+},
+{
+"e": "Emisión principal (Ajustes → Emisión)",
+"r": "Основная трансляция (Настройки → Трансляция)"
+},
+{
+"e": "No se pudo iniciar el destino seleccionado.",
+"r": "Не удалось запустить выбранное направление."
+},
+{
+"e": "Transición",
+"r": "Переход"
+},
+{
+"e": "Archivo portátil creado: %1.zip",
+"r": "Переносимый архив создан: %1.zip"
+},
+{
+"e": "No se pudo generar el archivo .zip.",
+"r": "Не удалось создать .zip-архив."
+},
+{
+"e": "No se pudo descomprimir %1.",
+"r": "Не удалось распаковать %1."
+},
+{
+"e": "Ruedas de color (Lift / Gamma / Gain)",
+"r": "Цветовые колёса (Lift / Gamma / Gain)"
+},
+{
+"e": "Cálido / Iglesia",
+"r": "Тёплый / церковь"
+},
+{
+"e": "Corregir luz fría",
+"r": "Исправить холодный свет"
+},
+{
+"e": "Blanco y Negro",
+"r": "Чёрно-белое"
+},
+{
+"e": "Ruedas de color (LGG)",
+"r": "Цветовые колёса (LGG)"
+},
+{
+"e": "Agrega primero una fuente de video (cámara, multimedia, navegador o captura) para corregir su color.",
+"r": "Сначала добавьте источник видео (камера, медиа, браузер или захват), чтобы корректировать его цвет."
+},
+{
+"e": "Matiz, Saturación y Balance de Blancos",
+"r": "Оттенок, насыщенность и баланс белого"
+},
+{
+"e": "Pausar vista previa principal para ahorrar batería y temperatura (la emisión y grabación siguen activas)",
+"r": "Приостановить основной предпросмотр для экономии батареи и снижения температуры (трансляция и запись продолжаются)"
+},
+{
+"e": "Manteniendo... suelta para cancelar",
+"r": "Удерживается... отпустите для отмены"
+},
+{
+"e": "● EN VIVO  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA",
+"r": "● В ЭФИРЕ  ·  ● ЗАПИСЬ  ·  ЭКРАН ЗАБЛОКИРОВАН"
+},
+{
+"e": "● EN VIVO  ·  PANTALLA BLOQUEADA",
+"r": "● В ЭФИРЕ  ·  ЭКРАН ЗАБЛОКИРОВАН"
+},
+{
+"e": "MODO DIRECTO SEGURO  ·  TOQUES BLOQUEADOS",
+"r": "БЕЗОПАСНЫЙ ЭФИР  ·  КАСАНИЯ ЗАБЛОКИРОВАНЫ"
+},
+{
+"e": "Escena activa: %1",
+"r": "Активная сцена: %1"
+},
+{
+"e": "Batería: %1%%2  ·  Temperatura: %3 °C",
+"r": "Батарея: %1%%2  ·  Температура: %3 °C"
+},
+{
+"e": "Envía el Programa limpio (sin controles) a un monitor/proyector por cable USB-C/HDMI o por pantalla inalámbrica Wi-Fi (Miracast, Smart View, Cast). Conecta primero tu TV/proyector Wi-Fi y aparecerá automáticamente abajo.",
+"r": "Отправляет чистую программу (без элементов управления) на монитор или проектор по кабелю USB-C/HDMI или по беспроводному экрану Wi-Fi (Miracast, Smart View, Cast). Сначала подключите телевизор или проектор по Wi-Fi, и он появится ниже автоматически."
+},
+{
+"e": "Puente JNI no disponible.",
+"r": "JNI-мост недоступен."
+},
+{
+"e": "No se pudieron consultar las pantallas externas.",
+"r": "Не удалось получить список внешних экранов."
+},
+{
+"e": "No hay pantallas HDMI ni Wi-Fi (Miracast/Smart View) conectadas todavía.",
+"r": "Подключённых экранов HDMI и Wi-Fi (Miracast/Smart View) пока нет."
+},
+{
+"e": "Se detectó %1 pantalla(s) externa(s) HDMI / Wi-Fi.",
+"r": "Обнаружено внешних экранов HDMI / Wi-Fi: %1."
+},
+{
+"e": "Salida limpia de Programa activa en la pantalla externa.",
+"r": "Чистый вывод программы активен на внешнем экране."
+},
+{
+"e": "No se pudo iniciar la salida en esa pantalla externa.",
+"r": "Не удалось запустить вывод на этом внешнем экране."
+},
+{
+"e": "Ruedas de color (LGG)...",
+"r": "Цветовые колёса (LGG)..."
+},
+{
+"e": "Modo Directo Seguro (bloquea toques y atenúa pantalla)",
+"r": "Безопасный эфир (блокирует касания и затемняет экран)"
+},
+{
+"e": " Aviso: archivo de %1 MB; desactiva 'Precargar video en RAM' para evitar demoras o falta de memoria en Android.",
+"r": " Внимание: файл %1 МБ; отключите «Предзагрузка видео в ОЗУ», чтобы избежать задержек и нехватки памяти в Android."
+},
+{
+"e": "No se pudo decodificar el video. Comprueba el códec o prueba MOV (ProRes/Animation) o MP4 (H.264).",
+"r": "Не удалось декодировать видео. Проверьте кодек или попробуйте MOV (ProRes/Animation) или MP4 (H.264)."
+},
+{
+"e": "Video decodificado: %1 × %2%3. Listo para usar (revisa transparencia y punto de transición).",
+"r": "Видео декодировано: %1 × %2%3. Готово к использованию (проверьте прозрачность и точку перехода)."
+},
+{
+"e": "Archivo cargado (%1 s). Ejecutando vista previa de transición...",
+"r": "Файл загружен (%1 с). Запуск предпросмотра перехода..."
+},
+{
+"e": "Cargando archivo (%1 MB)... Pulsa Vista previa de transición; si no aparece el video, desactiva 'Precargar video en RAM' o prueba otro códec.",
+"r": "Загрузка файла (%1 МБ)... Нажмите «Предпросмотр перехода»; если видео не появится, отключите «Предзагрузка видео в ОЗУ» или попробуйте другой кодек."
+},
+{
+"e": "Activar control por Mando PlayStation (DualShock 4 / DualSense / Gamepad)",
+"r": "Включить управление геймпадом PlayStation (DualShock 4 / DualSense / Gamepad)"
+},
+{
+"e": "Mando PS: Stick Izq = Pan/Tilt · Stick Der o L2/R2 = Zoom · L1/R1 = Cambiar cámara · ",
+"r": "Геймпад PS: левый стик = Pan/Tilt · правый стик или L2/R2 = Zoom · L1/R1 = смена камеры · "
+},
+{
+"e": "L3 = Home · R3 = Auto-Focus · ✕○□△/Cruceta = Presets 1-8 · OPTIONS + botón = Guardar Preset",
+"r": "L3 = Home · R3 = автофокус · ✕○□△/крестовина = пресеты 1–8 · OPTIONS + кнопка = сохранить пресет"
+},
+{
+"e": "+ Cámara",
+"r": "+ Камера"
+},
+{
+"e": "Modo: Ir a Preset (toca para cambiar a GUARDAR)",
+"r": "Режим: перейти к пресету (нажмите, чтобы переключить на СОХРАНИТЬ)"
+},
+{
+"e": "Mando PlayStation / Gamepad: no detectado (conecta DualShock 4 / DualSense por Bluetooth o USB)",
+"r": "Геймпад PlayStation / Gamepad: не обнаружен (подключите DualShock 4 / DualSense по Bluetooth или USB)"
+},
+{
+"e": "Editar cámara PTZ",
+"r": "Изменить PTZ-камеру"
+},
+{
+"e": "Agregar cámara PTZ",
+"r": "Добавить PTZ-камеру"
+},
+{
+"e": "Cámara PTZ 1",
+"r": "PTZ-камера 1"
+},
+{
+"e": "Dirección (VISCA/Pelco):",
+"r": "Адрес (VISCA/Pelco):"
+},
+{
+"e": "Contraseña (ONVIF):",
+"r": "Пароль (ONVIF):"
+},
+{
+"e": "GUARDANDO PRESET: toca un número (P1-P9)",
+"r": "СОХРАНЕНИЕ ПРЕСЕТА: нажмите номер (P1–P9)"
+},
+{
+"e": "Graba hasta 4 cámaras o fuentes por separado en archivos MP4 independientes (Movies/OBS Studio/ISO).",
+"r": "Записывает до 4 камер или источников отдельно в независимые MP4-файлы (Movies/OBS Studio/ISO)."
+},
+{
+"e": "Actualizar lista de fuentes",
+"r": "Обновить список источников"
+},
+{
+"e": "Incluir mezcla de audio en cada archivo ISO",
+"r": "Включить микс звука в каждый ISO-файл"
+},
+{
+"e": "Iniciar/detener automáticamente con la Grabación principal",
+"r": "Автоматически запускать и останавливать вместе с основной записью"
+},
+{
+"e": "Iniciar Grabación ISO",
+"r": "Начать ISO-запись"
+},
+{
+"e": "Detener ISO",
+"r": "Остановить ISO"
+},
+{
+"e": "Selecciona al menos una fuente o cámara para grabar en ISO.",
+"r": "Выберите хотя бы один источник или камеру для ISO-записи."
+},
+{
+"e": "No se pudo iniciar la grabación ISO. Verifica las fuentes seleccionadas.",
+"r": "Не удалось начать ISO-запись. Проверьте выбранные источники."
+},
+{
+"e": "Grabación ISO (Multi-fuente independiente)",
+"r": "ISO-запись (независимая, несколько источников)"
+},
+{
+"e": "Repetición Instantánea",
+"r": "Мгновенный повтор"
+},
+{
+"e": "Búfer %1 s",
+"r": "Буфер %1 с"
+},
+{
+"e": "Activar Búfer de Repetición",
+"r": "Включить буфер повтора"
+},
+{
+"e": "Búfer detenido",
+"r": "Буфер остановлен"
+},
+{
+"e": "Últimos %1 s",
+"r": "Последние %1 с"
+},
+{
+"e": "0.50x Cámara Lenta",
+"r": "0,50x замедленно"
+},
+{
+"e": "0.25x Súper Lenta",
+"r": "0,25x сверхзамедленно"
+},
+{
+"e": "Repetir en bucle hasta ocultar",
+"r": "Повторять по кругу до скрытия"
+},
+{
+"e": "MARCAR Y LANZAR REPETICIÓN AL AIRE",
+"r": "ОТМЕТИТЬ И ПУСТИТЬ ПОВТОР В ЭФИР"
+},
+{
+"e": "Solo Guardar Clip",
+"r": "Только сохранить клип"
+},
+{
+"e": "Quitar del Aire",
+"r": "Убрать из эфира"
+},
+{
+"e": "BÚFER ACTIVO (%1) · %2 s / %3 s listos",
+"r": "БУФЕР АКТИВЕН (%1) · готово %2 с / %3 с"
+},
+{
+"e": "Detener Búfer de Repetición",
+"r": "Остановить буфер повтора"
+},
+{
+"e": "Búfer detenido (actívalo antes de marcar jugadas)",
+"r": "Буфер остановлен (включите его, прежде чем отмечать моменты)"
+},
+{
+"e": "No hay suficientes fotogramas en el búfer aún. Activa el búfer y espera 2 segundos.",
+"r": "В буфере пока недостаточно кадров. Включите буфер и подождите 2 секунды."
+},
+{
+"e": "Error al iniciar el búfer de repetición.",
+"r": "Ошибка запуска буфера повтора."
+},
+{
+"e": "REPETICIÓN AL AIRE (%1%)",
+"r": "ПОВТОР В ЭФИРЕ (%1%)"
+},
+{
+"e": "Repetición retirada del aire",
+"r": "Повтор убран из эфира"
+},
+{
+"e": "Repetición Instantánea (Instant Replay)",
+"r": "Мгновенный повтор (Instant Replay)"
+},
+{
+"e": "Invita cámaras remotas por WebRTC (iPhone, Android o PC desde el navegador, sin instalar apps). ",
+"r": "Приглашайте удалённые камеры через WebRTC (iPhone, Android или ПК из браузера, без установки приложений). "
+},
+{
+"e": "Al tocar '+ Escena' el video y el audio del invitado entran directo a OBS.",
+"r": "При нажатии «+ Сцена» видео и звук гостя поступают прямо в OBS."
+},
+{
+"e": "Nueva Sala",
+"r": "Новая комната"
+},
+{
+"e": "Nueva sala privada generada.",
+"r": "Создана новая приватная комната."
+},
+{
+"e": "Sala de Director WebRTC",
+"r": "Комната режиссёра WebRTC"
+},
+{
+"e": "Abre desde tablet o PC para controlar a los invitados",
+"r": "Откройте с планшета или ПК, чтобы управлять гостями"
+},
+{
+"e": "Enlace de Director copiado.",
+"r": "Ссылка режиссёра скопирована."
+},
+{
+"e": "El invitado escanea este QR y entra con cámara y micrófono en vivo",
+"r": "Гость сканирует этот QR-код и входит с камерой и микрофоном"
+},
+{
+"e": "Enlace copiado para ",
+"r": "Ссылка скопирована для "
+},
+{
+"e": "Invitación en vivo: ",
+"r": "Приглашение в эфир: "
+},
+{
+"e": "Fuente '%1' agregada a la escena actual (video + audio).",
+"r": "Источник '%1' добавлен в текущую сцену (видео + звук)."
+},
+{
+"e": "LANZAR AL AIRE (Animar Entrada)",
+"r": "ВЫПУСТИТЬ В ЭФИР (анимация появления)"
+},
+{
+"e": "Brillo metálico animado (Shimmer)",
+"r": "Анимированный металлический блеск (Shimmer)"
+},
+{
+"e": "Posición:",
+"r": "Позиция:"
+},
+{
+"e": "Título:",
+"r": "Заголовок:"
+},
+{
+"e": "Subtítulo:",
+"r": "Подзаголовок:"
+},
+{
+"e": "Guardar Preset",
+"r": "Сохранить пресет"
+},
+{
+"e": "SACAR DEL AIRE (Animar Salida)",
+"r": "УБРАТЬ ИЗ ЭФИРА (анимация исчезновения)"
+},
+{
+"e": "Generador Avanzado de Títulos y Animaciones",
+"r": "Расширенный генератор титров и анимаций"
+},
+{
+"e": "Grabación ISO (Multi-fuente)...",
+"r": "ISO-запись (несколько источников)..."
+},
+{
+"e": "Repetición Instantánea (Instant Replay)...",
+"r": "Мгновенный повтор (Instant Replay)..."
+},
+{
+"e": "Invitados WebRTC (QR y Sala)...",
+"r": "Гости WebRTC (QR и комната)..."
+},
+{
+"e": "Generador Avanzado de Títulos Animados...",
+"r": "Расширенный генератор анимированных титров..."
+},
+{
+"e": "Control: Grabación ISO",
+"r": "Управление: ISO-запись"
+},
+{
+"e": "Control: Repetición",
+"r": "Управление: повтор"
+},
+{
+"e": "Control: Títulos Animados",
+"r": "Управление: анимированные титры"
+},
+{
+"e": "No hay una escena activa.",
+"r": "Нет активной сцены."
+},
+{
+"e": "Primero toca 'Mostrar en pantalla' en al menos un invitado.",
+"r": "Сначала нажмите «Показать на экране» хотя бы у одного гостя."
+},
+{
+"e": "Listo: invitado en pantalla completa (720p).",
+"r": "Готово: гость на весь экран (720p)."
+},
+{
+"e": "Solo hay 1 invitado en pantalla (se ajustó centrado).",
+"r": "На экране только 1 гость (выровнен по центру)."
+},
+{
+"e": "Listo: lado a lado optimizado (640×720 por cuadro, sin bordes).",
+"r": "Готово: оптимизированное расположение рядом (640×720 на кадр, без рамок)."
+},
+{
+"e": "Listo: cuadrícula 2×2 optimizada (4× más ligera para varios invitados).",
+"r": "Готово: оптимизированная сетка 2×2 (в 4 раза легче для нескольких гостей)."
+},
+{
+"e": "Listo: invitado en esquina (PIP) optimizado.",
+"r": "Готово: гость в углу (PIP), оптимизировано."
+},
+{
+"e": "Llamada Automática (Sala)",
+"r": "Автоматический звонок (комната)"
+},
+{
+"e": "Toca el botón verde y manda el enlace por WhatsApp o muestra el QR. ",
+"r": "Нажмите зелёную кнопку и отправьте ссылку в WhatsApp или покажите QR-код. "
+},
+{
+"e": "En cuanto entren (1, 2, 3 o más personas), <b>aparecen solos con video y voz y la pantalla se acomoda automáticamente</b>.",
+"r": "Как только войдут (1, 2, 3 или больше человек), <b>они появятся сами с видео и звуком, а экран перестроится автоматически</b>."
+},
+{
+"e": "Iniciar Sala Automática (Enviar WhatsApp / QR)",
+"r": "Запустить автоматическую комнату (отправить в WhatsApp / QR)"
+},
+{
+"e": "Mostrar Sala en pantalla",
+"r": "Показать комнату на экране"
+},
+{
+"e": "Cerrar / Nueva sala",
+"r": "Закрыть / новая комната"
+},
+{
+"e": "¿Dónde quieres ver la llamada? (1 toque):",
+"r": "Где показать звонок? (одно касание):"
+},
+{
+"e": "Lado a lado con mi cámara",
+"r": "Рядом с моей камерой"
+},
+{
+"e": "En una esquina (PIP)",
+"r": "В углу (PIP)"
+},
+{
+"e": "Cuadrícula 2×2",
+"r": "Сетка 2×2"
+},
+{
+"e": "Toca el botón verde para empezar: todo se configura solo.",
+"r": "Нажмите зелёную кнопку, чтобы начать: всё настроится само."
+},
+{
+"e": "Los invitados se ven y escuchan entre sí",
+"r": "Гости видят и слышат друг друга"
+},
+{
+"e": "Código sala:",
+"r": "Код комнаты:"
+},
+{
+"e": "QR de Sala de Director (moderar invitados)",
+"r": "QR комнаты режиссёра (модерация гостей)"
+},
+{
+"e": "SALA EN PANTALLA ✓ (Ocultar)",
+"r": "КОМНАТА НА ЭКРАНЕ ✓ (скрыть)"
+},
+{
+"e": "Invitar a la Sala en Vivo",
+"r": "Пригласить в комнату эфира"
+},
+{
+"e": "Manda este enlace a 1 o varias personas por WhatsApp, o muéstrales el QR. Aparecen solos en OBS.",
+"r": "Отправьте эту ссылку одному или нескольким людям в WhatsApp или покажите QR-код. Они появятся в OBS сами."
+},
+{
+"e": "Sala automática ACTIVA en pantalla. En cuanto entren, aparecen solos.",
+"r": "Автоматическая комната АКТИВНА на экране. Как только гости войдут, они появятся сами."
+},
+{
+"e": "Sala automática EN PANTALLA.",
+"r": "Автоматическая комната НА ЭКРАНЕ."
+},
+{
+"e": "Sala oculta de la pantalla (los invitados siguen conectados).",
+"r": "Комната скрыта с экрана (гости остаются подключёнными)."
+},
+{
+"e": "Se creó una sala nueva limpia. Toca el botón verde para invitar.",
+"r": "Создана новая чистая комната. Нажмите зелёную кнопку, чтобы пригласить."
+},
+{
+"e": "Control de Director",
+"r": "Пульт режиссёра"
+},
+{
+"e": "Abre desde tablet o PC para moderar a los invitados",
+"r": "Откройте с планшета или ПК для модерации гостей"
+},
+{
+"e": "Nombre del invitado",
+"r": "Имя гостя"
+},
+{
+"e": "EN PANTALLA ✓ (Ocultar)",
+"r": "НА ЭКРАНЕ ✓ (скрыть)"
+},
+{
+"e": "Al entrar aparecerá automáticamente en su propio cuadro en OBS.",
+"r": "После входа гость автоматически появится в своём кадре в OBS."
+},
+{
+"e": "Invitados por separado (1 cuadro cada uno) ▾",
+"r": "Гости по отдельности (по кадру на каждого) ▾"
+},
+{
+"e": "Invitados por separado (1 cuadro cada uno) ▴",
+"r": "Гости по отдельности (по кадру на каждого) ▴"
+},
+{
+"e": "Llamadas e Invitados en Vivo",
+"r": "Звонки и гости в эфире"
+},
+{
+"e": "Llamadas e Invitados en Vivo...",
+"r": "Звонки и гости в эфире..."
+},
+{
+"e": "Guarda tus escenas, perfiles, ajustes de Captura Vertical 9:16, fondos y gráficos en:\\n%1\\n(Por seguridad, las claves RTMP, contraseñas PTZ y frases SRT se omiten del respaldo exportado).",
+"r": "Сохраняет ваши сцены, профили, настройки вертикального захвата 9:16, фоны и графику в:\\n%1\\n(В целях безопасности ключи RTMP, пароли PTZ и фразы SRT не включаются в экспортируемую копию)."
+},
+{
+"e": "LANZAR AL AIRE",
+"r": "В ЭФИР"
+},
+{
+"e": "Producción en Vivo",
+"r": "Производство эфира"
+},
+{
+"e": "Salidas y Red",
+"r": "Выводы и сеть"
+},
+{
+"e": "Audio y Color",
+"r": "Звук и цвет"
+},
+{
+"e": "Sistema y Seguridad",
+"r": "Система и безопасность"
+},
+{
+"e": "Llamadas e Invitados en Vivo (WebRTC)...",
+"r": "Звонки и гости в эфире (WebRTC)..."
+},
+{
+"e": "Control: Cronómetro",
+"r": "Управление: секундомер"
+},
+{
+"e": "Control de Gráficos (Marcador / Lower Third / Cronómetro / Biblia)...",
+"r": "Управление графикой (табло / нижняя плашка / секундомер / Библия)..."
+},
+{
+"e": "Salida SRT (Wi-Fi / Datos móviles)...",
+"r": "Вывод SRT (Wi-Fi / мобильные данные)..."
+},
+{
+"e": "Botón flotante de escenas (activar / desactivar)",
+"r": "Плавающая кнопка сцен (включить / выключить)"
+},
+{
+"e": "Creando respaldo en segundo plano...",
+"r": "Создание резервной копии в фоне..."
+},
+{
+"e": "Comprimiendo respaldo .zip en segundo plano...",
+"r": "Сжатие резервной копии .zip в фоне..."
+},
+{
+"e": "Restaurando respaldo en segundo plano...",
+"r": "Восстановление резервной копии в фоне..."
+},
+{
+"e": "Modo Mosaico 2×2 (1 solo codificador GPU — ideal para 3–4 cámaras sin calentar)",
+"r": "Режим мозаики 2×2 (один GPU-кодировщик — идеально для 3–4 камер без перегрева)"
+},
+{
+"e": "Finalizando archivos ISO en segundo plano...",
+"r": "Завершение ISO-файлов в фоне..."
+},
+{
+"e": "Exportando clip de repetición en segundo plano...",
+"r": "Экспорт клипа повтора в фоне..."
+},
+{
+"e": "Color de fondo",
+"r": "Цвет фона"
+},
+{
+"e": "DIRECTOR DECK · Botones táctiles en vivo (≥48dp)",
+"r": "DIRECTOR DECK · сенсорные кнопки эфира (≥48dp)"
+},
+{
+"e": "TRANSICIÓN / CORTE",
+"r": "ПЕРЕХОД / ВРЕЗКА"
+},
+{
+"e": "TÍTULO AL AIRE",
+"r": "ТИТР В ЭФИР"
+},
+{
+"e": "ESCENAS EN VIVO (toca para cambiar):",
+"r": "СЦЕНЫ В ЭФИРЕ (нажмите для переключения):"
+},
+{
+"e": "Listo para producción en vivo.",
+"r": "Готово к прямому эфиру."
+},
+{
+"e": "Vista previa: %1 (pulsa TRANSICIÓN para mandar al aire)",
+"r": "Предпросмотр: %1 (нажмите ПЕРЕХОД, чтобы выпустить в эфир)"
+},
+{
+"e": "En vivo: %1",
+"r": "В эфире: %1"
+},
+{
+"e": "EN VIVO · DETENER",
+"r": "В ЭФИРЕ · ОСТАНОВИТЬ"
+},
+{
+"e": "GRABANDO · DETENER",
+"r": "ЗАПИСЬ · ОСТАНОВИТЬ"
+},
+{
+"e": "TRANSICIÓN AL AIRE",
+"r": "ПЕРЕХОД В ЭФИР"
+},
+{
+"e": "ACTIVAR MODO ESTUDIO",
+"r": "ВКЛЮЧИТЬ СТУДИЙНЫЙ РЕЖИМ"
+},
+{
+"e": "TÍTULO: EN AIRE ✓",
+"r": "ТИТР: В ЭФИРЕ ✓"
+},
+{
+"e": "● EN VIVO",
+"r": "● В ЭФИРЕ"
+},
+{
+"e": "Transición ejecutada al Programa.",
+"r": "Переход выполнен в программу."
+},
+{
+"e": "Modo Estudio activado: selecciona vista previa y pulsa TRANSICIÓN.",
+"r": "Студийный режим включён: выберите предпросмотр и нажмите ПЕРЕХОД."
+},
+{
+"e": "Guardando repetición de 15s...",
+"r": "Сохранение повтора 15 с..."
+},
+{
+"e": "REPETICIÓN 15s (0.5x) AL AIRE",
+"r": "ПОВТОР 15 с (0,5x) В ЭФИРЕ"
+},
+{
+"e": "Activa primero el Búfer de Repetición en Producción en Vivo.",
+"r": "Сначала включите буфер повтора в разделе «Производство эфира»."
+},
+{
+"e": "Título animado EN AIRE.",
+"r": "Анимированный титр В ЭФИРЕ."
+},
+{
+"e": "Título animado retirado.",
+"r": "Анимированный титр убран."
+},
+{
+"e": "Micrófono silenciado.",
+"r": "Микрофон выключен."
+},
+{
+"e": "Micrófono activado.",
+"r": "Микрофон включён."
+},
+{
+"e": "No hay fuente de Micrófono (Android) en la colección actual.",
+"r": "В текущей коллекции нет источника «Микрофон (Android)»."
+},
+{
+"e": "Director Deck — Control Táctil en Vivo",
+"r": "Director Deck — сенсорное управление эфиром"
+},
+{
+"e": "Director Deck (Control táctil en vivo ≥48dp)...",
+"r": "Director Deck (сенсорное управление эфиром ≥48dp)..."
+},
+{
+"e": "Salida SRT (Wi-Fi / Datos móviles)",
+"r": "Вывод SRT (Wi-Fi / мобильные данные)"
+},
+{
+"e": "Listener (Esperar conexión en este teléfono -> OBS PC conecta aquí)",
+"r": "Listener (ждать соединение на этом телефоне -> OBS на ПК подключается сюда)"
+},
+{
+"e": "Contraseña AES:",
+"r": "Пароль AES:"
+},
+{
+"e": "Sin interfaces de red activas detectadas. Activa Wi-Fi, Hotspot o datos móviles.",
+"r": "Активные сетевые интерфейсы не найдены. Включите Wi-Fi, точку доступа или мобильные данные."
+},
+{
+"e": "Estado: %1 (%2) | %3 kbps | RTT %4 ms | Pérd.:%5 Retr.:%6 | %7s",
+"r": "Состояние: %1 (%2) | %3 кбит/с | RTT %4 мс | Потери: %5 Повторы: %6 | %7 с"
+},
+{
+"e": "Estado: %1 (%2) | %3 kbps | RTT %4 ms | Perd:%5 Retr:%6 | %7s",
+"r": "Состояние: %1 (%2) | %3 кбит/с | RTT %4 мс | Потери: %5 Повторы: %6 | %7 с"
+},
+{
+"e": "Error al iniciar Salida SRT. Verifica la red y parámetros.",
+"r": "Ошибка запуска вывода SRT. Проверьте сеть и параметры."
+},
+{
+"e": "No hay fuentes de audio en la escena actual. Agrega primero un Micrófono (Android).",
+"r": "В текущей сцене нет источников звука. Сначала добавьте «Микрофон (Android)»."
+},
+{
+"e": "(Aún no hay respaldos guardados)",
+"r": "(Сохранённых копий пока нет)"
+},
+{
+"e": "¿Restaurar '%1'?\\n\\nReemplazará tus escenas y ajustes actuales. ",
+"r": "Восстановить '%1'?\\n\\nЭто заменит ваши текущие сцены и настройки. "
+},
+{
+"e": "Por seguridad, las claves de transmisión RTMP, contraseñas PTZ y frases SRT ",
+"r": "В целях безопасности ключи трансляции RTMP, пароли PTZ и фразы SRT "
+},
+{
+"e": "se omitieron del respaldo y deberás volver a ingresarlas.",
+"r": "не включены в копию, их придётся ввести заново."
+},
+{
+"e": "Servicio nativo de pantalla externa no disponible.",
+"r": "Нативная служба внешнего экрана недоступна."
+},
+{
+"e": "Fuentes seleccionadas: 0 / 4",
+"r": "Выбрано источников: 0 / 4"
+},
+{
+"e": "Fuentes seleccionadas: %1 / 4 (se grabarán las primeras 4)",
+"r": "Выбрано источников: %1 / 4 (будут записаны первые 4)"
+},
+{
+"e": "Fuentes seleccionadas: %1 / 4",
+"r": "Выбрано источников: %1 / 4"
+},
+{
+"e": "Modo Mosaico 2×2: combina hasta 4 fuentes en un solo archivo MP4 con un único codificador (Movies/OBS Studio/ISO).",
+"r": "Режим мозаики 2×2: объединяет до 4 источников в один MP4-файл одним кодировщиком (Movies/OBS Studio/ISO)."
+},
+{
+"e": "(No hay fuentes de video disponibles aún)",
+"r": "(Доступных источников видео пока нет)"
+},
+{
+"e": "Grabación ISO (Multi-fuente y Mosaico 2×2)",
+"r": "ISO-запись (несколько источников и мозаика 2×2)"
+},
+{
+"e": "(Aún no hay repeticiones guardadas)",
+"r": "(Сохранённых повторов пока нет)"
+},
+{
+"e": "Elegir color de acento",
+"r": "Выбрать акцентный цвет"
+},
+{
+"e": "Elegir color de fondo",
+"r": "Выбрать цвет фона"
+},
+{
+"e": "Duración de entrada (ms)",
+"r": "Длительность появления (мс)"
+},
+{
+"e": "Duración de salida (ms)",
+"r": "Длительность исчезновения (мс)"
+},
+{
+"e": "Ocultar automáticamente tras N segundos (0 = Manual)",
+"r": "Скрывать автоматически через N секунд (0 = вручную)"
+},
+{
+"e": "Generador Avanzado de Títulos Animados",
+"r": "Расширенный генератор анимированных титров"
+},
+{
+"e": "DIRECTOR DECK · Control táctil en vivo",
+"r": "DIRECTOR DECK · сенсорное управление эфиром"
+},
+{
+"e": "No hay escenas creadas aún. Agrega una escena desde el panel de Escenas.",
+"r": "Сцен пока нет. Добавьте сцену на панели «Сцены»."
+},
+{
+"e": "SIN MICRÓFONO",
+"r": "НЕТ МИКРОФОНА"
+},
+{
+"e": "Activa primero el Búfer en Herramientas → Producción en Vivo → Repetición Instantánea.",
+"r": "Сначала включите буфер: «Инструменты» → «Производство эфира» → «Мгновенный повтор»."
+},
+{
+"e": "No se inició. Importa una biblioteca libndi.so ARM64 con soporte de envío NDI.",
+"r": "Не запущено. Импортируйте библиотеку libndi.so ARM64 с поддержкой отправки NDI."
+},
+{
+"e": "Director Deck (Control táctil en vivo)...",
+"r": "Director Deck (сенсорное управление эфиром)..."
+},
+{
+"e": "Grabación ISO (Multi-fuente y Mosaico 2×2)...",
+"r": "ISO-запись (несколько источников и мозаика 2×2)..."
+},
+{
+"e": "Alternar vista PC / Móvil",
+"r": "Переключить вид ПК / мобильный"
+},
+{
+"e": "Barra móvil superior",
+"r": "Верхняя мобильная панель"
+},
+{
+"e": "Menú",
+"r": "Меню"
+},
+{
+"e": "Cambiar a interfaz Escritorio (OBS clásico)",
+"r": "Переключиться на интерфейс для ПК (классический OBS)"
+},
+{
+"e": "Barra móvil inferior",
+"r": "Нижняя мобильная панель"
+},
+{
+"e": "Modo interfaz móvil (Android)",
+"r": "Мобильный режим интерфейса (Android)"
+},
+{
+"e": "CONTROL VTUBER EN VIVO · Gestos, Expresiones y Encuadre",
+"r": "УПРАВЛЕНИЕ VTUBER В ЭФИРЕ · жесты, выражения и кадрирование"
+},
+{
+"e": "Toca un gesto, expresión o encuadre para aplicarlo al instante.",
+"r": "Нажмите жест, выражение или кадр, чтобы применить мгновенно."
+},
+{
+"e": "Expresión Live2D: %1 (%2)",
+"r": "Выражение Live2D: %1 (%2)"
+},
+{
+"e": "Gestos rápidos (1 toque)",
+"r": "Быстрые жесты (одно касание)"
+},
+{
+"e": "Expresiones Live2D (Toggle en vivo)",
+"r": "Выражения Live2D (переключатель в эфире)"
+},
+{
+"e": "Lágrimas",
+"r": "Слёзы"
+},
+{
+"e": "Encuadre rápido (Live2D / VRM / Inochi2D)",
+"r": "Быстрое кадрирование (Live2D / VRM / Inochi2D)"
+},
+{
+"e": "Busto (sin pies)",
+"r": "Бюст (без ног)"
+},
+{
+"e": "Control VTuber en Vivo — Gestos y Expresiones",
+"r": "Управление VTuber в эфире — жесты и выражения"
+},
+{
+"e": "Control VTuber en Vivo (Gestos y Expresiones)...",
+"r": "Управление VTuber в эфире (жесты и выражения)..."
+},
+{
+"e": "Control: VTuber en Vivo",
+"r": "Управление: VTuber в эфире"
+},
+{
+"e": "Sin logo",
+"r": "Без логотипа"
+},
+{
+"e": "Imágenes (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
+"r": "Изображения (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
+},
+{
+"e": "Ajustes de gráficos de Android",
+"r": "Настройки графики Android"
+},
+{
+"e": "Cambiar controlador gráfico",
+"r": "Сменить графический драйвер"
+},
+{
+"e": "Uso de RAM del sistema; OBS muestra su memoria PSS en el texto.",
+"r": "Использование оперативной памяти системы; OBS показывает свою память PSS в тексте."
+},
+{
+"e": "RAM del sistema: %1% usada, %2/%3 MB disponibles. OBS: %4 MB PSS. Heap Java: %5/%6 MB.%7",
+"r": "ОЗУ системы: использовано %1%, доступно %2/%3 МБ. OBS: %4 МБ PSS. Java heap: %5/%6 МБ.%7"
+},
+{
+"e": "Chat Flotante (Modo Gaming)...",
+"r": "Плавающий чат (игровой режим)..."
+},
+{
+"e": "Recorte táctil de fuente...",
+"r": "Сенсорная обрезка источника..."
+},
+{
+"e": "Recorte táctil",
+"r": "Сенсорная обрезка"
+},
+{
+"e": "Selecciona una fuente en Fuentes y pulsa Recortar.",
+"r": "Выберите источник в списке «Источники» и нажмите «Обрезать»."
+},
+{
+"e": "Desliza cada borde. − y + ajustan con precisión. La vista previa cambia en vivo.",
+"r": "Двигайте каждый край. − и + настраивают точно. Предпросмотр меняется сразу."
+},
+{
+"e": "La fuente ya no está disponible. Cierra este panel.",
+"r": "Источник больше недоступен. Закройте эту панель."
+},
+{
+"e": "Desbloquea la fuente para recortarla.",
+"r": "Разблокируйте источник, чтобы обрезать его."
+},
+{
+"e": "Esperando las dimensiones de la fuente de video.",
+"r": "Ожидание размеров источника видео."
+},
+{
+"e": "Área visible: %1 × %2 px",
+"r": "Видимая область: %1 × %2 px"
+},
+{
+"e": "Volver al inicial",
+"r": "Вернуть исходное"
+},
+{
+"e": "Recortar fuente",
+"r": "Обрезать источник"
+},
+{
+"e": "Solicitar permiso de captura de pantalla",
+"r": "Запросить разрешение на захват экрана"
+},
+{
+"e": "Versión de OBS Android...",
+"r": "Версия OBS Android..."
+},
+{
+"e": "Versión instalada",
+"r": "Установленная версия"
+},
+{
+"e": "Activar / reanudar captura de pantalla...",
+"r": "Включить / возобновить захват экрана..."
+},
+{
+"e": "Activa la fuente para recibir video. Para Pantalla, pulsa Pantalla en la barra de Fuentes.",
+"r": "Включите источник, чтобы получать видео. Для экрана нажмите «Экран» на панели источников."
+},
+{
+"e": "Arrastra para mover la capa. Usa una esquina para cambiar su tamaño.",
+"r": "Перетащите, чтобы переместить слой. Потяните за угол, чтобы изменить размер."
+},
+{
+"e": "Tamaño",
+"r": "Размер"
+},
+{
+"e": "Reducir tamaño",
+"r": "Уменьшить размер"
+},
+{
+"e": "Tamaño de la fuente",
+"r": "Размер источника"
+},
+{
+"e": "Aumentar tamaño",
+"r": "Увеличить размер"
+},
+{
+"e": "Más acciones",
+"r": "Ещё действия"
+},
+{
+"e": "Gráficos globales",
+"r": "Общая графика"
+},
+{
+"e": "La fuente compartida conserva sus propiedades. Añade una fuente nueva para usar ajustes propios.",
+"r": "Общий источник сохраняет свои свойства. Добавьте новый источник, чтобы использовать собственные настройки."
+},
+{
+"e": "Vínculos",
+"r": "Связи"
+},
+{
+"e": "Renombrar escena vertical",
+"r": "Переименовать вертикальную сцену"
+},
+{
+"e": "Ya hay una escena con ese nombre.",
+"r": "Сцена с таким именем уже есть."
+},
+{
+"e": "Escenas y fuentes",
+"r": "Сцены и источники"
+},
+{
+"e": "Desde plantilla…",
+"r": "Из шаблона…"
+},
+{
+"e": "Elige una plantilla",
+"r": "Выберите шаблон"
+},
+{
+"e": "Detén las salidas activas antes de crear una colección desde una plantilla.",
+"r": "Остановите активные выводы перед созданием коллекции из шаблона."
+},
+{
+"e": "No se pudo crear la colección desde la plantilla.",
+"r": "Не удалось создать коллекцию из шаблона."
+},
+{
+"e": "Salida %1 × %2 activa. Para cambiarla, detén las salidas verticales.",
+"r": "Вывод %1 × %2 активен. Чтобы изменить его, остановите вертикальные выводы."
+},
+{
+"e": "4 · Escenas vinculadas",
+"r": "4 · Связанные сцены"
+},
+{
+"e": "Usa la escena vertical independiente vinculada en Herramientas a la escena normal activa.",
+"r": "Использует независимую вертикальную сцену, связанную в «Инструментах» с активной обычной сценой."
+},
+{
+"e": "La salida usa la escena independiente vinculada a la escena normal activa.",
+"r": "Вывод использует независимую сцену, связанную с активной обычной сценой."
+},
+{
+"e": "Escena independiente vinculada: %1",
+"r": "Связанная независимая сцена: %1"
+},
+{
+"e": "Seguir Programa y sus vínculos",
+"r": "Следовать программе и её связям"
+},
+{
+"e": "No hay escena independiente vinculada a la escena normal activa.",
+"r": "Нет независимой сцены, связанной с активной обычной сценой."
+},
+{
+"e": " [Audio PC]",
+"r": " [Звук ПК]"
+},
+{
+"e": "OBS PC · %1 FPS · CPU %2% · Escena: %3",
+"r": "OBS на ПК · %1 FPS · CPU %2% · Сцена: %3"
+},
+{
+"e": "No se pudieron cargar las propiedades desde OBS PC.",
+"r": "Не удалось загрузить свойства из OBS на ПК."
+},
+{
+"e": "Nueva escena en OBS PC",
+"r": "Новая сцена в OBS на ПК"
+},
+{
+"e": "Nombre de la escena:",
+"r": "Имя сцены:"
+},
+{
+"e": "Nueva Escena",
+"r": "Новая сцена"
+},
+{
+"e": "Eliminar escena en OBS PC",
+"r": "Удалить сцену в OBS на ПК"
+},
+{
+"e": "¿Seguro que querés eliminar la escena \\\"%1\\\" en el OBS de tu PC?",
+"r": "Вы уверены, что хотите удалить сцену \\\"%1\\\" в OBS на вашем ПК?"
+},
+{
+"e": "No se pudo obtener el catálogo de fuentes del PC.",
+"r": "Не удалось получить каталог источников ПК."
+},
+{
+"e": "Añadir fuente a OBS Studio de PC",
+"r": "Добавить источник в OBS Studio на ПК"
+},
+{
+"e": "Buscar tipo de fuente de PC...",
+"r": "Найти тип источника ПК..."
+},
+{
+"e": "Nombre de la nueva fuente (opcional)",
+"r": "Имя нового источника (необязательно)"
+},
+{
+"e": "Añadir a OBS PC",
+"r": "Добавить в OBS на ПК"
+},
+{
+"e": "Conectar a OBS Studio de PC (Wi-Fi / LAN)",
+"r": "Подключиться к OBS Studio на ПК (Wi-Fi / LAN)"
+},
+{
+"e": "Conectado al OBS Studio de tu PC. Todas las escenas, fuentes, mezclador de audio, modo estudio, filtros y ajustes de esta ventana corresponden al PC.",
+"r": "Подключено к OBS Studio на вашем ПК. Все сцены, источники, аудиомикшер, студийный режим, фильтры и настройки в этом окне относятся к ПК."
+},
+{
+"e": "Al conectarte, las escenas, fuentes, mezclador de audio, modo estudio, filtros (comunes y plugins de PC) y ajustes del OBS de tu PC aparecerán directamente aquí.\\n\\nEn el PC: OBS Studio → Herramientas → Ajustes del servidor WebSocket (puerto 4455).",
+"r": "После подключения сцены, источники, аудиомикшер, студийный режим, фильтры (обычные и плагины ПК) и настройки OBS на вашем ПК появятся прямо здесь.\\n\\nНа ПК: OBS Studio → Инструменты → Настройки сервера WebSocket (порт 4455)."
+},
+{
+"e": "Opcional si desactivaste autenticación",
+"r": "Необязательно, если вы отключили аутентификацию"
+},
+{
+"e": "IP / Host del PC:",
+"r": "IP / хост ПК:"
+},
+{
+"e": "Contraseña:",
+"r": "Пароль:"
+},
+{
+"e": "Desconectar y volver al celular",
+"r": "Отключиться и вернуться к телефону"
+},
+{
+"e": "Ingresá la dirección IP de tu PC.",
+"r": "Введите IP-адрес вашего ПК."
+},
+{
+"e": "No se pudo conectar con OBS Studio de PC.",
+"r": "Не удалось подключиться к OBS Studio на ПК."
+},
+{
+"e": "+ Añadir",
+"r": "+ Добавить"
+},
+{
+"e": "Propiedades del filtro",
+"r": "Свойства фильтра"
+},
+{
+"e": "Seleccioná un filtro",
+"r": "Выберите фильтр"
+},
+{
+"e": "Ajustes de \\\"%1\\\"",
+"r": "Настройки \\\"%1\\\""
+},
+{
+"e": "Añadir filtro de OBS PC (Comunes + Plugins)",
+"r": "Добавить фильтр OBS на ПК (обычные + плагины)"
+},
+{
+"e": "Buscar filtro común o plugin de PC...",
+"r": "Найти обычный фильтр или плагин ПК..."
+},
+{
+"e": "Añadir filtro",
+"r": "Добавить фильтр"
+},
+{
+"e": "Abrir Filtros (PC)...",
+"r": "Открыть фильтры (ПК)..."
+},
+{
+"e": "Ajustes OBS PC",
+"r": "Настройки OBS на ПК"
+},
+{
+"e": "No se pudieron leer los ajustes del OBS Studio de PC.",
+"r": "Не удалось прочитать настройки OBS Studio на ПК."
+},
+{
+"e": "Ajustes de OBS Studio de PC",
+"r": "Настройки OBS Studio на ПК"
+},
+{
+"e": "Clave de transmisión:",
+"r": "Ключ трансляции:"
+},
+{
+"e": "Emisión (PC)",
+"r": "Трансляция (ПК)"
+},
+{
+"e": "Resolución Salida (PC):",
+"r": "Разрешение вывода (ПК):"
+},
+{
+"e": "Video (PC)",
+"r": "Видео (ПК)"
+},
+{
+"e": "Colección de escenas (PC):",
+"r": "Коллекция сцен (ПК):"
+},
+{
+"e": "Grabación / Perfil (PC)",
+"r": "Запись / профиль (ПК)"
+},
+{
+"e": "Ajustes locales Android...",
+"r": "Локальные настройки Android..."
+},
+{
+"e": "Aplicar en OBS PC",
+"r": "Применить в OBS на ПК"
+},
+{
+"e": "No se pudo guardar en OBS PC.",
+"r": "Не удалось сохранить в OBS на ПК."
+},
+{
+"e": "Recortar fuente seleccionada",
+"r": "Обрезать выбранный источник"
+},
+{
+"e": "Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)...",
+"r": "Подключиться к OBS Studio на ПК (сцены, звук, фильтры и настройки)..."
+},
+{
+"e": "Vista Flotante PiP (Programa / Cámara)",
+"r": "Плавающий просмотр PiP (программа / камера)"
+},
+{
+"e": "Conectar a OBS Studio de PC (Escenas, Audio, Filtros y Ajustes)",
+"r": "Подключиться к OBS Studio на ПК (сцены, звук, фильтры и настройки)"
+},
+{
+"e": "Detener transmisión (PC)",
+"r": "Остановить трансляцию (ПК)"
+},
+{
+"e": "Iniciar transmisión (PC)",
+"r": "Начать трансляцию (ПК)"
+},
+{
+"e": "Detener grabación (PC)",
+"r": "Остановить запись (ПК)"
+},
+{
+"e": "Iniciar grabación (PC)",
+"r": "Начать запись (ПК)"
+}
+]
